@@ -1,3 +1,4 @@
+mod chromium;
 mod default;
 mod discord;
 mod router;

@@ -10,6 +10,9 @@ pub struct RoutingTextHandler {
 impl Default for RoutingTextHandler {
     fn default() -> Self {
         let mut handlers: HashMap<_, Box<dyn TextHandler>> = HashMap::new();
+        for id in ["com.google.Chrome", "com.anthropic.claudefordesktop"] {
+            handlers.insert(id, Box::new(chromium::ChromiumTextHandler));
+        }
         handlers.insert("com.hnc.Discord", Box::new(DiscordTextHandler));
         Self {
             handlers,
@@ -35,5 +38,23 @@ impl TextHandler for RoutingTextHandler {
     ) -> TextResult<()> {
         self.handler(&target.bundle_id)
             .write_text(target, snapshot, span, suggestion)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_input_routes_are_explicit_and_discord_keeps_its_handler() {
+        let router = RoutingTextHandler::default();
+        for id in [
+            "com.google.Chrome",
+            "com.anthropic.claudefordesktop",
+            "com.hnc.Discord",
+        ] {
+            assert!(router.handlers.contains_key(id));
+        }
+        assert!(!router.handlers.contains_key("com.google.Chrome.other"));
     }
 }
