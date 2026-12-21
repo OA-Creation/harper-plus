@@ -3,8 +3,10 @@
 
 use super::*;
 
+mod limits;
 #[cfg(test)]
 mod mock;
+pub use limits::{ModelCheck, Usage};
 use reqwest::{Client, RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{
@@ -171,7 +173,11 @@ impl AiClient {
         })
     }
 
-    async fn send(&self, request: RequestBuilder) -> Result<Value, Failure> {
+    async fn send(
+        &self,
+        request: RequestBuilder,
+        state: &mut limits::State,
+    ) -> Result<Value, Failure> {
         let network = |e: reqwest::Error| {
             if e.is_timeout() {
                 Failure::Timeout
@@ -186,6 +192,7 @@ impl AiClient {
             .send()
             .await
             .map_err(network)?;
+        state.observe(response.status(), response.headers());
         match response.status().as_u16() {
             200..=299 => (),
             401 => return Err(Failure::Credentials),
@@ -224,19 +231,5 @@ impl AiClient {
         } else {
             Ok(text)
         }
-    }
-}
-
-impl Transport for AiClient {
-    async fn complete(&self, system: &str, user: &str) -> Result<String, Error> {
-        let (path, body) = self.body(system, user);
-        let request = http_client()
-            .map_err(|e| self.error(e))?
-            .post(self.service.endpoint(path))
-            .json(&body);
-        self.send(request)
-            .await
-            .and_then(|v| self.parse(&v))
-            .map_err(|e| self.error(e))
     }
 }

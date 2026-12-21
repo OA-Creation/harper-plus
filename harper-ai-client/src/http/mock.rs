@@ -1,4 +1,5 @@
 use super::*;
+
 use crate::tests::Memory;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -168,5 +169,72 @@ async fn timeout_and_cancel() {
             .unwrap();
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+    }
+}
+#[tokio::test]
+async fn lists_are_advisory() {
+    for provider in PROVIDERS {
+        for (status, body, expected) in [
+            (
+                200,
+                json!({"data":[{"id":"CLAUDE-haiku-5-5-20261030"}]}),
+                ModelCheck::Offered,
+            ),
+            (
+                200,
+                json!({"models":[{"name":"models/claude-haiku-5-5-2026-12-01"}]}),
+                ModelCheck::Offered,
+            ),
+            (200, json!({"data":[{"id":"other"}]}), ModelCheck::Unlisted),
+            (
+                404,
+                Value::Null,
+                ModelCheck::Unavailable(Error {
+                    provider,
+                    kind: Failure::Request,
+                }),
+            ),
+        ] {
+            let (client, rx) = mock(provider, status, body).await;
+            assert_eq!(client.check_model().await, expected);
+            assert!(rx.await.unwrap().starts_with("GET /v1/models "));
+        }
+    }
+}
+
+#[tokio::test]
+async fn usage_and_backoff_are_scoped_to_service_and_model() {
+    for provider in PROVIDERS {
+        let (client, _) = mock(provider, 429, Value::Null).await;
+        assert_eq!(
+            client.complete("s", "u").await.unwrap_err().kind,
+            Failure::RateLimit
+        );
+        let another = AiClient::new(client.service.clone(), DEFAULT_MODEL, client.keys.clone());
+        assert_eq!(
+            another.complete("s", "u").await.unwrap_err().kind,
+            Failure::RateLimit
+        );
+        let other = AiClient::new(
+            client.service.clone(),
+            "different",
+            Arc::new(Memory::default()),
+        );
+        assert_eq!(
+            other.complete("s", "u").await.unwrap_err().kind,
+            Failure::Credentials
+        );
+        let (ok, _) = mock(
+            provider,
+            200,
+            json!({
+                "content":[{"type":"text","text":"a"}],"choices":[{"message":{"content":"a"}}],
+                "usage":{"input_tokens":4,"output_tokens":5}
+            }),
+        )
+        .await;
+        assert_eq!(ok.complete("s", "u").await.unwrap(), "a");
+        assert_eq!(ok.usage().await.input, 4);
+        assert_eq!(client.usage().await, Usage::default());
     }
 }
