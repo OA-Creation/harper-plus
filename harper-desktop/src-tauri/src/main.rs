@@ -134,30 +134,16 @@ pub fn run_tauri() {
         .build()
         .expect("failed to build config runtime");
 
-    // Infer
-    let is_first_launch = match Config::main_config_exists() {
-        Ok(exists) => !exists,
+    let (config, is_first_launch) = match async_runtime.block_on(Config::startup()) {
+        Ok(loaded) => loaded,
         Err(error) => {
-            eprintln!("failed to check config existence: {error}");
-            false
-        }
-    };
-
-    let config = if is_first_launch {
-        let config = Config::new();
-
-        if let Err(error) = async_runtime.block_on(config.save_to_system()) {
-            eprintln!("failed to save initial config: {error}");
-        }
-
-        config
-    } else {
-        match async_runtime.block_on(Config::load_from_system()) {
-            Ok(config) => config,
-            Err(error) => {
-                eprintln!("failed to load config, using defaults: {error}");
-                Config::new()
-            }
+            eprintln!("Harper stopped before starting checks or updates: {error}");
+            #[cfg(target_os = "macos")]
+            let _ = std::process::Command::new("/usr/bin/osascript")
+                .args(["-e", r#"display alert "Harper could not load settings" message "Checks and updates have stopped. Check config.json and dictionary.txt or restore them from the pre-Plus backup, then reopen Harper." buttons {"Quit", "Show Folder"} default button "Quit""#,
+                       "-e", r#"if button returned of result is "Show Folder" then tell application "Finder" to open folder "harper-desktop" of (path to application support from user domain)"#])
+                .status();
+            return;
         }
     };
 

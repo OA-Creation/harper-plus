@@ -118,10 +118,7 @@ impl DesktopUpdater {
                     return Ok(None);
                 }
 
-                let previous = config.last_update_check;
-                config.last_update_check = Some(now);
-                if let Err(error) = config.save_to_system().await {
-                    config.last_update_check = previous;
+                if let Err(error) = config.record_update_check(now) {
                     return Err(format!("Unable to save update-check timestamp: {error}"));
                 }
             }
@@ -450,5 +447,38 @@ mod tests {
         let (first, second) = tokio::join!(first, second);
         assert_eq!(first, Some(installed_result()));
         assert_eq!(second, Some(installed_result()));
+    }
+}
+
+#[cfg(test)]
+mod startup_safety {
+    use super::*;
+
+    async fn first_tick() -> Result<Config, crate::config::Error> {
+        let (mut config, _) = Config::startup().await?;
+        if should_check_for_update(config.auto_update, config.last_update_check, 123) {
+            config.record_update_check(123)?;
+        }
+        Ok(config)
+    }
+
+    #[tokio::test]
+    async fn missing_dictionary_keeps_pause_and_integrations() {
+        let (mut config, first) = Config::startup().await.unwrap();
+        assert!(first);
+        config.integrations.clear();
+        for i in 0..33 {
+            config.add_integration(format!("test.app{i}"));
+        }
+        config.debounce_ms = 300;
+        config.highlighter_service_enabled = false;
+        config.save_input_source_ids(vec![]).unwrap();
+        first_tick().await.unwrap();
+        let saved = Config::load_from_system().await.unwrap();
+        assert!(saved.input_source_ids.is_empty());
+        assert_eq!(saved.integrations.len(), 33);
+        assert_eq!(saved.debounce_ms, 300);
+        assert!(!saved.highlighter_service_enabled);
+        assert_eq!(saved.last_update_check, Some(123));
     }
 }
