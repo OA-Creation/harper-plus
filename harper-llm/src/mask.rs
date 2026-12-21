@@ -7,7 +7,8 @@
 //!   math and link patterns are written differently.
 //! - Chat syntax (`@mention`, `#channel`, `:emoji:`) is also protected.
 
-use std::sync::LazyLock;
+use pulldown_cmark::{Event, Parser, Tag};
+use std::{ops::Range, sync::LazyLock};
 
 use regex::Regex;
 
@@ -22,19 +23,17 @@ pub struct Masked {
 static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         &[
-            // Markdown link or image. Only `[` and `](target)` are masked: the link text stays editable.
-            r#"(?P<open>!?\[)(?P<label>[^\]\[]*)(?P<close>\]\([^)\s]+(?:\s+"[^"]*")?\))"#,
-            r"```[^`]*```|``[^`]*``|`[^`]+`",     // inline code
-            r"\[\[[^\]]*\]\]",                    // wiki link
-            r"\[\^[^\]]+\]",                      // footnote reference
-            r"\$[^\s$](?:[^$\n]*[^\s$])?\$",      // inline math
-            r"<https?://[^>\s]+>",                // autolink
-            r"</?[a-zA-Z][\w-]*(?:\s[^<>]*)?/?>", // HTML tag
-            r#"\bhttps?://[^\s<>()]*[^\s<>().,;:!?'"]"#, // bare URL, without trailing punctuation
-            r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b",  // email (before mentions, so it wins)
-            r"@\w(?:[\w.-]*\w)?",                 // chat mention
-            r"#\w(?:[\w-]*\w)?",                  // chat channel
-            r":[a-z][a-z0-9_+-]*:",               // chat emoji code
+            r"(?is:<code(?:\s[^>]*)?>.*?(?:</code\s*>|\z))",
+            r"\[\[[^\]]*\]\]",                            // wiki link
+            r"\[\^[^\]]+\]",                              // footnote reference
+            r"\$[^\s$](?:[^$\n]*[^\s$])?\$",              // inline math
+            r"<https?://[^>\s]+>",                        // autolink
+            r"</?[a-zA-Z][\w-]*(?:\s[^<>]*)?/?>",         // HTML tag
+            r#"(?i:\bhttps?://[^\s<>]*[^\s<>.,;:!?'"])"#, // bare URL, without trailing punctuation
+            r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b",          // email (before mentions, so it wins)
+            r"@\w(?:[\w.-]*\w)?",                         // chat mention
+            r"#\w(?:[\w-]*\w)?",                          // chat channel
+            r":[a-z][a-z0-9_+-]*:",                       // chat emoji code
         ]
         .join("|"),
     )
@@ -43,45 +42,51 @@ static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
 
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"⟦(\d+)⟧").unwrap());
 
+/// Byte ranges to protect before splitting a document into model requests.
+pub fn protected_ranges(text: &str) -> Vec<Range<usize>> {
+    let mut ranges: Vec<_> = PROTECTED.find_iter(text).map(|m| m.range()).collect();
+    ranges.extend(
+        Parser::new(text)
+            .into_offset_iter()
+            .filter_map(|(event, span)| {
+                matches!(
+                    event,
+                    Event::Code(_)
+                        | Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_))
+                )
+                .then_some(span)
+            }),
+    );
+    ranges.sort_unstable_by_key(|span| span.start);
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for span in ranges {
+        if let Some(previous) = merged.last_mut()
+            && previous.end > span.start
+        {
+            previous.end = previous.end.max(span.end);
+        } else {
+            merged.push(span);
+        }
+    }
+    merged
+}
+
 /// Replaces protected spans with numbered placeholders.
 pub fn mask(text: &str) -> Masked {
     let mut originals = Vec::new();
     let mut masked = String::with_capacity(text.len());
-    mask_into(text, &mut masked, &mut originals);
+    let mut last = 0;
+    for span in protected_ranges(text) {
+        masked.push_str(&text[last..span.start]);
+        masked.push_str(&format!("⟦{}⟧", originals.len()));
+        last = span.end;
+        originals.push(text[span].to_owned());
+    }
+    masked.push_str(&text[last..]);
     Masked {
         text: masked,
         originals,
     }
-}
-
-fn mask_into(text: &str, masked: &mut String, originals: &mut Vec<String>) {
-    let mut last = 0;
-    let push_placeholder = |masked: &mut String, originals: &mut Vec<String>, original: &str| {
-        masked.push_str(&format!("⟦{}⟧", originals.len()));
-        originals.push(original.to_owned());
-    };
-
-    for captures in PROTECTED.captures_iter(text) {
-        let whole = captures.get(0).unwrap();
-        masked.push_str(&text[last..whole.start()]);
-
-        match (
-            captures.name("open"),
-            captures.name("label"),
-            captures.name("close"),
-        ) {
-            (Some(open), Some(label), Some(close)) => {
-                push_placeholder(masked, originals, open.as_str());
-                mask_into(label.as_str(), masked, originals);
-                push_placeholder(masked, originals, close.as_str());
-            }
-            _ => push_placeholder(masked, originals, whole.as_str()),
-        }
-
-        last = whole.end();
-    }
-
-    masked.push_str(&text[last..]);
 }
 
 /// Restores the placeholders. Every placeholder must appear exactly once and in its
@@ -122,18 +127,21 @@ mod tests {
     }
 
     #[test]
-    fn keeps_link_text_editable() {
+    fn masks_entire_link() {
         let masked = mask("See [the guide](https://example.com/guide) when your ready.");
 
-        assert_eq!(masked.text, "See ⟦0⟧the guide⟦1⟧ when your ready.");
-        assert_eq!(masked.originals, vec!["[", "](https://example.com/guide)"]);
+        assert_eq!(masked.text, "See ⟦0⟧ when your ready.");
+        assert_eq!(
+            masked.originals,
+            vec!["[the guide](https://example.com/guide)"]
+        );
     }
 
     #[test]
     fn masks_protected_content_inside_link_labels() {
         let text = "See [`example` or a@example.org](https://example.org).";
         let result = mask(text);
-        assert_eq!(result.text, "See ⟦0⟧⟦1⟧ or ⟦2⟧⟦3⟧.");
+        assert_eq!(result.text, "See ⟦0⟧.");
         assert_eq!(
             unmask(&result.text, &result.originals).as_deref(),
             Some(text)
