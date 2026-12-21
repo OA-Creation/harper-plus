@@ -92,6 +92,13 @@ pub fn probe_element_rect_for_text_range(
     }
 
     let value = unsafe { CFType::wrap_under_create_rule(value) };
+    decode_rect(&value)
+}
+
+pub fn decode_rect(value: &CFType) -> TextRangeBoundsProbe {
+    if value.type_of() != unsafe { accessibility_sys::AXValueGetTypeID() } {
+        return TextRangeBoundsProbe::Unavailable;
+    }
     let ax_value = value.as_CFTypeRef() as AXValueRef;
     let value_type = unsafe { AXValueGetType(ax_value) };
 
@@ -333,10 +340,20 @@ pub fn element_rect_for_text_range_with_fallback(
             && end <= child_end
             && let Some(range) =
                 utf16_range(&child_text, start_index - child_start..end - child_start)
-            && let Ok(Some(rect)) =
-                element_rect_for_text_range(&child, range.location, range.length)
         {
-            return Some(rect);
+            if let Ok(Some(rect)) =
+                element_rect_for_text_range(&child, range.location, range.length)
+            {
+                return Some(rect);
+            }
+            // Dia can report a frame for a text run but no bounds for its words.
+            if let Some(rect) = super::estimated_bounds::estimated_rect(
+                &child,
+                &child_text,
+                start_index - child_start..end - child_start,
+            ) {
+                return Some(rect);
+            }
         }
 
         cursor = child_end;
