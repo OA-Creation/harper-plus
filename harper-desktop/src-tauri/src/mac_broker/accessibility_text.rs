@@ -147,6 +147,7 @@ pub struct RectCollector<'a> {
     pid: i32,
     bundle_id: Arc<str>,
     handler: Arc<dyn TextHandler>,
+    changed_editor: RefCell<&'a mut dyn FnMut(&AXUIElement) -> bool>,
     expected_rect_count: Cell<usize>,
     read_failed: Cell<bool>,
     lint_text: RefCell<&'a mut LintCallback<'a>>,
@@ -171,6 +172,11 @@ impl TreeVisitor for RectCollector<'_> {
             self.read_failed.set(true);
             return TreeWalkerFlow::Continue;
         };
+        if (self.changed_editor.borrow_mut())(element) {
+            self.read_failed.set(false);
+            return TreeWalkerFlow::Exit;
+        }
+        self.read_failed.set(false);
 
         let mut rects = self.rects.borrow_mut();
         let organized_lints = (self.lint_text.borrow_mut())(&string);
@@ -214,7 +220,9 @@ impl TreeVisitor for RectCollector<'_> {
             }
         }
 
-        TreeWalkerFlow::Continue
+        // Chromium can focus a wrapper. Lint its first readable editor
+        // only. Static text runs are still traversed for range geometry.
+        TreeWalkerFlow::Exit
     }
     fn exit_element(&self, _element: &AXUIElement) {}
 }
@@ -225,12 +233,14 @@ impl<'a> RectCollector<'a> {
         pid: i32,
         bundle_id: Arc<str>,
         handler: Arc<dyn TextHandler>,
+        changed_editor: &'a mut dyn FnMut(&AXUIElement) -> bool,
     ) -> Self {
         Self {
             pid,
             bundle_id,
             handler,
             rects: RefCell::new(Vec::new()),
+            changed_editor: RefCell::new(changed_editor),
             expected_rect_count: Cell::new(0),
             read_failed: Cell::new(false),
             lint_text: RefCell::new(lint_text),

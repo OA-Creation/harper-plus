@@ -5,7 +5,7 @@ use std::{
 };
 
 #[derive(Default)]
-pub(crate) struct DebounceState {
+pub struct DebounceState {
     resume_immediately: bool,
     last_observed_text: Option<String>,
     last_text_change: Option<Instant>,
@@ -14,7 +14,6 @@ pub(crate) struct DebounceState {
 }
 
 impl DebounceState {
-    #[cfg(any(target_os = "macos", test))]
     pub fn pause(&mut self) {
         *self = Self {
             resume_immediately: true,
@@ -22,12 +21,13 @@ impl DebounceState {
         };
     }
 
-    pub(crate) fn status(&mut self, text: &str, debounce_ms: u64) -> DebounceStatus {
+    pub fn status(&mut self, text: &str, debounce_ms: u64) -> DebounceStatus {
         if std::mem::take(&mut self.resume_immediately) {
             self.last_observed_text = Some(text.to_owned());
             return DebounceStatus::Ready;
         }
         if debounce_ms == 0 {
+            *self = Self::default();
             return DebounceStatus::Ready;
         }
 
@@ -37,8 +37,9 @@ impl DebounceState {
             self.last_observed_text = Some(text.to_string());
             self.last_text_change = Some(now);
             self.last_linted_text = None;
+            self.last_lints.clear();
 
-            return DebounceStatus::Cached(self.last_lints.clone());
+            return DebounceStatus::Cached(BTreeMap::new());
         }
 
         if self.last_linted_text.as_deref() == Some(text) {
@@ -47,17 +48,17 @@ impl DebounceState {
 
         let Some(last_text_change) = self.last_text_change else {
             self.last_text_change = Some(now);
-            return DebounceStatus::Cached(self.last_lints.clone());
+            return DebounceStatus::Cached(BTreeMap::new());
         };
 
         if now.duration_since(last_text_change) < Duration::from_millis(debounce_ms) {
-            return DebounceStatus::Cached(self.last_lints.clone());
+            return DebounceStatus::Cached(BTreeMap::new());
         }
 
         DebounceStatus::Ready
     }
 
-    pub(crate) fn store_lints(
+    pub fn store_lints(
         &mut self,
         text: &str,
         debounce_ms: u64,
@@ -72,7 +73,7 @@ impl DebounceState {
     }
 }
 
-pub(crate) enum DebounceStatus {
+pub enum DebounceStatus {
     Ready,
     Cached(BTreeMap<String, Vec<Lint>>),
 }
@@ -98,5 +99,35 @@ mod tests {
             state.status("after", 500),
             DebounceStatus::Cached(_)
         ));
+    }
+
+    #[test]
+    fn changed_text_never_offers_old_actions_during_delay() {
+        for edited in ["I believe it.", "Now I recieve it."] {
+            let mut state = DebounceState::default();
+            state.pause();
+            let old = "I recieve it.";
+            let actions = BTreeMap::from([("Spelling".to_owned(), vec![Lint::default()])]);
+            assert!(matches!(state.status(old, 300), DebounceStatus::Ready));
+            state.store_lints(old, 300, &actions);
+            assert!(
+                matches!(state.status(old,300), DebounceStatus::Cached(lints) if !lints.is_empty())
+            );
+            for text in [edited, edited, old] {
+                assert!(
+                    matches!(state.status(text,300), DebounceStatus::Cached(lints) if lints.is_empty())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn identical_text_after_configuration_or_field_change_is_rechecked() {
+        let mut state = DebounceState::default();
+        let text = "same";
+        state.status(text, 300);
+        state.store_lints(text, 300, &BTreeMap::from([("old".to_owned(), vec![])]));
+        state.pause();
+        assert!(matches!(state.status(text, 300), DebounceStatus::Ready));
     }
 }

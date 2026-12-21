@@ -69,6 +69,8 @@ pub struct MacBroker {
     /// Tauri requires a Send broker; retained AX handles must stay on their capturing thread.
     /// The wrapper enforces that restriction for access and drop. Only the highlighter populates it.
     last_focused: Option<SendWrapper<FocusedTarget>>,
+    last_editor: Option<SendWrapper<AXUIElement>>,
+    focus_changed: Option<SendWrapper<Box<dyn Fn()>>>,
     is_integration_enabled: Box<dyn FnMut(&str) -> bool + Send + Sync>,
     application_icon_cache: Mutex<HashMap<String, Vec<u8>>>,
     text_handler: std::sync::Arc<text_handler::RoutingTextHandler>,
@@ -84,6 +86,8 @@ impl MacBroker {
     pub fn new(is_integration_enabled: impl FnMut(&str) -> bool + Send + Sync + 'static) -> Self {
         Self {
             last_focused: None,
+            last_editor: None,
+            focus_changed: None,
             input_policy: None,
             is_integration_enabled: Box::new(is_integration_enabled),
             application_icon_cache: Mutex::new(HashMap::new()),
@@ -100,6 +104,11 @@ impl MacBroker {
         self
     }
 
+    pub fn with_focus_change(mut self, invalidate: impl Fn() + 'static) -> Self {
+        self.focus_changed = Some(SendWrapper::new(Box::new(invalidate)));
+        self
+    }
+
     /// Refreshes the exact target during external focus and preserves it during overlay focus.
     ///
     /// The element lookup runs on every external-focus read, even within the same application.
@@ -110,10 +119,19 @@ impl MacBroker {
         read_element: impl FnOnce(pid_t) -> Option<AXUIElement>,
     ) -> Option<FocusedTarget> {
         if focused_pid != std::process::id() as pid_t {
-            self.last_focused = Some(SendWrapper::new(FocusedTarget {
+            let next = FocusedTarget {
                 pid: focused_pid,
                 element: read_element(focused_pid),
-            }));
+            };
+            if self.last_focused.as_deref() != Some(&next) {
+                self.last_editor = None;
+                self.last_focused = Some(SendWrapper::new(next));
+                if let Some(invalidate) = &self.focus_changed {
+                    invalidate();
+                }
+                // Close even an identical popup before publishing another field's actions.
+                return None;
+            }
         }
 
         self.last_focused.as_deref().cloned()
@@ -333,14 +351,12 @@ impl OsBroker for MacBroker {
                 self.window_movement = None;
                 self.reset_accessibility_activation();
                 eprintln!("Unable to identify focused window: {err}");
-                return None;
+                return Some(Vec::new());
             }
         };
         let Some(target) = self.resolve_target(focused_pid, |pid| {
             ax_element_attribute(&AXUIElement::application(pid), kAXFocusedUIElementAttribute).ok()
         }) else {
-            self.window_movement = None;
-            self.reset_accessibility_activation();
             return Some(Vec::new());
         };
         let pid = target.pid;
@@ -350,13 +366,13 @@ impl OsBroker for MacBroker {
             Ok(None) => {
                 self.window_movement = None;
                 self.reset_accessibility_activation();
-                return None;
+                return Some(Vec::new());
             }
             Err(error) => {
                 self.window_movement = None;
                 self.reset_accessibility_activation();
                 eprintln!("Unable to identify focused app bundle: {error}");
-                return None;
+                return Some(Vec::new());
             }
         };
 
@@ -373,23 +389,35 @@ impl OsBroker for MacBroker {
 
         let el = AXUIElement::application(pid);
         if !self.ensure_accessibility_activation(pid, &bundle_identifier, &el) {
-            return None;
+            return Some(Vec::new());
         }
 
-        let Some(focused) = target.traversal_root(focused_pid == std::process::id() as pid_t)
-        else {
+        let Some(focused) = target.element else {
             return Some(Vec::new());
         };
 
-        let walker = TreeWalker::new();
+        let mut changed_editor = |element: &AXUIElement| {
+            if self.last_editor.as_deref() == Some(element) {
+                return false;
+            }
+            let changed = self
+                .last_editor
+                .replace(SendWrapper::new(element.clone()))
+                .is_some();
+            if changed && let Some(invalidate) = &self.focus_changed {
+                invalidate();
+            }
+            changed
+        };
         let collector = RectCollector::new(
             lint_text,
             pid,
             bundle_identifier.into(),
             self.text_handler.clone(),
+            &mut changed_editor,
         );
 
-        walker.walk(&focused, &collector);
+        TreeWalker::new().walk(&focused, &collector);
 
         collector.unwrap_rects()
     }
@@ -529,5 +557,18 @@ mod input_policy_tests {
         assert!(broker.should_hide_overlay());
         let boxes = broker.get_boxes(&mut |_| panic!("must not lint text"));
         assert!(boxes.is_some_and(|boxes| boxes.is_empty()));
+    }
+
+    #[test]
+    fn switching_process_invalidates_even_when_ax_focus_is_unavailable() {
+        use std::{cell::Cell, rc::Rc};
+        let changes = Rc::new(Cell::new(0));
+        let observed = changes.clone();
+        let mut broker =
+            MacBroker::new(|_| true).with_focus_change(move || observed.set(observed.get() + 1));
+        for pid in [11, 11, 22, 22] {
+            broker.resolve_target(pid, |_| None);
+        }
+        assert_eq!(changes.get(), 2);
     }
 }

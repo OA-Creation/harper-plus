@@ -270,9 +270,17 @@ impl WindowManagerApp {
             self.last_ax_read = Some(Instant::now());
         }
 
-        if let Some(lints) = self.os_broker.get_boxes(self.lint_text.as_mut())
-            && self.render_state.set_lints(lints)
-        {
+        let changed = match self.os_broker.get_boxes(self.lint_text.as_mut()) {
+            Some(lints) => self.render_state.set_lints(lints),
+            #[cfg(target_os = "macos")]
+            None => {
+                self.hovered_lint = None;
+                self.render_state.read_failed(Instant::now())
+            }
+            #[cfg(not(target_os = "macos"))]
+            None => false,
+        };
+        if changed {
             self.request_redraws();
         }
     }
@@ -333,7 +341,12 @@ impl WindowManagerApp {
     }
 
     fn refresh_config(&mut self) {
-        (self.refresh_config)();
+        if (self.refresh_config)() {
+            self.render_state.set_lints(Vec::new());
+            self.hovered_lint = None;
+            self.next_os_poll = Instant::now();
+            self.request_redraws();
+        }
     }
 
     /// Toggles native click-through behavior based on the cursor's current interactive Harper target,

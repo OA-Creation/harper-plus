@@ -241,7 +241,7 @@ pub fn popup_debug() {
         |_, _| {},
         |_| {},
         |_| {},
-        || {},
+        || false,
         || {},
     )
     .unwrap();
@@ -322,14 +322,18 @@ pub fn run_highlighter(has_parent: bool) {
         let snapshot = config_snapshot.clone();
         let debounce = lint_debounce_state.clone();
         let was_allowed = std::cell::Cell::new(true);
-        broker.with_input_policy(move || {
-            let current = objc2::MainThreadMarker::new().and_then(current_id);
-            let allowed = allows_checking(&snapshot.borrow().input_source_ids, current.as_deref());
-            if was_allowed.replace(allowed) && !allowed {
-                debounce.borrow_mut().pause();
-            }
-            allowed
-        })
+        let focus_cache = debounce.clone();
+        broker
+            .with_focus_change(move || focus_cache.borrow_mut().pause())
+            .with_input_policy(move || {
+                let current = objc2::MainThreadMarker::new().and_then(current_id);
+                let allowed =
+                    allows_checking(&snapshot.borrow().input_source_ids, current.as_deref());
+                if was_allowed.replace(allowed) && !allowed {
+                    debounce.borrow_mut().pause();
+                }
+                allowed
+            })
     };
 
     let ignore_client = client.clone();
@@ -359,6 +363,9 @@ pub fn run_highlighter(has_parent: bool) {
     let refresh_debounce_ms = debounce_ms.clone();
     let refresh_linter = linter.clone();
 
+    let ignore_cache = lint_debounce_state.clone();
+    let dictionary_cache = lint_debounce_state.clone();
+    let disable_cache = lint_debounce_state.clone();
     let lint_text = move |text: &str| {
         let debounce_ms = *lint_debounce_ms.borrow();
         let mut debounce_state = lint_debounce_state.borrow_mut();
@@ -388,6 +395,7 @@ pub fn run_highlighter(has_parent: bool) {
                 .ignore_lint(lint, document);
         }
 
+        ignore_cache.borrow_mut().pause();
         let snapshot = ignore_ignored_lints.borrow().clone();
         if let Err(error) = ignore_runtime.block_on(
             ignore_client
@@ -400,6 +408,7 @@ pub fn run_highlighter(has_parent: bool) {
     };
 
     let add_to_dictionary = move |word: &str| {
+        dictionary_cache.borrow_mut().pause();
         let mut config = dictionary_config.borrow_mut();
         config
             .mutable_dictionary
@@ -424,7 +433,10 @@ pub fn run_highlighter(has_parent: bool) {
             .expect("IPC client lock poisoned")
             .disable_rule(rule_name),
     ) {
-        Ok(config) => disable_linter.borrow_mut().config.merge_from(config),
+        Ok(config) => {
+            disable_cache.borrow_mut().pause();
+            disable_linter.borrow_mut().config.merge_from(config)
+        }
         Err(error) => eprintln!("failed to disable rule {rule_name}: {error}"),
     };
 
@@ -446,7 +458,7 @@ pub fn run_highlighter(has_parent: bool) {
 
     let refresh_config = move || {
         if !has_parent {
-            return;
+            return false;
         }
 
         match fetch_highlighter_config(
@@ -463,8 +475,10 @@ pub fn run_highlighter(has_parent: bool) {
                     &refresh_debounce_ms,
                     &refresh_linter,
                 ) {
-                    *refresh_debounce_state.borrow_mut() = DebounceState::default();
+                    refresh_debounce_state.borrow_mut().pause();
+                    return true;
                 }
+                false
             }
             Err(error) => {
                 eprintln!("failed to refresh highlighter config: {error}");
@@ -582,6 +596,15 @@ fn apply_highlighter_config(
         *linter.borrow_mut() = config.create_linter();
         *dictionary.borrow_mut() = config.create_dictionary();
     }
+    let changed = changed || {
+        let previous = snapshot.borrow();
+        config.ai_settings != previous.ai_settings
+            || config.ignored_lints != previous.ignored_lints
+            || config.debounce_ms != previous.debounce_ms
+            || config.integrations != previous.integrations
+            || config.auto_enable_new_apps != previous.auto_enable_new_apps
+            || config.input_source_ids != previous.input_source_ids
+    };
     *ignored_lints.borrow_mut() = config.ignored_lints.clone();
     match integrations.lock() {
         Ok(mut integrations) => {

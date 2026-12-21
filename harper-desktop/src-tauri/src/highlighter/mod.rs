@@ -17,7 +17,7 @@ use crate::rect::ActionableLint;
 type IgnoreLint = Box<dyn FnMut(&Lint, &Document)>;
 type AddToDictionary = Box<dyn FnMut(&str)>;
 type DisableRule = Box<dyn FnMut(&str)>;
-type RefreshConfig = Box<dyn FnMut()>;
+type RefreshConfig = Box<dyn FnMut() -> bool>;
 type OpenSettings = Box<dyn FnMut()>;
 
 /// Public entry point for the screen highlighter system.
@@ -36,7 +36,7 @@ impl Highlighter {
         ignore_lint: impl FnMut(&Lint, &Document) + 'static,
         add_to_dictionary: impl FnMut(&str) + 'static,
         disable_rule: impl FnMut(&str) + 'static,
-        refresh_config: impl FnMut() + 'static,
+        refresh_config: impl FnMut() -> bool + 'static,
         open_settings: impl FnMut() + 'static,
     ) -> Result<Self, Error> {
         let lint_text: LintText = Box::new(lint_text);
