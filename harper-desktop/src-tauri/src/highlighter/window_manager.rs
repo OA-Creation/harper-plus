@@ -84,6 +84,13 @@ impl WindowManager {
     /// Transfers ownership into winit's application handler because `run_app` owns the process-level
     /// event loop until the overlay exits.
     pub fn run_window_for_each_monitor(self) -> Result<(), Error> {
+        #[cfg(target_os = "macos")]
+        let _settings_observer = {
+            let proxy = self.event_loop.create_proxy();
+            crate::mac_broker::notifications::observe_settings(move || {
+                let _ = proxy.send_event(());
+            })
+        };
         let mut app = WindowManagerApp::new(
             self.rects,
             self.os_broker,
@@ -318,6 +325,12 @@ impl WindowManagerApp {
 }
 
 impl ApplicationHandler for WindowManagerApp {
+    #[cfg(target_os = "macos")]
+    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+        self.refresh_config();
+        self.next_os_poll = Instant::now();
+    }
+
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(error) = self.update_overlay_visibility() {
             self.error = Some(error);

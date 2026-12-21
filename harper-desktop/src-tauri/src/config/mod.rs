@@ -37,6 +37,7 @@ pub struct Config {
     pub integrations: Vec<Integration>,
     pub auto_enable_new_apps: bool,
     pub onboarding_state: OnboardingState,
+    pub input_source_ids: Vec<String>,
     pub debounce_ms: u64,
     /// Whether the main process may check for and install updates automatically.
     pub auto_update: bool,
@@ -57,11 +58,26 @@ impl Config {
             integrations: Integration::curated_integrations(),
             auto_enable_new_apps: false,
             onboarding_state: OnboardingState::Welcome,
+            input_source_ids: Self::default_input_source_ids(),
             debounce_ms: 0,
             auto_update: true,
             last_update_check: None,
             highlighter_service_enabled: true,
         }
+    }
+
+    fn default_input_source_ids() -> Vec<String> {
+        vec!["com.apple.keylayout.ABC".to_owned()]
+    }
+
+    pub fn save_input_source_ids(&mut self, ids: Vec<String>) -> Result<(), Error> {
+        let path = Self::main_path().ok_or(Error::ConfigDirUnavailable)?;
+        let previous = std::mem::replace(&mut self.input_source_ids, ids);
+        let result = self.save_main_to(&path);
+        if result.is_err() {
+            self.input_source_ids = previous;
+        }
+        result
     }
 
     fn detect_system_dialect() -> Dialect {
@@ -224,19 +240,21 @@ impl Config {
         path: &std::path::Path,
     ) -> Result<(), Error> {
         let previous = std::mem::replace(&mut self.weirpacks, packs);
-        let result = (|| {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let temporary = path.with_extension("json.tmp");
-            fs::write(&temporary, self.serialize_main()?)?;
-            fs::rename(temporary, path)?;
-            Ok(())
-        })();
+        let result = self.save_main_to(path);
         if result.is_err() {
             self.weirpacks = previous;
         }
         result
+    }
+
+    fn save_main_to(&self, path: &std::path::Path) -> Result<(), Error> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temporary = path.with_extension("json.tmp");
+        fs::write(&temporary, self.serialize_main()?)?;
+        fs::rename(temporary, path)?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -273,6 +291,7 @@ impl Config {
             "integrations": &self.integrations,
             "auto_enable_new_apps": self.auto_enable_new_apps,
             "onboarding_state": self.onboarding_state,
+            "input_source_ids": &self.input_source_ids,
             "debounce_ms": self.debounce_ms,
             "auto_update": self.auto_update,
             "last_update_check": self.last_update_check,
@@ -305,6 +324,8 @@ impl Config {
                     Some(true) | None => OnboardingState::Complete,
                 },
             },
+            input_source_ids: deserialize_optional_field(object, "input_source_ids")?
+                .unwrap_or_else(Self::default_input_source_ids),
             debounce_ms: deserialize_optional_field(object, "debounce_ms")?.unwrap_or(0),
             auto_update: deserialize_optional_field(object, "auto_update")?.unwrap_or(true),
             last_update_check: deserialize_optional_field::<Option<u64>>(
@@ -361,6 +382,49 @@ impl Default for Config {
 mod tests {
     use super::{Config, Integration, OnboardingState};
     use harper_core::DictWordMetadata;
+
+    #[test]
+    fn input_source_ids_migrate_without_changing_existing_settings() {
+        let mut config = Config::new();
+        assert_eq!(config.input_source_ids, ["com.apple.keylayout.ABC"]);
+        config.integrations = (0..33)
+            .map(|i| Integration {
+                bundle_id: format!("org.example.App{i}"),
+                enabled: i % 3 != 0,
+            })
+            .collect();
+        config.debounce_ms = 483;
+        config.auto_update = false;
+        config.last_update_check = Some(123456789);
+        config.onboarding_state = OnboardingState::Complete;
+        let expected: serde_json::Value =
+            serde_json::from_str(&config.serialize_main().unwrap()).unwrap();
+        let mut legacy = expected.clone();
+        legacy.as_object_mut().unwrap().remove("input_source_ids");
+        let migrated = Config::deserialize_main(&legacy.to_string()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&migrated.serialize_main().unwrap()).unwrap();
+        assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn input_source_ids_preserve_pause_and_custom_selection() {
+        let mut config = Config::new();
+        for ids in [
+            vec![],
+            vec![
+                "org.example.ime".to_owned(),
+                "com.apple.keylayout.US".to_owned(),
+            ],
+        ] {
+            config.save_input_source_ids(ids.clone()).unwrap();
+            let saved = std::fs::read_to_string(Config::main_path().unwrap()).unwrap();
+            assert_eq!(
+                Config::deserialize_main(&saved).unwrap().input_source_ids,
+                ids
+            );
+        }
+    }
 
     #[test]
     fn onboarding_states_round_trip_as_strings() {
