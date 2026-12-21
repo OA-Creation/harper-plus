@@ -1,3 +1,5 @@
+> **Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版。** 我们计划让桌面端按当前输入法决定是否检查，加入能解释每处修改原因的 AI 语法检查，并挑选社区 fork 中的 bug 修复。这些改动在本仓库独立维护，不向官方提交 PR。下文是上游项目的原始说明。
+
 <div id="header" align="center">
     <img src="logo.svg" width="400px" />
     <h1>Harper</h1>

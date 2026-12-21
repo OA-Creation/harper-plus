@@ -1,0 +1,23 @@
+Harper Plus is an unofficial derivative of Harper.
+https://github.com/Automattic/harper
+Copyright 2024 Automattic Inc.
+The original Apache License, Version 2.0 is included in LICENSE.
+All upstream copyright notices are retained.
+
+Planned sources for future changes (no code imported from these projects yet)
+
+Lantern — AI provider clients and macOS Keychain integration
+https://github.com/KlaraGraff/lantern
+MIT License
+Copyright (c) 2026 yicheng47
+Copyright (c) 2026 OA
+Copies will retain both copyright notices and the MIT permission notice.
+
+Twinsen81/harper — harper-llm and desktop grammar suggestions with explanations
+https://github.com/Twinsen81/harper/tree/llm-prototype
+Apache License, Version 2.0
+
+eGlu-dot-app/harperSwift — selected desktop bug fixes
+https://github.com/eGlu-dot-app/harperSwift
+Derived from https://github.com/taehee-pd/harperSwift
+Apache License, Version 2.0
