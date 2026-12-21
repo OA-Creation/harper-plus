@@ -2806,6 +2806,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "harper-llm"
+version = "3.4.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "harper-ls"
 version = "3.4.0"
 dependencies = [

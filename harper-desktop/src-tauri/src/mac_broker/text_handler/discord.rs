@@ -1,4 +1,5 @@
 use super::super::accessibility_text::cf_type_to_string;
+use super::selection::{check_snapshot, checked_edit};
 use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
 use accessibility::{attribute::AXUIElementAttributes, ui_element::AXUIElement};
 use accessibility_sys::{
@@ -32,32 +33,6 @@ impl TextHandler for DiscordTextHandler {
             suggestion,
         )
     }
-}
-/// Maps Harper's character span to the UTF-16 selection and text a native editor needs.
-/// Rejects stale snapshots rather than editing whatever now occupies the same offsets.
-fn discord_edit(
-    snapshot: &str,
-    current: &str,
-    span: std::ops::Range<usize>,
-    suggestion: &Suggestion,
-) -> Option<(CFRange, String)> {
-    if snapshot != current || span.start > span.end || span.end > snapshot.chars().count() {
-        return None;
-    }
-    let (start, replacement) = match suggestion {
-        Suggestion::InsertAfter(text) => (span.end, text.iter().collect()),
-        Suggestion::Remove => (span.start, String::new()),
-        Suggestion::ReplaceWith(text) => (span.start, text.iter().collect()),
-    };
-    let units = |n| snapshot.chars().take(n).map(char::len_utf16).sum::<usize>() as isize;
-    let location = units(start);
-    Some((
-        CFRange {
-            location,
-            length: units(span.end) - location,
-        },
-        replacement,
-    ))
 }
 
 /// Discord may expose layout newlines around inline emoji in AXValue but omit them
@@ -140,8 +115,7 @@ fn apply_discord_edit(
         return Err("target is not focused".into());
     }
     let current = cf_type_to_string(&element.value()?).ok_or("not text")?;
-    let (mut range, text) =
-        discord_edit(snapshot, &current, span.clone(), suggestion).ok_or("stale suggestion")?;
+    let (mut range, text) = checked_edit(snapshot, &current, span.clone(), suggestion)?;
     let start = if matches!(suggestion, Suggestion::InsertAfter(_)) {
         span.end
     } else {
@@ -207,6 +181,8 @@ fn apply_discord_edit(
         down.set_string(&text);
         up.set_string(&text);
     }
+    let current = cf_type_to_string(&element.value()?).ok_or("not text")?;
+    check_snapshot(snapshot, &current)?;
     down.post_to_pid(pid);
     up.post_to_pid(pid);
     Ok(())
