@@ -27,7 +27,7 @@ description: 记录桌面端检查流程、输入法控制点、社区修复的�
 
 ### 标识、更新和签名
 
-- `harper-desktop/src-tauri/tauri.conf.json` 的 `identifier` 和 `mac_broker/mod.rs` 的 `BUNDLE_ID` 同为 `com.elijahpotter.harper-desktop`，后者用于识别自己。后续一起换成 `com.klaragraff.harper`。
+- `harper-desktop/src-tauri/tauri.conf.json` 的 `identifier` 和 `mac_broker/mod.rs` 的 `BUNDLE_ID` 同为 `com.elijahpotter.harper-desktop`，后者用于识别自己。第三批已一起换成 `com.klaragraff.harper`。
 - `main.rs::run_tauri` 注册 updater。`desktop_updater.rs` 的 `LATEST_VERSION_URL`、`latest_version` 查询官网版本，`start_auto_updates` / `check_and_install` 调用插件。更新时同时改版本查询及 `plugins.updater.endpoints`，指向自己 Releases 的版本清单，配置自己的 `pubkey` 并核对 `bundle.createUpdaterArtifacts`。验证旧版本可更新、签名不符会拒绝。
 - 上游 `.buildkite/commands/build-desktop.sh` 注入 Apple 签名身份和更新签名环境，`justfile` 有 macOS 打包配方。后续仅用自己的 Developer ID Application、`--options runtime --timestamp` 和已有 notarytool 配置公证。无需注册 App ID 或加入钥匙串组。更新签名和系统签名分开，私钥、证书和密码均不得入库。
 

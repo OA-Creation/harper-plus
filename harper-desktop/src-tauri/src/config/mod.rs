@@ -257,18 +257,22 @@ impl Config {
         Ok(())
     }
 
+    fn folder_under(root: &std::path::Path) -> PathBuf {
+        root.join("harper-desktop")
+    }
+
     #[cfg(test)]
     fn folder_path() -> Option<PathBuf> {
         // Each test thread owns its files, including writes from current-thread Tokio tests.
         thread_local! {
             static ROOT: tempfile::TempDir = tempfile::tempdir().expect("create test config root");
         }
-        ROOT.with(|root| Some(root.path().join("harper-desktop")))
+        ROOT.with(|root| Some(Self::folder_under(root.path())))
     }
 
     #[cfg(not(test))]
     fn folder_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|path| path.join("harper-desktop"))
+        dirs::config_dir().as_deref().map(Self::folder_under)
     }
 
     #[allow(dead_code)]
@@ -662,6 +666,18 @@ mod tests {
             std::fs::read_to_string(folder.join("dictionary.txt"))
                 .unwrap()
                 .contains("blorple")
+        );
+    }
+
+    #[test]
+    fn new_bundle_keeps_the_existing_macos_config_location() {
+        let app: serde_json::Value =
+            serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(app["identifier"], "com.klaragraff.harper");
+        let root = std::path::Path::new("/Users/example/Library/Application Support");
+        assert_eq!(
+            Config::folder_under(root).join("config.json"),
+            root.join("harper-desktop/config.json")
         );
     }
 
