@@ -1,0 +1,106 @@
+#!/bin/bash
+# Run on the release commit. Use --dry-run to sign locally without submitting anything.
+set +x
+set -euo pipefail
+
+repo=OA-Creation/harper-plus
+identity='Developer ID Application: JIANWEI LI'
+key="$HOME/.config/harper-plus/updater.key"
+target=aarch64-apple-darwin
+cd "$(dirname "$0")/../.."
+root=$PWD
+
+fail() { echo "$*" >&2; exit 1; }
+[[ $# == 2 && ($1 == --dry-run || $1 == --publish) ]] || fail "Usage: $0 --dry-run|--publish MAJOR.MINOR.PATCH"
+mode=$1
+version=$2
+[[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Expected a numeric release version"
+tag="plus-v$version"
+commit=$(git rev-parse HEAD)
+[[ -f $key && ! -L $key && $(stat -f %Lp "$key") == 600 ]] || fail "Expected a private updater key with mode 600"
+python3 - "$key.pub" "$version" <<'PY'
+import json, pathlib, sys
+config = json.loads(pathlib.Path('harper-desktop/src-tauri/tauri.conf.json').read_text())
+if pathlib.Path(sys.argv[1]).read_text().strip() != config['plugins']['updater']['pubkey']:
+    sys.exit("Updater public key mismatch")
+if config['identifier'] != 'com.klaragraff.harper':
+    sys.exit("Unexpected application identifier")
+if tuple(map(int, sys.argv[2].split('.'))) <= tuple(map(int, config['version'].split('.'))):
+    sys.exit("Release must advance the upstream version")
+PY
+
+if [[ $mode == --publish ]]; then
+    [[ -z $(git status --porcelain) ]] || fail "Publish only from a clean checkout"
+    [[ $commit == "$(git ls-remote --exit-code origin refs/heads/master | cut -f1)" ]] || fail "Publish only from current master"
+    next=$(python3 scripts/harper-plus/next-version.py)
+    [[ $version == "$next" ]] || fail "Expected release version $next"
+    upstream=$(git ls-remote --tags --refs upstream "refs/tags/v$version")
+    [[ -z $upstream ]] || fail "Version already used by upstream"
+fi
+
+unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_SIGNING_PRIVATE_KEY_PATH
+export CARGO_TARGET_DIR="$root/harper-desktop/src-tauri/target"
+# Create updater artifacts ourselves after signing and stapling the final .app.
+mac-ci-turn --build bash -euc '
+    export DISABLE_WASM_OPT=1
+    just build-harperjs build-harper-editor
+    cd harper-desktop
+    pnpm install --frozen-lockfile
+    pnpm exec tauri build --no-sign --target "$1" --bundles app --config "$2"
+' _ "$target" "{\"version\":\"$version\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
+
+app="$CARGO_TARGET_DIR/$target/release/bundle/macos/Harper.app"
+info="$app/Contents/Info.plist"
+[[ $(plutil -extract CFBundleIdentifier raw "$info") == com.klaragraff.harper ]] || fail "Wrong bundle ID"
+[[ $(plutil -extract CFBundleShortVersionString raw "$info") == "$version" ]] || fail "Wrong bundle version"
+out="$root/target/harper-plus/$tag"
+mkdir -p "$out"
+archive="$out/Harper.app.tar.gz"
+codesign --force --options runtime --timestamp --sign "$identity" "$app"
+codesign --verify --strict --deep "$app"
+codesign -dv --verbose=4 "$app" 2>&1 | grep -E '^(Identifier|Authority|Timestamp|TeamIdentifier)=|^CodeDirectory '
+
+if [[ $mode == --publish ]]; then
+    ditto -c -k --keepParent "$app" "$out/Harper.zip"
+    xcrun notarytool submit "$out/Harper.zip" --keychain-profile moments-notary --wait --output-format json |
+        python3 -c 'import json,sys; result=json.load(sys.stdin); print(result["status"],result["id"]); sys.exit(result["status"] != "Accepted")'
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    codesign --verify --strict --deep "$app"
+    spctl --assess --type execute --verbose=4 "$app"
+else
+    spctl --assess --type execute --verbose=4 "$app" || echo "Dry run skips notarization. Gatekeeper may reject this build." >&2
+fi
+
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$(dirname "$app")" Harper.app
+(
+    cd harper-desktop
+    export TAURI_SIGNING_PRIVATE_KEY_PATH="$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
+    pnpm exec tauri signer sign "$archive" >/dev/null 2>&1
+) || fail "Updater signing failed"
+[[ -s $archive.sig ]] || fail "Missing updater signature"
+python3 - "$archive" "$version" "$repo" <<'PY'
+import datetime, json, pathlib, sys
+archive, version, repo = sys.argv[1:]
+manifest = {
+    "version": version,
+    "pub_date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+    "platforms": {"darwin-aarch64": {
+        "signature": pathlib.Path(archive + ".sig").read_text().strip(),
+        "url": f"https://github.com/{repo}/releases/download/plus-v{version}/Harper.app.tar.gz"
+    }}
+}
+pathlib.Path(archive).with_name("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+PY
+
+echo "Signed release files in $out"
+if [[ $mode == --publish ]]; then
+    [[ $(git rev-parse HEAD) == "$commit" ]] && git diff --quiet HEAD || fail "Checkout changed during build"
+    notes=(--generate-notes)
+    if [[ $version == 3.4.1000 ]]; then
+        notes=(--notes "Harper Plus 首个 Apple Silicon 版本。支持按输入法启用检查、配置 AI 语法服务，并从本仓库接收签名更新。")
+    fi
+    gh release create "$tag" -R OA-Creation/harper-plus --target "$commit" --draft \
+        --title "Harper Plus $version" "${notes[@]}" "$archive" "$archive.sig" "$out/latest.json"
+    gh release edit "$tag" -R OA-Creation/harper-plus --draft=false --latest
+fi
