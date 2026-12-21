@@ -54,20 +54,29 @@ fn key_count() -> u32 {
     }
 }
 
-fn limit_wait(element: &AXUIElement) -> TextResult<()> {
+// AX timeouts persist on the handle. Always reset to the system default
+// before normal polling resumes, including on errors and cancellation.
+pub struct WriteTimeout<'a>(&'a AXUIElement);
+
+impl Drop for WriteTimeout<'_> {
+    fn drop(&mut self) {
+        unsafe { AXUIElementSetMessagingTimeout(self.0.as_concrete_TypeRef(), 0.0) };
+    }
+}
+
+pub fn limit_wait(element: &AXUIElement) -> TextResult<WriteTimeout<'_>> {
     if unsafe { AXUIElementSetMessagingTimeout(element.as_concrete_TypeRef(), 0.05) }
         != kAXErrorSuccess
     {
         return Err("unable to bound editor response time".into());
     }
-    Ok(())
+    Ok(WriteTimeout(element))
 }
 
 pub fn focus_ready(target: &TextTarget, activate: bool) -> TextResult<bool> {
-    limit_wait(&target.element)?;
     let pid = target.pid;
     let app = AXUIElement::application(pid);
-    limit_wait(&app)?;
+    let _timeout = limit_wait(&app)?;
     let front = frontmost_application_pid().ok_or("unknown foreground application")?;
     if front == std::process::id() as i32 {
         if activate {
@@ -87,7 +96,7 @@ pub fn focus_ready(target: &TextTarget, activate: bool) -> TextResult<bool> {
 
 pub fn check_focus(target: &TextTarget) -> TextResult<()> {
     let app = AXUIElement::application(target.pid);
-    limit_wait(&app)?;
+    let _timeout = limit_wait(&app)?;
     let element = ax_element_attribute(&app, kAXFocusedUIElementAttribute)?;
     validate_focus(
         target.pid,

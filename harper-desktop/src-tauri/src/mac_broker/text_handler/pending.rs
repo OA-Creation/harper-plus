@@ -54,6 +54,7 @@ pub fn schedule_write(
         }
         target.guard.check()?;
         check_deadline(deadline)?;
+        let _timeout = super::write_guard::limit_wait(&target.element)?;
         write.take().ok_or("edit already attempted")?(&target)?;
         Ok(true)
     }) {

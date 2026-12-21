@@ -1,7 +1,7 @@
 //! Chromium accepts AX selections but can ignore AX text writes. Use native
 //! input for the selected range, following harperSwift 12ad90cb and f50c26c5.
 use super::selection::{check_snapshot, checked_edit};
-use super::write_guard::check_focus;
+use super::write_guard::{check_focus, limit_wait};
 use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
 use accessibility::{attribute::AXAttribute, ui_element::AXUIElement};
 use accessibility_sys::{
@@ -88,6 +88,7 @@ impl Drop for Selection {
     fn drop(&mut self) {
         if self.restore
             && self.original != self.requested
+            && let Ok(_timeout) = limit_wait(&self.target.element)
             && range_of(&self.target).ok() == Some(self.requested)
             && check_focus(&self.target).is_ok()
             && self.target.guard.keyboard_unchanged()
@@ -166,6 +167,7 @@ pub fn apply_native_edit(
     set_range(target, range)?;
     super::pending::schedule(deadline, move || {
         let target = &selected.target;
+        let _timeout = limit_wait(&target.element)?;
         verify(target, &snapshot)?;
         let current = range_of(target)?;
         if current == selected.original && current != range {
@@ -189,6 +191,7 @@ pub fn apply_native_edit(
         super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
             check_focus(&target)?;
             target.guard.check()?;
+            let _timeout = limit_wait(&target.element)?;
             let actual = DefaultTextHandler.read_text(&target)?;
             confirm_edit(&snapshot, &updated, &actual)
         })?;
