@@ -1,3 +1,4 @@
+use crate::config::AiSettings;
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints, linting::FlatConfig, spell::MutableDictionary,
 };
@@ -115,6 +116,15 @@ where
             Response::GetIntegrations { integrations } => Ok(integrations),
             _ => Err(ProtocolError::UnexpectedResponse {
                 expected: "GetIntegrations",
+            }),
+        }
+    }
+
+    pub async fn get_ai_settings(&mut self) -> Result<AiSettings, ProtocolError> {
+        match self.send_request(Request::GetAiSettings).await? {
+            Response::GetAiSettings { settings } => Ok(settings),
+            _ => Err(ProtocolError::UnexpectedResponse {
+                expected: "GetAiSettings",
             }),
         }
     }
