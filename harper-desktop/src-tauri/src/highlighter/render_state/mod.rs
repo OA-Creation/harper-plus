@@ -632,6 +632,40 @@ mod tests {
     }
 
     #[test]
+    fn release_after_debounce_clears_actions_cannot_edit() {
+        let context = egui::Context::default();
+        let lint = lint_at(100.0);
+        let mut state = state(vec![ActionableLint::new(
+            lint.rect,
+            lint.rule_name,
+            lint.lint,
+            lint.source_text,
+            |_| panic!("stale click applied"),
+        )]);
+        state.open_popup(Some(0), || None);
+        for _ in 0..30 {
+            paint_frame(&mut state, &context, 0, Vec::new());
+        }
+        let pos = state.popup_layout().unwrap().list.min + egui::vec2(80.0, 20.0);
+        let events = |pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        paint_frame(&mut state, &context, 0, events(true));
+        state.set_lints(Vec::new());
+        paint_frame(&mut state, &context, 0, events(false));
+        assert!(state.popup_layout().is_none());
+        assert_eq!(state.hit_target_at_pos(pos), HitTarget::None);
+    }
+
+    #[test]
     fn applying_suggestion_requests_frame_to_clear_popup() {
         let context = egui::Context::default();
         let applied = Rc::new(Cell::new(None));

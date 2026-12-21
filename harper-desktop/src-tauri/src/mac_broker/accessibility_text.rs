@@ -13,10 +13,7 @@ use core_foundation::base::{CFRange, CFType, TCFType};
 use core_foundation::string::CFString;
 use objc2_foundation::NSRect;
 use std::sync::Arc;
-use std::{
-    cell::{Cell, RefCell},
-    ptr,
-};
+use std::{cell::RefCell, ptr};
 
 use crate::rect::{ActionableLint, Rect};
 
@@ -147,8 +144,6 @@ pub struct RectCollector<'a> {
     pid: i32,
     bundle_id: Arc<str>,
     handler: Arc<dyn TextHandler>,
-    expected_rect_count: Cell<usize>,
-    read_failed: Cell<bool>,
     lint_text: RefCell<&'a mut LintCallback<'a>>,
 }
 
@@ -164,7 +159,6 @@ impl TreeVisitor for RectCollector<'_> {
             element: element.clone(),
         };
         let Ok(string) = self.handler.read_text(&target) else {
-            self.read_failed.set(true);
             return TreeWalkerFlow::Continue;
         };
 
@@ -173,9 +167,6 @@ impl TreeVisitor for RectCollector<'_> {
 
         for (rule_name, lints) in organized_lints {
             for lint in lints {
-                self.expected_rect_count
-                    .set(self.expected_rect_count.get() + 1);
-
                 if let Some(length) = lint.span.end.checked_sub(lint.span.start)
                     && let Some(rect) = element_rect_for_text_range_with_fallback(
                         element,
@@ -227,20 +218,12 @@ impl<'a> RectCollector<'a> {
             bundle_id,
             handler,
             rects: RefCell::new(Vec::new()),
-            expected_rect_count: Cell::new(0),
-            read_failed: Cell::new(false),
             lint_text: RefCell::new(lint_text),
         }
     }
 
-    pub fn unwrap_rects(self) -> Option<Vec<ActionableLint>> {
-        let rects = self.rects.into_inner();
-
-        if rects.is_empty() && (self.expected_rect_count.get() > 0 || self.read_failed.get()) {
-            None
-        } else {
-            Some(rects)
-        }
+    pub fn unwrap_rects(self) -> Vec<ActionableLint> {
+        self.rects.into_inner()
     }
 }
 

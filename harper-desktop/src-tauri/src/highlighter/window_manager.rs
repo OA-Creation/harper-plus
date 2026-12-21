@@ -333,7 +333,12 @@ impl WindowManagerApp {
     }
 
     fn refresh_config(&mut self) {
-        (self.refresh_config)();
+        if (self.refresh_config)() {
+            self.render_state.set_lints(Vec::new());
+            self.hovered_lint = None;
+            self.next_os_poll = Instant::now();
+            self.request_redraws();
+        }
     }
 
     /// Toggles native click-through behavior based on the cursor's current interactive Harper target,
