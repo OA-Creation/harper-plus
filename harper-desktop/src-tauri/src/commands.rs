@@ -1,12 +1,15 @@
 //! This module centralizes all the Rust commands to be made available to the JavaScript
 //! environment. Use [`application_message_handler`] to load them into the Tauri runtime.
 
-use crate::config::{Config, InstalledWeirpack, OnboardingState};
+use crate::config::{AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
 use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
 use crate::{IntegrationView, PlatformBroker};
 use base64::{Engine as _, engine::general_purpose};
+#[cfg(target_os = "macos")]
+use harper_ai_client::{AiClient, ApiKey, KeyStore, Keychain};
+use harper_ai_client::{ModelCheck, Provider as AiClientProvider, Service};
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints,
     linting::FlatConfig,
@@ -45,11 +48,22 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         ignore_lint,
         add_to_dictionary,
         get_integrations,
+        get_ai_settings,
+        set_ai_settings,
+        #[cfg(target_os = "macos")]
+        get_ai_key_configured,
+        #[cfg(target_os = "macos")]
+        save_ai_api_key,
+        #[cfg(target_os = "macos")]
+        delete_ai_api_key,
+        #[cfg(target_os = "macos")]
+        check_ai_model,
         get_auto_enable_new_apps,
         set_auto_enable_new_apps,
         add_integration,
         remove_integration,
         set_integration_enabled,
+        set_integration_ai_enabled,
         get_application_icon_data_url,
         get_accessibility_permission_status,
         request_accessibility_permission,
@@ -402,8 +416,99 @@ async fn get_integrations(
             display_name: broker.integration_display_name(&integration.bundle_id),
             bundle_id: integration.bundle_id,
             enabled: integration.enabled,
+            ai_enabled: integration.ai_enabled,
         })
         .collect())
+}
+
+fn ai_service(settings: &AiSettings) -> Result<Service, String> {
+    let provider = match settings.provider {
+        AiProvider::Anthropic => AiClientProvider::Anthropic,
+        AiProvider::OpenAiCompatible => AiClientProvider::OpenAiCompatible,
+    };
+    Service::new(provider, &settings.service_address)
+        .map_err(|_| "Enter a valid HTTPS service address or local HTTP address.".to_owned())
+}
+
+#[tauri::command]
+async fn get_ai_settings(config: State<'_, Arc<Mutex<Config>>>) -> Result<AiSettings, String> {
+    Ok(config.lock().await.ai_settings.clone())
+}
+
+#[tauri::command]
+async fn set_ai_settings(
+    mut ai_settings: AiSettings,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<(), String> {
+    ai_settings.service_address = ai_settings.service_address.trim().to_owned();
+    ai_settings.model = ai_settings.model.trim().to_owned();
+    if ai_settings.model.is_empty() {
+        return Err("Enter a model name.".to_owned());
+    }
+    ai_service(&ai_settings)?;
+
+    let mut config = config.lock().await;
+    let previous = std::mem::replace(&mut config.ai_settings, ai_settings);
+    if let Err(error) = config.save_to_system().await {
+        config.ai_settings = previous;
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn get_ai_key_configured(config: State<'_, Arc<Mutex<Config>>>) -> Result<bool, String> {
+    let settings = config.lock().await.ai_settings.clone();
+    ai_service(&settings)?
+        .configured(&Keychain)
+        .map_err(|_| "Unable to read Harper's keychain entry.".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn save_ai_api_key(
+    api_key: String,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<(), String> {
+    let settings = config.lock().await.ai_settings.clone();
+    let service = ai_service(&settings)?;
+    let key = ApiKey::new(&api_key).map_err(|_| "The API key is invalid.".to_owned())?;
+    Keychain
+        .write(&service, &key)
+        .map_err(|_| "Unable to save the key in Harper's keychain.".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn delete_ai_api_key(config: State<'_, Arc<Mutex<Config>>>) -> Result<(), String> {
+    let settings = config.lock().await.ai_settings.clone();
+    let service = ai_service(&settings)?;
+    Keychain
+        .delete(&service)
+        .map_err(|_| "Unable to delete the key from Harper's keychain.".to_owned())
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum AiModelCheckStatus {
+    Offered,
+    Unlisted,
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn check_ai_model(
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<AiModelCheckStatus, String> {
+    let settings = config.lock().await.ai_settings.clone();
+    let client = AiClient::new(ai_service(&settings)?, settings.model, Arc::new(Keychain));
+    match client.check_model().await {
+        ModelCheck::Offered => Ok(AiModelCheckStatus::Offered),
+        ModelCheck::Unlisted => Ok(AiModelCheckStatus::Unlisted),
+        ModelCheck::Unavailable(error) => Err(error.to_string()),
+    }
 }
 
 #[tauri::command]
@@ -469,6 +574,27 @@ async fn set_integration_enabled(
         .await
         .map_err(|error| error.to_string())?;
 
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_integration_ai_enabled(
+    bundle_id: String,
+    enabled: bool,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<(), String> {
+    let mut config = config.lock().await;
+    let previous = config
+        .integrations
+        .iter()
+        .find(|integration| integration.bundle_id == bundle_id)
+        .map(|integration| integration.ai_enabled)
+        .ok_or_else(|| "Integration not found.".to_owned())?;
+    config.set_integration_ai_enabled(&bundle_id, enabled);
+    if let Err(error) = config.save_to_system().await {
+        config.set_integration_ai_enabled(&bundle_id, previous);
+        return Err(error.to_string());
+    }
     Ok(())
 }
 

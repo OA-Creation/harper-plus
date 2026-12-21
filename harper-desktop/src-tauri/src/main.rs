@@ -64,6 +64,7 @@ mod windows_broker;
 struct IntegrationView {
     bundle_id: String,
     enabled: bool,
+    ai_enabled: bool,
     display_name: String,
 }
 
@@ -553,12 +554,13 @@ fn fetch_highlighter_config(
         let ignored_lints = client.get_ignored_lints().await?;
         let lint_config = client.get_lint_config().await?;
         let integrations = client.get_integrations().await?;
+        let ai_settings = client.get_ai_settings().await?;
         let auto_enable_new_apps = client.get_auto_enable_new_apps().await?;
         let debounce_ms = client.get_debounce_ms().await?;
 
         Ok(Config {
             input_source_ids: client.get_input_source_ids().await?,
-            ai_settings: crate::config::AiSettings::default(),
+            ai_settings,
             weirpacks: client.get_weirpacks().await?,
             dialect,
             mutable_dictionary,
