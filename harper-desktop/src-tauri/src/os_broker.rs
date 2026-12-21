@@ -42,6 +42,11 @@ pub trait OsBroker {
     /// Grab the position of the user's cursor on the screen.
     fn cursor_position(&self) -> Option<egui::Pos2>;
 
+    /// Main-thread input source gate. App and text-version checks remain separate.
+    fn input_source_allows_checking(&self) -> bool {
+        true
+    }
+
     /// Whether the OS currently requires the overlay to be hidden.
     /// Implementations may cache platform checks between calls.
     fn should_hide_overlay(&mut self) -> bool;

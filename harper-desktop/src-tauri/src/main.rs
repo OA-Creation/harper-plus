@@ -264,8 +264,10 @@ pub fn run_highlighter(has_parent: bool) {
     let startup_config = match startup_config {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("failed to hydrate highlighter config, using defaults: {error}");
-            Config::new()
+            eprintln!("failed to hydrate highlighter config: {error}");
+            let mut fallback = Config::new();
+            fallback.input_source_ids.clear();
+            fallback
         }
     };
 
@@ -306,6 +308,22 @@ pub fn run_highlighter(has_parent: bool) {
     let lint_dictionary = dictionary.clone();
     let lint_debounce_ms = debounce_ms.clone();
     let lint_debounce_state = Rc::new(RefCell::new(DebounceState::default()));
+
+    #[cfg(target_os = "macos")]
+    let broker = {
+        use mac_broker::input_source::{allows_checking, current_id};
+        let snapshot = config_snapshot.clone();
+        let debounce = lint_debounce_state.clone();
+        let was_allowed = std::cell::Cell::new(true);
+        broker.with_input_policy(move || {
+            let current = objc2::MainThreadMarker::new().and_then(current_id);
+            let allowed = allows_checking(&snapshot.borrow().input_source_ids, current.as_deref());
+            if was_allowed.replace(allowed) && !allowed {
+                debounce.borrow_mut().pause();
+            }
+            allowed
+        })
+    };
 
     let ignore_client = client.clone();
     let ignore_runtime = sync_runtime.clone();
