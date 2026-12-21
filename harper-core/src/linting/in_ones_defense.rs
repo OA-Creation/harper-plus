@@ -98,9 +98,22 @@ impl ExprLinter for InOnesDefense {
 
         match prep {
             To => {
-                if preceded_by_word(ctx, |t| {
-                    t.get_ch(src).eq_any_ignore_ascii_case_str(MOTION_VERBS)
-                }) {
+                // Flag only sentence, clause, and justification lead-ins. In all other
+                // contexts, including motion and infinitives, "to" keeps its literal sense.
+                let starts_clause = ctx.is_none_or(|(before, _)| {
+                    before
+                        .iter()
+                        .rev()
+                        .find(|token| !token.kind.is_whitespace())
+                        .is_none_or(|token| token.kind.is_punctuation())
+                });
+                let follows_lead_in = preceded_by_word(ctx, |token| {
+                    token.get_ch(src).eq_any_ignore_ascii_case_str(&[
+                        "and", "but", "so", "yet", "or", "though", "although", "well", "also",
+                        "plus", "now", "say", "says", "said", "saying",
+                    ])
+                });
+                if !starts_clause && !follows_lead_in {
                     return None;
                 }
             }
@@ -170,6 +183,44 @@ mod tests {
             InOnesDefense::default(),
             "Everyone has something to say in one's defense.",
         );
+    }
+
+    #[test]
+    fn keeps_to_my_defense_after_non_lead_in_verbs() {
+        for text in [
+            "I rushed to my defense.",
+            "They argued to my defense.",
+            "We referred to my defense.",
+            "Please listen to my defense.",
+            "I want to my defense.",
+            "The path leads to my defense.",
+        ] {
+            assert_no_lints(text, InOnesDefense::default());
+        }
+    }
+
+    #[test]
+    fn flags_to_my_defense_at_clause_boundaries_and_after_lead_ins() {
+        for (text, expected) in [
+            (
+                "To my defense, the tests passed.",
+                "In my defense, the tests passed.",
+            ),
+            (
+                "And to her defence, she asked first.",
+                "And in her defence, she asked first.",
+            ),
+            (
+                "He said to their defense it was late.",
+                "He said in their defense it was late.",
+            ),
+            (
+                "The plan was risky (to our defense, it was cheap).",
+                "The plan was risky (in our defense, it was cheap).",
+            ),
+        ] {
+            assert_suggestion_result(text, InOnesDefense::default(), expected);
+        }
     }
 
     #[test]
