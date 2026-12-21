@@ -134,7 +134,11 @@ pub fn apply_native_edit(
     if range.length == 0 && text.is_empty() {
         return Ok(());
     }
-    let events = keyboard_events(&text)?;
+    // Prepare every event before touching the user's selection.
+    let events = typing_chunks(&text)?
+        .into_iter()
+        .map(keyboard_events)
+        .collect::<TextResult<Vec<_>>>()?;
     let mut selected = Selection {
         target: target.clone(),
         original: range_of(target)?,
@@ -154,6 +158,12 @@ pub fn apply_native_edit(
     let mut chars = snapshot.chars().collect();
     suggestion.apply(span, &mut chars);
     let updated = chars.into_iter().collect::<String>();
+    let offset = snapshot
+        .chars()
+        .take(start)
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let replacement = offset..offset + text.len();
     let snapshot = snapshot.to_owned();
     verify(target, &snapshot)?;
     check_focus(target)?;
@@ -183,42 +193,70 @@ pub fn apply_native_edit(
         target.guard.check()?;
         super::pending::check_deadline(deadline)?;
         selected.restore = false;
-        events.0.post_to_pid(target.pid);
-        events.1.post_to_pid(target.pid);
+        // Never yield or stop between chunks once posting has begun.
+        for (down, up) in &events {
+            down.post_to_pid(target.pid);
+            up.post_to_pid(target.pid);
+        }
         let target = target.clone();
         let updated = updated.clone();
         let snapshot = snapshot.clone();
+        let replacement = replacement.clone();
         super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
             let _timeout = limit_wait(&target.element)?;
             check_focus(&target)?;
             target.guard.check()?;
             let actual = DefaultTextHandler.read_text(&target)?;
-            confirm_edit(&snapshot, &updated, &actual)
+            confirm_edit(&snapshot, &updated, replacement.clone(), &actual)
         })?;
         Ok(true)
     })
 }
 
-fn confirm_edit(before: &str, expected: &str, actual: &str) -> TextResult<bool> {
-    if actual != before && actual != expected {
-        return Err("unexpected editor value".into());
+fn confirm_edit(
+    before: &str,
+    expected: &str,
+    replacement: std::ops::Range<usize>,
+    actual: &str,
+) -> TextResult<bool> {
+    if actual == expected {
+        return Ok(true);
     }
-    Ok(actual == expected)
+    if actual == before {
+        return Ok(false);
+    }
+    // Only the replacement can be incomplete. Both surrounding slices must be intact.
+    if let Some(partial) = actual
+        .strip_prefix(&expected[..replacement.start])
+        .and_then(|rest| rest.strip_suffix(&expected[replacement.end..]))
+        && expected[replacement].starts_with(partial)
+    {
+        return Ok(false);
+    }
+    Err("unexpected editor value".into())
 }
 
-fn validate_input(text: &str) -> TextResult<()> {
-    if text.encode_utf16().count() > 20
-        || text
-            .chars()
-            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
-    {
-        return Err("unsafe or multi-event keyboard input".into());
+fn typing_chunks(text: &str) -> TextResult<Vec<&str>> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    let mut units = 0;
+    for (offset, ch) in text.char_indices() {
+        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
+            return Err("unsafe keyboard input".into());
+        }
+        if units + ch.len_utf16() > 20 {
+            chunks.push(&text[start..offset]);
+            start = offset;
+            units = 0;
+        }
+        units += ch.len_utf16();
     }
-    Ok(())
+    // An empty replacement still needs one delete event.
+    chunks.push(&text[start..]);
+    Ok(chunks)
 }
 
 fn keyboard_events(text: &str) -> TextResult<(CGEvent, CGEvent)> {
-    validate_input(text)?;
     let source =
         CGEventSource::new(CGEventSourceStateID::Private).map_err(|_| "keyboard unavailable")?;
     let event = |down| -> TextResult<CGEvent> {
@@ -239,28 +277,45 @@ mod tests {
     use super::*;
 
     #[test]
-    fn waits_only_for_unchanged_text_and_never_reposts() {
-        assert!(!confirm_edit("cat", "dog", "cat").unwrap());
-        assert!(confirm_edit("cat", "dog", "dog").unwrap());
-        assert!(confirm_edit("cat", "dog", "do").is_err());
+    fn waits_for_partial_readback_only_with_intact_surrounding_text() {
+        let before = "😃 cat!";
+        let expected = "😃 an exceptionally long replacement!";
+        let check =
+            |actual: &str| confirm_edit(before, expected, "😃 ".len()..expected.len() - 1, actual);
+        assert!(!check(before).unwrap());
+        assert!(!check("😃 an exceptionally lon!").unwrap());
+        assert!(check(expected).unwrap());
+        assert!(check("😃 another word!").is_err());
+        assert!(check("😃 an exceptionally lon?").is_err());
+        assert!(check("an exceptionally lon!").is_err());
+        assert!(confirm_edit("cat", "", 0..0, "").unwrap());
     }
 
     #[test]
-    fn only_one_event_including_surrogate_pairs() {
-        for text in ["", "123456789012345678😃"] {
-            assert!(validate_input(text).is_ok());
-        }
-        for text in [
-            "1234567890123456789😃",
-            "123456789012345678901",
-            "\n",
-            "\t",
-            "\r",
-            "\0",
-            "\u{2028}",
-            "\u{2029}",
-        ] {
-            assert!(validate_input(text).is_err());
+    fn chunks_preserve_surrogates_and_one_delete() {
+        assert_eq!(typing_chunks("").unwrap(), [""]);
+        assert_eq!(
+            typing_chunks("123456789012345678😃x").unwrap(),
+            ["123456789012345678😃", "x"]
+        );
+        assert_eq!(
+            typing_chunks("1234567890123456789😃").unwrap(),
+            ["1234567890123456789", "😃"]
+        );
+        let text = "a😃".repeat(45);
+        let chunks = typing_chunks(&text).unwrap();
+        assert_eq!(chunks.concat(), text);
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.encode_utf16().count() <= 20)
+        );
+    }
+
+    #[test]
+    fn refuses_controls_even_in_later_chunks() {
+        for ch in ['\n', '\t', '\r', '\0', '\u{2028}', '\u{2029}'] {
+            assert!(typing_chunks(&format!("{}{ch}", "a".repeat(42))).is_err());
         }
     }
 
