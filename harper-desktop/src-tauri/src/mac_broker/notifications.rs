@@ -11,7 +11,7 @@ use core_foundation_sys::{
 };
 use std::{ffi::c_void, ptr};
 
-const SETTINGS_CHANGED: &str = "com.elijahpotter.harper-desktop.input-source-settings-changed";
+const SETTINGS_CHANGED: &str = "com.klaragraff.harper.input-source-settings-changed";
 
 pub fn post_settings_changed() {
     let name = CFString::new(SETTINGS_CHANGED);
@@ -24,6 +24,17 @@ pub fn post_settings_changed() {
             1,
         );
     }
+}
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    static kTISNotifySelectedKeyboardInputSourceChanged: CFNotificationName;
+}
+
+pub fn observe_selected_source(callback: impl Fn() + 'static) -> Observer {
+    let name =
+        unsafe { CFString::wrap_under_get_rule(kTISNotifySelectedKeyboardInputSourceChanged) };
+    Observer::new(name, callback)
 }
 
 pub fn observe_settings(callback: impl Fn() + 'static) -> Observer {

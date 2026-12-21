@@ -23,13 +23,20 @@ const OS_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const OVERLAY_RESUME_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
+enum Wake {
+    #[cfg(target_os = "macos")]
+    Settings,
+    #[cfg(target_os = "macos")]
+    InputSource,
+}
+
 /// Owns the winit event loop and the overlay windows created for each monitor.
 ///
 /// `WindowManager` is intentionally separate from `Highlighter` because winit event-loop ownership
 /// is a process-level concern. It also keeps monitor enumeration, native window lifecycle, and event
 /// dispatch out of the public highlighter API.
 pub struct WindowManager {
-    event_loop: EventLoop<()>,
+    event_loop: EventLoop<Wake>,
     rects: Vec<ActionableLint>,
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
@@ -56,7 +63,7 @@ impl WindowManager {
         os_broker: Box<dyn OsBroker>,
         callbacks: WindowManagerCallbacks,
     ) -> Result<Self, Error> {
-        let mut event_loop_builder = EventLoop::builder();
+        let mut event_loop_builder = EventLoop::<Wake>::with_user_event();
 
         #[cfg(target_os = "macos")]
         event_loop_builder
@@ -88,7 +95,14 @@ impl WindowManager {
         let _settings_observer = {
             let proxy = self.event_loop.create_proxy();
             crate::mac_broker::notifications::observe_settings(move || {
-                let _ = proxy.send_event(());
+                let _ = proxy.send_event(Wake::Settings);
+            })
+        };
+        #[cfg(target_os = "macos")]
+        let _source_observer = {
+            let proxy = self.event_loop.create_proxy();
+            crate::mac_broker::notifications::observe_selected_source(move || {
+                let _ = proxy.send_event(Wake::InputSource);
             })
         };
         let mut app = WindowManagerApp::new(
@@ -255,6 +269,7 @@ impl WindowManagerApp {
             return Ok(());
         }
         self.overlays_hidden = hidden;
+        self.next_os_poll = Instant::now();
         if hidden {
             self.repaints.deadlines.clear();
         }
@@ -324,27 +339,34 @@ impl WindowManagerApp {
     }
 }
 
-impl ApplicationHandler for WindowManagerApp {
+impl ApplicationHandler<Wake> for WindowManagerApp {
     #[cfg(target_os = "macos")]
-    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
-        self.refresh_config();
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
+        if matches!(event, Wake::Settings) {
+            self.refresh_config();
+            self.last_config_poll = Instant::now();
+        }
         self.next_os_poll = Instant::now();
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if let Err(error) = self.update_overlay_visibility() {
             self.error = Some(error);
             event_loop.exit();
-            return;
         }
+    }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         if now.duration_since(self.last_config_poll) >= CONFIG_POLL_INTERVAL {
             self.refresh_config();
             self.last_config_poll = Instant::now();
         }
 
-        if now >= self.next_os_poll {
+        if let Err(error) = self.update_overlay_visibility() {
+            self.error = Some(error);
+            event_loop.exit();
+            return;
+        }
+
+        if Instant::now() >= self.next_os_poll {
             // Rendering while displays sleep can rapidly accumulate Metal drawables (#3874).
             // Pause OS reads and repaint deadlines, but keep configuration synchronization alive.
             let was_paused = self.overlays_paused;
@@ -433,6 +455,17 @@ impl ApplicationHandler for WindowManagerApp {
                     .request(window_id, Instant::now(), Duration::ZERO);
             }
             self.next_os_poll = Instant::now();
+        }
+
+        // A redraw or click may already be queued ahead of the source-change notification.
+        if matches!(
+            event,
+            WindowEvent::RedrawRequested | WindowEvent::MouseInput { .. }
+        ) && let Err(error) = self.update_overlay_visibility()
+        {
+            self.error = Some(error);
+            event_loop.exit();
+            return;
         }
 
         // Ignore queued redraws while paused: no GPU work or new animation deadlines should

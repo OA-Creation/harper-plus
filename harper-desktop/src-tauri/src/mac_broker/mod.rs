@@ -6,7 +6,6 @@ mod app_icons;
 mod core_foundation_utilities;
 mod focused_target;
 mod focused_window_pid;
-#[allow(dead_code)]
 pub mod input_source;
 pub mod notifications;
 mod screenshot;
@@ -75,6 +74,7 @@ pub struct MacBroker {
     window_movement: Option<WindowMovementState>,
     accessibility_activation: Option<AccessibilityActivationState>,
     screenshot_poll: ScreenshotPoll,
+    input_policy: Option<SendWrapper<Box<dyn Fn() -> bool>>>,
 }
 
 impl MacBroker {
@@ -83,6 +83,7 @@ impl MacBroker {
     pub fn new(is_integration_enabled: impl FnMut(&str) -> bool + Send + Sync + 'static) -> Self {
         Self {
             last_focused: None,
+            input_policy: None,
             is_integration_enabled: Box::new(is_integration_enabled),
             application_icon_cache: Mutex::new(HashMap::new()),
             text_handler: Default::default(),
@@ -90,6 +91,12 @@ impl MacBroker {
             accessibility_activation: None,
             screenshot_poll: ScreenshotPoll::new(Instant::now()),
         }
+    }
+
+    /// The highlighter runs this callback on the same thread as its config snapshot and TIS.
+    pub fn with_input_policy(mut self, policy: impl Fn() -> bool + 'static) -> Self {
+        self.input_policy = Some(SendWrapper::new(Box::new(policy)));
+        self
     }
 
     /// Refreshes the exact target during external focus and preserves it during overlay focus.
@@ -305,11 +312,20 @@ impl OsBroker for MacBroker {
         app_id == BUNDLE_ID
     }
 
+    fn input_source_allows_checking(&self) -> bool {
+        self.input_policy
+            .as_ref()
+            .is_some_and(|policy| policy.valid() && policy())
+    }
+
     fn should_hide_overlay(&mut self) -> bool {
-        self.screenshot_poll.is_running()
+        !self.input_source_allows_checking() || self.screenshot_poll.is_running()
     }
 
     fn get_boxes(&mut self, lint_text: &mut LintCallback) -> Option<Vec<ActionableLint>> {
+        if !self.input_source_allows_checking() {
+            return Some(Vec::new());
+        }
         let focused_pid = match focused_window_pid::focused_window_pid() {
             Ok(pid) => pid,
             Err(err) => {
@@ -499,4 +515,18 @@ fn bundle_identifier_for_pid(pid: pid_t) -> Result<Option<String>, Box<dyn StdEr
 /// Adds a duration to an instant without panicking on overflow.
 fn instant_after(now: Instant, duration: Duration) -> Instant {
     now.checked_add(duration).unwrap_or(now)
+}
+
+#[cfg(test)]
+mod input_policy_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_input_source_hides_and_clears_before_reading_the_app() {
+        let mut broker =
+            MacBroker::new(|_| panic!("must not resolve an app")).with_input_policy(|| false);
+        assert!(broker.should_hide_overlay());
+        let boxes = broker.get_boxes(&mut |_| panic!("must not lint text"));
+        assert!(boxes.is_some_and(|boxes| boxes.is_empty()));
+    }
 }
