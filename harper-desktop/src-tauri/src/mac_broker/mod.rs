@@ -13,7 +13,7 @@ mod screenshot;
 mod text_handler;
 mod window_stability;
 
-use accessibility::TreeVisitor;
+use accessibility::TreeWalker;
 use accessibility::ui_element::AXUIElement;
 use accessibility_sys::{
     AXIsProcessTrusted, AXIsProcessTrustedWithOptions, kAXFocusedUIElementAttribute,
@@ -69,6 +69,7 @@ pub struct MacBroker {
     /// Tauri requires a Send broker; retained AX handles must stay on their capturing thread.
     /// The wrapper enforces that restriction for access and drop. Only the highlighter populates it.
     last_focused: Option<SendWrapper<FocusedTarget>>,
+    last_editor: Option<SendWrapper<AXUIElement>>,
     focus_changed: Option<SendWrapper<Box<dyn Fn()>>>,
     is_integration_enabled: Box<dyn FnMut(&str) -> bool + Send + Sync>,
     application_icon_cache: Mutex<HashMap<String, Vec<u8>>>,
@@ -85,6 +86,7 @@ impl MacBroker {
     pub fn new(is_integration_enabled: impl FnMut(&str) -> bool + Send + Sync + 'static) -> Self {
         Self {
             last_focused: None,
+            last_editor: None,
             focus_changed: None,
             input_policy: None,
             is_integration_enabled: Box::new(is_integration_enabled),
@@ -122,6 +124,7 @@ impl MacBroker {
                 element: read_element(focused_pid),
             };
             if self.last_focused.as_deref() != Some(&next) {
+                self.last_editor = None;
                 self.last_focused = Some(SendWrapper::new(next));
                 if let Some(invalidate) = &self.focus_changed {
                     invalidate();
@@ -393,16 +396,30 @@ impl OsBroker for MacBroker {
             return Some(Vec::new());
         };
 
+        let mut changed_editor = |element: &AXUIElement| {
+            if self.last_editor.as_deref() == Some(element) {
+                return false;
+            }
+            let changed = self
+                .last_editor
+                .replace(SendWrapper::new(element.clone()))
+                .is_some();
+            if changed && let Some(invalidate) = &self.focus_changed {
+                invalidate();
+            }
+            changed
+        };
         let collector = RectCollector::new(
             lint_text,
             pid,
             bundle_identifier.into(),
             self.text_handler.clone(),
+            &mut changed_editor,
         );
 
-        collector.enter_element(&focused);
+        TreeWalker::new().walk(&focused, &collector);
 
-        Some(collector.unwrap_rects())
+        collector.unwrap_rects()
     }
 
     fn cursor_position(&self) -> Option<egui::Pos2> {

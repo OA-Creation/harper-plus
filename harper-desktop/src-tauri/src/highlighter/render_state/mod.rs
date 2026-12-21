@@ -38,6 +38,8 @@ pub enum HitTarget {
 pub struct RenderState {
     /// Last successful accessibility read, retained when a later read fails.
     last_lints: Option<Vec<ActionableLint>>,
+    retained_marks: Vec<crate::rect::PositionedLint>,
+    failed_at: Option<Instant>,
 
     /// Index of the lint whose suggestion popup is currently visible.
     highlighted_lint: Option<usize>,
@@ -86,6 +88,8 @@ impl RenderState {
     ) -> Self {
         let mut state = Self {
             last_lints: None,
+            retained_marks: Vec::new(),
+            failed_at: None,
             highlighted_lint: None,
             shown_suggestion: None,
             current_tip: None,
@@ -112,7 +116,9 @@ impl RenderState {
     /// Returns whether the display needs repainting. Compare data rather than callbacks: even an
     /// identical display must receive fresh suggestion actions targeting the latest OS element.
     pub fn set_lints(&mut self, lints: Vec<ActionableLint>) -> bool {
-        let changed = !same_lint_display(self.lints(), &lints);
+        let changed = !self.retained_marks.is_empty() || !same_lint_display(self.lints(), &lints);
+        self.retained_marks.clear();
+        self.failed_at = None;
         if changed {
             self.invalidate_popup_bounds();
         }
@@ -141,6 +147,25 @@ impl RenderState {
             .filter(|index| row_count.is_some_and(|row_count| *index < row_count));
 
         changed || popup_before != (self.highlighted_lint, self.shown_suggestion)
+    }
+
+    // Keep paint only across brief AX failures. Drop every callback and hit region immediately.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn read_failed(&mut self, now: Instant) -> bool {
+        let first = *self.failed_at.get_or_insert(now);
+        if now.duration_since(first) >= std::time::Duration::from_millis(150) {
+            return !std::mem::take(&mut self.retained_marks).is_empty();
+        }
+        let Some(lints) = self.last_lints.take() else {
+            return false;
+        };
+        let repaint = self.highlighted_lint.is_some();
+        self.close_popup();
+        self.retained_marks = lints
+            .into_iter()
+            .map(|item| crate::rect::PositionedLint::new(item.rect, item.lint))
+            .collect();
+        repaint
     }
 
     fn lints(&self) -> &[ActionableLint] {
@@ -229,6 +254,9 @@ impl RenderState {
     /// Once it reaches its target, an unchanged popup needs no ongoing repaint.
     pub fn render(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
         let window_rect = screen_rects[window];
+        for item in &self.retained_marks {
+            draw_highlight(ui, &to_window_space(&item.rect, window_rect), &item.lint);
+        }
         for positioned_lint in self.lints() {
             draw_highlight(
                 ui,
@@ -629,6 +657,24 @@ mod tests {
             paint_frame(&mut state, &context, 1, Vec::new()),
             Duration::MAX
         );
+    }
+
+    #[test]
+    fn transient_chromium_bounds_failure_preserves_only_paint() {
+        let mut state = state(vec![lint_at(100.0)]);
+        state.open_popup(Some(0), || None);
+        let now = Instant::now();
+        assert!(state.read_failed(now));
+        assert!(state.lints().is_empty());
+        assert_eq!(state.retained_marks.len(), 1);
+        assert_eq!(state.highlighted_lint, None);
+        assert_eq!(
+            state.hit_target_at_pos(egui::pos2(110., 110.)),
+            HitTarget::None
+        );
+        assert!(state.read_failed(now + Duration::from_millis(150)));
+        assert!(state.retained_marks.is_empty());
+        assert!(state.set_lints(vec![lint_at(100.0)]));
     }
 
     #[test]
