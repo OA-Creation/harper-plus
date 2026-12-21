@@ -382,3 +382,7 @@ pub fn merge_llm_lints(organized: &mut BTreeMap<String, Vec<Lint>>, llm_lints: V
         organized.insert(LLM_ORIGIN_TAG.to_owned(), kept);
     }
 }
+
+#[cfg(test)]
+#[path = "llm_worker_tests.rs"]
+mod tests;
