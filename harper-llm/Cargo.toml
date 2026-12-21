@@ -1,0 +1,11 @@
+[package]
+name = "harper-llm"
+version = "3.4.0"
+edition = "2024"
+description = "Grammar checking with a caller-provided language model transport."
+license = "Apache-2.0"
+repository = "https://github.com/OA-Creation/harper-plus"
+publish = false
+
+[dependencies]
+regex = "1.12.3"
