@@ -517,6 +517,7 @@ fn fetch_highlighter_config(
         let debounce_ms = client.get_debounce_ms().await?;
 
         Ok(Config {
+            input_source_ids: client.get_input_source_ids().await?,
             weirpacks: client.get_weirpacks().await?,
             dialect,
             mutable_dictionary,

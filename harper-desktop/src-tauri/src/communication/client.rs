@@ -81,6 +81,15 @@ where
         }
     }
 
+    pub async fn get_input_source_ids(&mut self) -> Result<Vec<String>, ProtocolError> {
+        match self.send_request(Request::GetInputSourceIds).await? {
+            Response::GetInputSourceIds { ids } => Ok(ids),
+            _ => Err(ProtocolError::UnexpectedResponse {
+                expected: "GetInputSourceIds",
+            }),
+        }
+    }
+
     pub async fn get_debounce_ms(&mut self) -> Result<u64, ProtocolError> {
         match self.send_request(Request::GetDebounceMs).await? {
             Response::GetDebounceMs { debounce_ms } => Ok(debounce_ms),

@@ -76,6 +76,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_receives_input_source_changes_including_pause() {
+        let (writer, reader) = duplex(1024);
+        let (responses, replies) = duplex(1024);
+        let config = Arc::new(Mutex::new(Config::new()));
+        let mut client = Client::new(replies, writer);
+        let mut server = Server::new(reader, responses, config.clone());
+        for ids in [vec!["org.example.ime".to_owned()], vec![]] {
+            config.lock().await.input_source_ids = ids.clone();
+            let (result, request) =
+                tokio::join!(client.get_input_source_ids(), server.receive_request());
+            assert!(matches!(request.unwrap(), Some(Request::GetInputSourceIds)));
+            assert_eq!(result.unwrap(), ids);
+        }
+    }
+
+    #[tokio::test]
     async fn client_receives_debounce_ms_from_server() {
         let (client_request_writer, server_request_reader) = duplex(16_384);
         let (server_response_writer, client_response_reader) = duplex(16_384);

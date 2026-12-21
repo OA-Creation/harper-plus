@@ -25,6 +25,8 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         update_weirpack,
         get_lint_config,
         get_dialect,
+        get_input_source_ids,
+        set_input_source_ids,
         get_debounce_ms,
         set_debounce_ms,
         get_auto_update,
@@ -161,6 +163,28 @@ async fn get_lint_config(config: State<'_, Arc<Mutex<Config>>>) -> Result<FlatCo
 #[tauri::command]
 async fn get_dialect(config: State<'_, Arc<Mutex<Config>>>) -> Result<Dialect, String> {
     Ok(config.lock().await.dialect)
+}
+
+#[tauri::command]
+async fn get_input_source_ids(
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<Vec<String>, String> {
+    Ok(config.lock().await.input_source_ids.clone())
+}
+
+#[tauri::command]
+async fn set_input_source_ids(
+    ids: Vec<String>,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<(), String> {
+    config
+        .lock()
+        .await
+        .save_input_source_ids(ids)
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    crate::mac_broker::notifications::post_settings_changed();
+    Ok(())
 }
 
 #[tauri::command]
