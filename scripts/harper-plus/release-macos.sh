@@ -96,7 +96,11 @@ PY
 echo "Signed release files in $out"
 if [[ $mode == --publish ]]; then
     [[ $(git rev-parse HEAD) == "$commit" ]] && git diff --quiet HEAD || fail "Checkout changed during build"
+    notes=(--generate-notes)
+    if [[ $version == 3.4.1000 ]]; then
+        notes=(--notes "Harper Plus 首个 Apple Silicon 版本。支持按输入法启用检查、配置 AI 语法服务，并从本仓库接收签名更新。")
+    fi
     gh release create "$tag" -R OA-Creation/harper-plus --target "$commit" --draft \
-        --title "Harper Plus $version" --generate-notes "$archive" "$archive.sig" "$out/latest.json"
+        --title "Harper Plus $version" "${notes[@]}" "$archive" "$archive.sig" "$out/latest.json"
     gh release edit "$tag" -R OA-Creation/harper-plus --draft=false --latest
 fi
