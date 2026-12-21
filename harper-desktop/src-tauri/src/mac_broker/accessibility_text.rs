@@ -11,11 +11,11 @@ use accessibility_sys::{
 use core::{ffi::c_void, mem::MaybeUninit};
 use core_foundation::base::{CFRange, CFType, TCFType};
 use core_foundation::string::CFString;
+use core_foundation_sys::base::CFHash;
 use objc2_foundation::NSRect;
 use std::sync::Arc;
 use std::{
     cell::{Cell, RefCell},
-    hash::{DefaultHasher, Hash, Hasher},
     ptr,
 };
 
@@ -246,16 +246,9 @@ impl TreeVisitor for RectCollector<'_> {
 }
 
 fn target_id(element: &AXUIElement) -> usize {
-    if let Ok(identifier) = element.identifier() {
-        let identifier = identifier.to_string();
-        if !identifier.is_empty() {
-            let mut hasher = DefaultHasher::new();
-            identifier.hash(&mut hasher);
-            return hasher.finish() as usize;
-        }
-    }
-
-    element.as_concrete_TypeRef() as usize
+    // AX wrappers are recreated during every accessibility poll. CFHash is stable for
+    // equal AXUIElements, whereas the wrapper pointer is only stable for one fetch.
+    unsafe { CFHash(element.as_CFTypeRef()) }
 }
 
 impl<'a> RectCollector<'a> {
@@ -478,5 +471,19 @@ mod tests {
             width: 0.0,
             height: 1.0,
         }));
+    }
+
+    #[test]
+    fn separately_wrapped_application_elements_have_the_same_target_id() {
+        let first = AXUIElement::application(std::process::id() as i32);
+        let second = AXUIElement::application(std::process::id() as i32);
+
+        assert_ne!(
+            unsafe {
+                core_foundation_sys::base::CFEqual(first.as_CFTypeRef(), second.as_CFTypeRef())
+            },
+            0
+        );
+        assert_eq!(target_id(&first), target_id(&second));
     }
 }
