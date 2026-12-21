@@ -7,7 +7,6 @@ Parts of `harper-llm` are ported from [Margin](https://github.com/phoenixak/marg
 - The fix guards (`src/guards.rs`), from `packages/core/src/guards.ts`.
 - The protected-span masking (`src/mask.rs`), from `packages/core/src/mask.ts`.
 - The hunk grouping of the word diff (`src/diff.rs`), from `packages/core/src/diff.ts`.
-- The evaluation fixtures (`eval/fixtures/*.json`), copied unchanged from `packages/eval/fixtures/`.
 
 Margin is licensed under the MIT License:
 
