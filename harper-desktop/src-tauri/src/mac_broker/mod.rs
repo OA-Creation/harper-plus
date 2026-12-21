@@ -6,6 +6,8 @@ mod app_icons;
 mod core_foundation_utilities;
 mod focused_target;
 mod focused_window_pid;
+#[allow(dead_code)]
+pub mod input_source;
 mod screenshot;
 mod text_handler;
 mod window_stability;
