@@ -3,6 +3,7 @@ import { Button, Checkbox, CheckIcon, Input, Select, SettingRow } from 'componen
 import type { Dialect } from 'harper.js';
 import { onMount } from 'svelte';
 import { Client } from '$lib/client';
+import InputSources from '../components/InputSources.svelte';
 import { DIALECT_OPTIONS } from '../settings-data';
 
 export let onRestartOnboarding: () => void;
@@ -414,6 +415,8 @@ function settingsValueToDialect(value: string): Dialect {
         </div>
 
         <div class="divider"></div>
+
+        <InputSources />
 
         <div class="stanza">
           <div class="eyebrow">Writing</div>

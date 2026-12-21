@@ -166,7 +166,7 @@ pub fn run_tauri() {
         && broker.accessibility_permission_status() == AccessibilityPermissionStatus::Granted;
     let config = Arc::new(Mutex::new(config));
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(config.clone())
         .manage(desktop_updater::DesktopUpdater::default())
         .manage(RwLock::new(broker))
@@ -204,27 +204,36 @@ pub fn run_tauri() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("error while building tauri application")
-        .run(|_app, event| {
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::Destroyed,
-                ..
-            } = &event
-            {
-                let _ = windows::sync_dock_visibility(_app, Some(label))
-                    .inspect_err(|err| error!("Could not update Dock visibility: {err}"));
-            }
+        .expect("error while building tauri application");
 
-            // Keep the tray and service alive after the last window closes, but allow Quit.
-            if let tauri::RunEvent::ExitRequested {
-                code: None, api, ..
-            } = event
-            {
-                api.prevent_exit();
-            }
-        });
+    #[cfg(target_os = "macos")]
+    let _sources_observer = {
+        use tauri::Emitter;
+        let handle = app.handle().clone();
+        mac_broker::notifications::observe_enabled_sources(move || {
+            let _ = handle.emit("input-sources-changed", ());
+        })
+    };
+    app.run(|_app, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::WindowEvent {
+            label,
+            event: tauri::WindowEvent::Destroyed,
+            ..
+        } = &event
+        {
+            let _ = windows::sync_dock_visibility(_app, Some(label))
+                .inspect_err(|err| error!("Could not update Dock visibility: {err}"));
+        }
+
+        // Keep the tray and service alive after the last window closes, but allow Quit.
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
 }
 
 pub fn popup_debug() {

@@ -29,11 +29,18 @@ pub fn post_settings_changed() {
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
     static kTISNotifySelectedKeyboardInputSourceChanged: CFNotificationName;
+    static kTISNotifyEnabledKeyboardInputSourcesChanged: CFNotificationName;
 }
 
 pub fn observe_selected_source(callback: impl Fn() + 'static) -> Observer {
     let name =
         unsafe { CFString::wrap_under_get_rule(kTISNotifySelectedKeyboardInputSourceChanged) };
+    Observer::new(name, callback)
+}
+
+pub fn observe_enabled_sources(callback: impl Fn() + 'static) -> Observer {
+    let name =
+        unsafe { CFString::wrap_under_get_rule(kTISNotifyEnabledKeyboardInputSourcesChanged) };
     Observer::new(name, callback)
 }
 
