@@ -38,6 +38,8 @@ use tokio::{
     sync::Mutex,
 };
 
+#[cfg(target_os = "macos")]
+mod accessibility_watch;
 mod app_restart;
 mod args;
 pub mod color;
@@ -164,6 +166,8 @@ pub fn run_tauri() {
 
     let should_start_highlighter = config.highlighter_service_enabled
         && broker.accessibility_permission_status() == AccessibilityPermissionStatus::Granted;
+    #[cfg(target_os = "macos")]
+    let waiting_for_access = config.highlighter_service_enabled && !should_start_highlighter;
     let config = Arc::new(Mutex::new(config));
 
     let app = tauri::Builder::default()
@@ -196,6 +200,14 @@ pub fn run_tauri() {
 
             if is_first_launch || show_onboarding {
                 windows::show_settings_window(app.handle())?;
+            }
+
+            #[cfg(target_os = "macos")]
+            if waiting_for_access {
+                accessibility_watch::start(app.handle().clone());
+                if !is_first_launch && !show_onboarding {
+                    windows::show_settings_window(app.handle())?;
+                }
             }
 
             #[cfg(target_os = "macos")]

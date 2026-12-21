@@ -2814,9 +2814,11 @@ version = "3.4.0"
 dependencies = [
  "anyhow",
  "harper-core",
+ "lru",
  "regex",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
