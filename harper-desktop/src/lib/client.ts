@@ -47,6 +47,11 @@ export interface InstalledWeirpack {
 	bytesBase64: string;
 }
 
+export interface InputSource {
+	id: string;
+	name: string;
+}
+
 export interface Integration {
 	bundle_id: string;
 	enabled: boolean;
@@ -80,6 +85,18 @@ export interface UpdateResult {
 /** Provides an easy-to-use interface for interacting with the main Rust Tauri process.
  * Relevant because that is where the canonical state is stored. */
 export class Client {
+	static getInputSources(): Promise<InputSource[]> {
+		return invoke('get_input_sources');
+	}
+
+	static getInputSourceIds(): Promise<string[]> {
+		return invoke('get_input_source_ids');
+	}
+
+	static setInputSourceIds(ids: string[]): Promise<void> {
+		return invoke('set_input_source_ids', { ids });
+	}
+
 	/** Rebuild the editor engine from canonical settings. A fresh engine removes disabled pack rules and words. */
 	static async createEditorLinter(): Promise<Linter> {
 		const [{ WorkerLinter }, { slimBinaryInlined }, packs, dialect, words, config] =

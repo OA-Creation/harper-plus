@@ -25,6 +25,8 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         update_weirpack,
         get_lint_config,
         get_dialect,
+        #[cfg(target_os = "macos")]
+        get_input_sources,
         get_input_source_ids,
         set_input_source_ids,
         get_debounce_ms,
@@ -163,6 +165,13 @@ async fn get_lint_config(config: State<'_, Arc<Mutex<Config>>>) -> Result<FlatCo
 #[tauri::command]
 async fn get_dialect(config: State<'_, Arc<Mutex<Config>>>) -> Result<Dialect, String> {
     Ok(config.lock().await.dialect)
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn get_input_sources() -> Result<Vec<crate::mac_broker::input_source::InputSource>, String> {
+    let main = objc2::MainThreadMarker::new().ok_or("Input sources require the main thread")?;
+    Ok(crate::mac_broker::input_source::enabled_sources(main))
 }
 
 #[tauri::command]

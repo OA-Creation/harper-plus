@@ -42,7 +42,6 @@ fn source_id(source: &CFType) -> Option<String> {
     string_property(source, unsafe { kTISPropertyInputSourceID })
 }
 
-#[allow(dead_code)]
 pub fn enabled_sources(_: MainThreadMarker) -> Vec<InputSource> {
     // Exclude palettes and parent input methods whose individual modes are selectable.
     let filter = unsafe {
