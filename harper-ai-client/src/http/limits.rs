@@ -1,0 +1,229 @@
+//! Adapted from Lantern ai/{rate_limit,usage,model_check,router}.rs (MIT, see LICENSE-Lantern).
+use super::*;
+use std::{collections::HashMap, sync::Mutex};
+use tokio::{sync::Mutex as AsyncMutex, time::Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Input tokens excluding cache reads and cache writes.
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl Usage {
+    fn record(&mut self, usage: &Value) {
+        let count = |name: &str| usage[name].as_u64().unwrap_or(0);
+        let cached = usage["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .unwrap_or(0);
+        let (input, output, read, write) = if usage.get("input_tokens").is_some() {
+            (
+                count("input_tokens"),
+                count("output_tokens"),
+                count("cache_read_input_tokens"),
+                count("cache_creation_input_tokens"),
+            )
+        } else {
+            (
+                count("prompt_tokens").saturating_sub(cached),
+                count("completion_tokens"),
+                cached,
+                0,
+            )
+        };
+        self.input = self.input.saturating_add(input);
+        self.output = self.output.saturating_add(output);
+        self.cache_read = self.cache_read.saturating_add(read);
+        self.cache_write = self.cache_write.saturating_add(write);
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    usage: Usage,
+    paused_until: Option<Instant>,
+    failures: u32,
+    next_start: Option<Instant>,
+}
+
+impl State {
+    pub fn observe(&mut self, status: reqwest::StatusCode, headers: &reqwest::header::HeaderMap) {
+        if status == 429 {
+            let seconds = headers
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or_else(|| 2 << self.failures.min(5))
+                .clamp(1, 86400);
+            self.paused_until = Some(Instant::now() + Duration::from_secs(seconds));
+            self.failures = self.failures.saturating_add(1);
+        } else if status.is_success() {
+            self.failures = 0;
+        }
+    }
+}
+
+type Buckets = HashMap<(String, String), Arc<AsyncMutex<State>>>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ModelCheck {
+    Offered,
+    Unlisted,
+    Unavailable(Error),
+}
+
+impl AiClient {
+    fn bucket(&self) -> Arc<AsyncMutex<State>> {
+        static BUCKETS: OnceLock<Mutex<Buckets>> = OnceLock::new();
+        BUCKETS
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap()
+            .entry((self.service.account(), self.model.clone()))
+            .or_default()
+            .clone()
+    }
+
+    pub async fn usage(&self) -> Usage {
+        self.bucket().lock().await.usage
+    }
+
+    // Serialize requests per provider and model. A cancelled future releases the lock.
+    async fn limited(&self, request: RequestBuilder) -> Result<Value, Failure> {
+        let bucket = self.bucket();
+        let mut state = bucket.lock().await;
+        if state
+            .paused_until
+            .is_some_and(|until| until > Instant::now())
+        {
+            return Err(Failure::RateLimit);
+        }
+        if let Some(start) = state.next_start {
+            tokio::time::sleep_until(start).await;
+        }
+        state.next_start = Some(Instant::now() + Duration::from_millis(250));
+        let value = self.send(request, &mut state).await?;
+        state.usage.record(&value["usage"]);
+        Ok(value)
+    }
+
+    /// Advisory only. Relays may serve manually entered models they omit from their lists.
+    pub async fn check_model(&self) -> ModelCheck {
+        let client = match http_client() {
+            Ok(c) => c,
+            Err(e) => return ModelCheck::Unavailable(self.error(e)),
+        };
+        let value = match self
+            .limited(client.get(self.service.endpoint("models")))
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => return ModelCheck::Unavailable(self.error(e)),
+        };
+        let Some(list) = value["data"]
+            .as_array()
+            .or_else(|| value["models"].as_array())
+        else {
+            return ModelCheck::Unavailable(self.error(Failure::Response));
+        };
+        let mut result = ModelCheck::Unavailable(self.error(Failure::Response));
+        for id in list
+            .iter()
+            .filter_map(|item| item["id"].as_str().or_else(|| item["name"].as_str()))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let id = id.strip_prefix("models/").unwrap_or(id);
+            if id.eq_ignore_ascii_case(self.model.trim())
+                || undated(id).eq_ignore_ascii_case(self.model.trim())
+            {
+                return ModelCheck::Offered;
+            }
+            result = ModelCheck::Unlisted;
+        }
+        result
+    }
+}
+
+fn undated(name: &str) -> &str {
+    fn digits(text: &str) -> bool {
+        !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+    }
+    for (length, parts) in [(9, [8, 0, 0]), (11, [4, 2, 2])] {
+        let Some(cut) = name.len().checked_sub(length) else {
+            continue;
+        };
+        if cut == 0 || !name.is_char_boundary(cut) {
+            continue;
+        }
+        let (head, tail) = name.split_at(cut);
+        let mut pieces = tail.split('-').skip(1);
+        if tail.starts_with('-')
+            && parts.iter().filter(|width| **width > 0).all(|width| {
+                pieces
+                    .next()
+                    .is_some_and(|piece| piece.len() == *width && digits(piece))
+            })
+            && pieces.next().is_none()
+        {
+            return head;
+        }
+    }
+    name
+}
+
+impl Transport for AiClient {
+    async fn complete(&self, system: &str, user: &str) -> Result<String, Error> {
+        let (path, body) = self.body(system, user);
+        let request = http_client()
+            .map_err(|e| self.error(e))?
+            .post(self.service.endpoint(path))
+            .json(&body);
+        self.limited(request)
+            .await
+            .and_then(|v| self.parse(&v))
+            .map_err(|e| self.error(e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_overrides_exponential_backoff_and_success_resets_it() {
+        use reqwest::{StatusCode, header::HeaderMap};
+        let mut state = State::default();
+        let mut headers = HeaderMap::new();
+        for expected in [2, 4, 8, 16, 32, 64, 64] {
+            let start = Instant::now();
+            state.observe(StatusCode::TOO_MANY_REQUESTS, &headers);
+            assert_eq!((state.paused_until.unwrap() - start).as_secs(), expected);
+        }
+        headers.insert("retry-after", HeaderValue::from_static("17"));
+        let start = Instant::now();
+        state.observe(StatusCode::TOO_MANY_REQUESTS, &headers);
+        assert_eq!((state.paused_until.unwrap() - start).as_secs(), 17);
+        state.observe(StatusCode::OK, &headers);
+        assert_eq!(state.failures, 0);
+    }
+
+    #[test]
+    fn totals_exclude_cached_input() {
+        let mut usage = Usage::default();
+        usage.record(&json!({"input_tokens":3,"output_tokens":4,"cache_read_input_tokens":5,"cache_creation_input_tokens":6}));
+        usage.record(&json!({"prompt_tokens":8,"completion_tokens":9,"prompt_tokens_details":{"cached_tokens":7}}));
+        usage.record(&Value::Null);
+        assert_eq!(
+            usage,
+            Usage {
+                input: 4,
+                output: 13,
+                cache_read: 12,
+                cache_write: 6
+            }
+        );
+    }
+}
