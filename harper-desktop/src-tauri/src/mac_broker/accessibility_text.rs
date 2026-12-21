@@ -1,4 +1,4 @@
-use super::text_handler::{TextHandler, TextTarget};
+use super::text_handler::{TextHandler, TextTarget, utf16_range};
 use accessibility::attribute::AXUIElementAttributes;
 use accessibility::ui_element::AXUIElement;
 use accessibility::{Error, TreeVisitor, TreeWalker, TreeWalkerFlow};
@@ -169,12 +169,14 @@ impl TreeVisitor for RectCollector<'_> {
                 self.expected_rect_count
                     .set(self.expected_rect_count.get() + 1);
 
-                if let Some(rect) = element_rect_for_text_range_with_fallback(
-                    element,
-                    &string,
-                    lint.span.start,
-                    lint.span.len(),
-                ) {
+                if let Some(length) = lint.span.end.checked_sub(lint.span.start)
+                    && let Some(rect) = element_rect_for_text_range_with_fallback(
+                        element,
+                        &string,
+                        lint.span.start,
+                        length,
+                    )
+                {
                     let target = target.clone();
                     let source_text = string.clone();
                     let suggestion_source_text = string.clone();
@@ -305,9 +307,9 @@ pub fn element_rect_for_text_range_with_fallback(
     start_index: usize,
     length: usize,
 ) -> Option<Rect> {
-    if let Ok(Some(rect)) =
-        element_rect_for_text_range(element, start_index as isize, length as isize)
-    {
+    let end = start_index.checked_add(length)?;
+    let range = utf16_range(full_text, start_index..end)?;
+    if let Ok(Some(rect)) = element_rect_for_text_range(element, range.location, range.length) {
         return Some(rect);
     }
 
@@ -328,12 +330,11 @@ pub fn element_rect_for_text_range_with_fallback(
         let child_end = child_start + child_chars.len();
 
         if start_index >= child_start
-            && start_index + length <= child_end
-            && let Ok(Some(rect)) = element_rect_for_text_range(
-                &child,
-                (start_index - child_start) as isize,
-                length as isize,
-            )
+            && end <= child_end
+            && let Some(range) =
+                utf16_range(&child_text, start_index - child_start..end - child_start)
+            && let Ok(Some(rect)) =
+                element_rect_for_text_range(&child, range.location, range.length)
         {
             return Some(rect);
         }

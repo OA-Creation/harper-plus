@@ -1,4 +1,5 @@
 use super::super::accessibility_text::cf_type_to_string;
+use super::selection::{check_snapshot, utf16_range};
 use super::{TextHandler, TextResult, TextTarget};
 use accessibility::attribute::AXUIElementAttributes;
 use core_foundation::{base::TCFType, string::CFString};
@@ -17,9 +18,11 @@ impl TextHandler for DefaultTextHandler {
         span: Span<char>,
         suggestion: &Suggestion,
     ) -> TextResult<()> {
+        utf16_range(snapshot, span.start..span.end).ok_or("invalid suggestion span")?;
         let mut chars = snapshot.chars().collect();
         suggestion.apply(span, &mut chars);
         let updated = chars.into_iter().collect::<String>();
+        check_snapshot(snapshot, &self.read_text(target)?)?;
         target
             .element
             .set_value(CFString::new(&updated).as_CFType())?;

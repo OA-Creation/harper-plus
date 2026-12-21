@@ -1,12 +1,14 @@
 mod default;
 mod discord;
 mod router;
+mod selection;
 
 use accessibility::ui_element::AXUIElement;
 use default::DefaultTextHandler;
 use discord::DiscordTextHandler;
 use harper_core::{Span, linting::Suggestion};
 pub use router::RoutingTextHandler;
+pub use selection::utf16_range;
 use std::sync::Arc;
 
 type TextResult<T> = Result<T, Box<dyn std::error::Error>>;
