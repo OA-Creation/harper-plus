@@ -189,9 +189,9 @@ pub fn apply_native_edit(
         let updated = updated.clone();
         let snapshot = snapshot.clone();
         super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
+            let _timeout = limit_wait(&target.element)?;
             check_focus(&target)?;
             target.guard.check()?;
-            let _timeout = limit_wait(&target.element)?;
             let actual = DefaultTextHandler.read_text(&target)?;
             confirm_edit(&snapshot, &updated, &actual)
         })?;

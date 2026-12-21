@@ -21,6 +21,7 @@ type TextResult<T> = Result<T, Box<dyn std::error::Error>>;
 /// Editor captured at lint time; popup callbacks keep this target even if focus moves.
 #[derive(Clone)]
 pub struct TextTarget {
+    pub focused: AXUIElement,
     pub guard: WriteGuard,
     pub pid: i32,
     pub bundle_id: Arc<str>,

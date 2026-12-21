@@ -49,12 +49,12 @@ pub fn schedule_write(
     let mut write = Some(write);
     if let Err(error) = schedule(deadline, move || {
         target.guard.check()?;
+        let _timeout = super::write_guard::limit_wait(&target.element)?;
         if !focus_ready(&target, std::mem::take(&mut activate))? {
             return Ok(false);
         }
         target.guard.check()?;
         check_deadline(deadline)?;
-        let _timeout = super::write_guard::limit_wait(&target.element)?;
         write.take().ok_or("edit already attempted")?(&target)?;
         Ok(true)
     }) {

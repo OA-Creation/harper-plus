@@ -384,6 +384,7 @@ impl OsBroker for MacBroker {
 
         let walker = TreeWalker::new();
         let collector = RectCollector::new(
+            &focused,
             lint_text,
             pid,
             bundle_identifier.into(),

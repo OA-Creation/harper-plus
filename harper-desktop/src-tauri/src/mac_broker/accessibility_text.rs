@@ -143,6 +143,7 @@ fn rect_has_usable_text_metrics(rect: Rect) -> bool {
 
 /// Collects lint rectangles while walking supported text elements in an AX tree.
 pub struct RectCollector<'a> {
+    focused: &'a AXUIElement,
     rects: RefCell<Vec<ActionableLint>>,
     pid: i32,
     bundle_id: Arc<str>,
@@ -162,6 +163,7 @@ impl TreeVisitor for RectCollector<'_> {
             return TreeWalkerFlow::Continue;
         };
         let target = TextTarget {
+            focused: self.focused.clone(),
             guard,
             pid: self.pid,
             bundle_id: self.bundle_id.clone(),
@@ -221,12 +223,14 @@ impl TreeVisitor for RectCollector<'_> {
 
 impl<'a> RectCollector<'a> {
     pub fn new(
+        focused: &'a AXUIElement,
         lint_text: &'a mut LintCallback,
         pid: i32,
         bundle_id: Arc<str>,
         handler: Arc<dyn TextHandler>,
     ) -> Self {
         Self {
+            focused,
             pid,
             bundle_id,
             handler,
