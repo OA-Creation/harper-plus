@@ -158,7 +158,11 @@ impl TreeVisitor for RectCollector<'_> {
             return TreeWalkerFlow::Continue;
         }
 
+        let Some(guard) = super::text_handler::WriteGuard::capture() else {
+            return TreeWalkerFlow::Continue;
+        };
         let target = TextTarget {
+            guard,
             pid: self.pid,
             bundle_id: self.bundle_id.clone(),
             element: element.clone(),

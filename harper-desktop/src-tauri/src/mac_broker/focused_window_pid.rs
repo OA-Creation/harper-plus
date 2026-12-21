@@ -38,7 +38,7 @@ pub fn focused_window_pid() -> Result<pid_t, Box<dyn StdError>> {
 }
 
 /// Fallback PID lookup when system-wide focused-application AX lookup fails.
-fn frontmost_application_pid() -> Option<pid_t> {
+pub fn frontmost_application_pid() -> Option<pid_t> {
     NSWorkspace::sharedWorkspace()
         .frontmostApplication()
         .map(|app| app.processIdentifier())

@@ -3,6 +3,8 @@ mod default;
 mod discord;
 mod router;
 mod selection;
+mod write_guard;
+pub use write_guard::WriteGuard;
 
 use accessibility::ui_element::AXUIElement;
 use default::DefaultTextHandler;
@@ -17,6 +19,7 @@ type TextResult<T> = Result<T, Box<dyn std::error::Error>>;
 /// Editor captured at lint time; popup callbacks keep this target even if focus moves.
 #[derive(Clone)]
 pub struct TextTarget {
+    pub guard: WriteGuard,
     pub pid: i32,
     pub bundle_id: Arc<str>,
     pub element: AXUIElement,
