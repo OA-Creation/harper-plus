@@ -1,0 +1,11 @@
+[package]
+name = "harper-ai-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"

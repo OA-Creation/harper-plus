@@ -4,14 +4,15 @@ Copyright 2024 Automattic Inc.
 The original Apache License, Version 2.0 is included in LICENSE.
 All upstream copyright notices are retained.
 
-Planned sources for future changes (no code imported from these projects yet)
+Additional sources and planned imports
 
 Lantern — AI provider clients and macOS Keychain integration
 https://github.com/OA-Creation/lantern (formerly KlaraGraff/lantern)
 MIT License
 Copyright (c) 2026 yicheng47
 Copyright (c) 2026 OA
-Copies will retain both copyright notices and the MIT permission notice.
+harper-ai-client adapts src-tauri/src/platform/keychain.rs at revision
+9f1c8905f05c9f40b1077d3a8e5808bc5e9c2cb8. See harper-ai-client/LICENSE-Lantern.
 
 Twinsen81/harper — harper-llm and desktop grammar suggestions with explanations
 https://github.com/Twinsen81/harper/tree/llm-prototype
