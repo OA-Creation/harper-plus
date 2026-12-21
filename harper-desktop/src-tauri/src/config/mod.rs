@@ -200,17 +200,64 @@ impl Config {
         let main_path = Self::main_path().ok_or(Error::ConfigDirUnavailable)?;
         let dictionary_path = Self::dictionary_path().ok_or(Error::ConfigDirUnavailable)?;
 
-        fs::create_dir_all(folder_path)?;
-        fs::write(main_path, self.serialize_main()?)?;
-        save_dict(dictionary_path, &self.mutable_dictionary).await?;
-
+        fs::create_dir_all(&folder_path)?;
+        let staged = tempfile::NamedTempFile::new_in(folder_path)?;
+        save_dict(staged.path(), &self.mutable_dictionary).await?;
+        load_dict(staged.path(), self.dialect).await?;
+        let main = self.stage_main(&main_path)?;
+        staged.persist(dictionary_path).map_err(|e| e.error)?;
+        main.persist(main_path).map_err(|e| e.error)?;
         Ok(())
+    }
+
+    pub fn record_update_check(&mut self, now: u64) -> Result<(), Error> {
+        let path = Self::main_path().ok_or(Error::ConfigDirUnavailable)?;
+        let previous = self.last_update_check.replace(now);
+        let result = self.save_main_to(&path);
+        if result.is_err() {
+            self.last_update_check = previous;
+        }
+        result
+    }
+
+    // Never construct application state or start background services after a load failure.
+    pub async fn startup() -> Result<(Self, bool), Error> {
+        let folder = Self::folder_path().ok_or(Error::ConfigDirUnavailable)?;
+        let dictionary = folder.join("dictionary.txt");
+        let backup = folder.join("pre-Plus");
+        if !Self::main_config_exists()? {
+            if dictionary.try_exists()? || backup.try_exists()? {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "missing config.json").into());
+            }
+            let config = Self::new();
+            fs::create_dir_all(&folder)?;
+            let main = folder.join("config.json");
+            config
+                .stage_main(&main)?
+                .persist_noclobber(main)
+                .map_err(|e| e.error)?;
+            return Ok((config, true));
+        }
+
+        let config = Self::load_from_system().await?;
+        if !backup.join("config.json").try_exists()? {
+            let staged = tempfile::tempdir_in(&folder)?;
+            fs::copy(
+                folder.join("config.json"),
+                staged.path().join("config.json"),
+            )?;
+            if dictionary.try_exists()? {
+                fs::copy(dictionary, staged.path().join("dictionary.txt"))?;
+            }
+            fs::rename(staged.path(), backup)?;
+        }
+        Ok((config, false))
     }
 
     pub fn main_config_exists() -> Result<bool, Error> {
         let main_path = Self::main_path().ok_or(Error::ConfigDirUnavailable)?;
 
-        match fs::metadata(main_path) {
+        match fs::symlink_metadata(main_path) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(error.into()),
@@ -223,7 +270,11 @@ impl Config {
         let serialized = fs::read_to_string(main_path)?;
         let mut config = Self::deserialize_main(&serialized)?;
         config.lint_config.fill_with_curated();
-        config.mutable_dictionary = load_dict(dictionary_path, config.dialect).await?;
+        match fs::symlink_metadata(&dictionary_path) {
+            Ok(_) => config.mutable_dictionary = load_dict(dictionary_path, config.dialect).await?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
 
         Ok(config)
     }
@@ -293,13 +344,18 @@ impl Config {
     }
 
     fn save_main_to(&self, path: &std::path::Path) -> Result<(), Error> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temporary = path.with_extension("json.tmp");
-        fs::write(&temporary, self.serialize_main()?)?;
-        fs::rename(temporary, path)?;
+        self.stage_main(path)?.persist(path).map_err(|e| e.error)?;
         Ok(())
+    }
+
+    fn stage_main(&self, path: &std::path::Path) -> Result<tempfile::NamedTempFile, Error> {
+        let parent = path.parent().ok_or(Error::ConfigDirUnavailable)?;
+        fs::create_dir_all(parent)?;
+        let temporary = tempfile::NamedTempFile::new_in(parent)?;
+        let serialized = self.serialize_main()?;
+        Self::deserialize_main(&serialized)?;
+        fs::write(temporary.path(), serialized)?;
+        Ok(temporary)
     }
 
     fn folder_under(root: &std::path::Path) -> PathBuf {
@@ -808,6 +864,56 @@ mod tests {
         assert_eq!(
             path.parent().unwrap().file_name().unwrap(),
             "harper-desktop"
+        );
+    }
+}
+
+#[cfg(test)]
+mod startup_safety {
+    use super::*;
+
+    #[tokio::test]
+    async fn bad_field_or_dictionary_blocks_startup_and_writes() {
+        Config::startup().await.unwrap();
+        let main = Config::main_path().unwrap();
+        let dict = Config::dictionary_path().unwrap();
+        let valid = fs::read(&main).unwrap();
+        let mut bad: serde_json::Value = serde_json::from_slice(&valid).unwrap();
+        bad["input_source_ids"] = false.into();
+        let invalid = bad.to_string();
+        fs::write(&main, &invalid).unwrap();
+        fs::write(&dict, "original").unwrap();
+        assert!(Config::startup().await.is_err());
+        assert_eq!(fs::read_to_string(&main).unwrap(), invalid);
+        assert_eq!(fs::read_to_string(&dict).unwrap(), "original");
+        fs::write(&main, &valid).unwrap();
+        fs::write(&dict, [255]).unwrap();
+        assert!(Config::startup().await.is_err());
+        assert_eq!(fs::read(&main).unwrap(), valid);
+        assert_eq!(fs::read(&dict).unwrap(), [255]);
+        fs::remove_file(main).unwrap();
+        assert!(Config::startup().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn backup_precedes_first_tick_and_survives_restart() {
+        Config::new().save_to_system().await.unwrap();
+        let main = Config::main_path().unwrap();
+        let dict = Config::dictionary_path().unwrap();
+        let backup = main.parent().unwrap().join("pre-Plus");
+        let original = fs::read(&main).unwrap();
+        fs::write(dict, "one\r\ntwo").unwrap();
+        Config::startup()
+            .await
+            .unwrap()
+            .0
+            .record_update_check(42)
+            .unwrap();
+        Config::startup().await.unwrap();
+        assert_eq!(fs::read(backup.join("config.json")).unwrap(), original);
+        assert_eq!(
+            fs::read_to_string(backup.join("dictionary.txt")).unwrap(),
+            "one\r\ntwo"
         );
     }
 }

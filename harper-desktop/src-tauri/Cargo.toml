@@ -11,6 +11,7 @@ publish = false
 tauri-build = { version = "2.6.1", features = [] }
 
 [dependencies]
+tempfile = "3"
 tauri = { version = "2.11.1", features = ["image-png", "tray-icon"] }
 tauri-plugin-opener = "2.5.4"
 serde = { version = "1", features = ["derive"] }
@@ -94,6 +95,3 @@ tauri-plugin-updater = "=2.10.1"
 [profile.release]
 opt-level = 3
 lto = "fat"
-
-[dev-dependencies]
-tempfile = "3"
