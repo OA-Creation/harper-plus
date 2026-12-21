@@ -23,6 +23,30 @@ const OS_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const OVERLAY_RESUME_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
+// Keep the event loop responsive while the pointer rests on a popup (harperSwift
+// 24ac5b1d). Only defer AX text reads. A periodic refresh catches background edits.
+#[cfg(any(target_os = "macos", test))]
+fn defer_popup_read(hit: HitTarget, since_key: f64, since_read: Duration) -> bool {
+    hit == HitTarget::Popup && since_key >= 0.5 && since_read < Duration::from_millis(500)
+}
+
+#[cfg(target_os = "macos")]
+fn seconds_since_key_down() -> f64 {
+    use core_graphics::{event::CGEventType, event_source::CGEventSourceStateID};
+    unsafe extern "C" {
+        fn CGEventSourceSecondsSinceLastEventType(
+            state: CGEventSourceStateID,
+            event: CGEventType,
+        ) -> f64;
+    }
+    unsafe {
+        CGEventSourceSecondsSinceLastEventType(
+            CGEventSourceStateID::CombinedSessionState,
+            CGEventType::KeyDown,
+        )
+    }
+}
+
 enum Wake {
     #[cfg(target_os = "macos")]
     Settings,
@@ -181,6 +205,8 @@ struct WindowManagerApp {
     lint_text: LintText,
     last_config_poll: Instant,
     next_os_poll: Instant,
+    #[cfg(target_os = "macos")]
+    last_ax_read: Option<Instant>,
     repaints: RepaintSchedule,
     refresh_config: RefreshConfig,
     hovered_lint: Option<usize>,
@@ -212,6 +238,8 @@ impl WindowManagerApp {
             lint_text: callbacks.lint_text,
             last_config_poll: Instant::now(),
             next_os_poll: Instant::now(),
+            #[cfg(target_os = "macos")]
+            last_ax_read: None,
             repaints: RepaintSchedule::default(),
             refresh_config: callbacks.refresh_config,
             hovered_lint: None,
@@ -226,6 +254,22 @@ impl WindowManagerApp {
     /// Refreshes lint geometry from the OS broker inside the event loop so repaint requests happen on
     /// the same thread that owns the overlay windows.
     fn read_rect_updates(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if self.render_state.popup_layout().is_some()
+                && let Some(last) = self.last_ax_read
+                && let Some(cursor) = self.os_broker.cursor_position()
+                && defer_popup_read(
+                    self.render_state.hit_target_at_pos(cursor),
+                    seconds_since_key_down(),
+                    last.elapsed(),
+                )
+            {
+                return;
+            }
+            self.last_ax_read = Some(Instant::now());
+        }
+
         if let Some(lints) = self.os_broker.get_boxes(self.lint_text.as_mut())
             && self.render_state.set_lints(lints)
         {
@@ -342,6 +386,7 @@ impl WindowManagerApp {
 impl ApplicationHandler<Wake> for WindowManagerApp {
     #[cfg(target_os = "macos")]
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
+        self.last_ax_read = None;
         if matches!(event, Wake::Settings) {
             self.refresh_config();
             self.last_config_poll = Instant::now();
@@ -546,6 +591,30 @@ fn all_displays_asleep() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_idle_popup_hover_defers_text_reads() {
+        assert!(defer_popup_read(HitTarget::Popup, 0.5, OS_POLL_INTERVAL));
+        assert!(!defer_popup_read(HitTarget::Popup, 0.49, OS_POLL_INTERVAL));
+        for hit in [HitTarget::None, HitTarget::Lint(0)] {
+            assert!(!defer_popup_read(hit, 1.0, OS_POLL_INTERVAL));
+        }
+        assert!(!defer_popup_read(
+            HitTarget::Popup,
+            1.0,
+            Duration::from_millis(500)
+        ));
+    }
+
+    #[test]
+    fn popup_hover_leaves_immediate_repaints_due() {
+        let mut schedule = RepaintSchedule::default();
+        let now = Instant::now();
+        let window = WindowId::from(1);
+        schedule.request(window, now, Duration::ZERO);
+        assert!(defer_popup_read(HitTarget::Popup, 1.0, OS_POLL_INTERVAL));
+        assert!(schedule.take_due(window, now));
+    }
 
     #[test]
     fn idle_schedule_has_no_deadline() {

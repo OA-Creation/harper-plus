@@ -634,13 +634,23 @@ mod tests {
     #[test]
     fn applying_suggestion_requests_frame_to_clear_popup() {
         let context = egui::Context::default();
-        let mut state = state(vec![lint_at(100.0)]);
+        let applied = Rc::new(Cell::new(None));
+        let callback = applied.clone();
+        let lint = lint_at(100.0);
+        let mut state = state(vec![ActionableLint::new(
+            lint.rect,
+            lint.rule_name,
+            lint.lint,
+            lint.source_text,
+            move |_| assert!(callback.replace(Some(Instant::now())).is_none()),
+        )]);
         state.open_popup(Some(0), || None);
         for _ in 0..30 {
             paint_frame(&mut state, &context, 0, Vec::new());
         }
         let pos = state.popup_layout().unwrap().list.min + egui::vec2(80.0, 20.0);
         for pressed in [true, false] {
+            let start = Instant::now();
             let delay = paint_frame(
                 &mut state,
                 &context,
@@ -656,6 +666,12 @@ mod tests {
                 ],
             );
             assert_eq!(delay, Duration::ZERO);
+            if pressed {
+                assert!(applied.get().is_none());
+            } else {
+                let at = applied.get().expect("must apply in the release frame");
+                eprintln!("egui release to suggestion callback: {:?}", at - start);
+            }
         }
         assert_eq!(state.highlighted_lint, None);
         for _ in 0..30 {
