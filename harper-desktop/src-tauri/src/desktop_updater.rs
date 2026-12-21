@@ -11,7 +11,8 @@ use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_updater::UpdaterExt;
 use tokio::sync::Mutex;
 
-const LATEST_VERSION_URL: &str = "https://writewithharper.com/latestversion";
+const LATEST_VERSION_URL: &str =
+    "https://github.com/OA-Creation/harper-plus/releases/latest/download/latest.json";
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -81,7 +82,7 @@ impl DesktopUpdater {
             .build()
             .map_err(|error| error.to_string())?
             .get(LATEST_VERSION_URL)
-            .header(reqwest::header::ACCEPT, "text/plain")
+            .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
@@ -90,7 +91,7 @@ impl DesktopUpdater {
             .text()
             .await
             .map_err(|error| format!("Unable to get latest version: {error}"))?;
-        Ok(normalize_version(&text))
+        manifest_version(&text)
     }
 
     /// Check and install an update. Only automatic requests can be skipped (returning `None`).
@@ -215,6 +216,18 @@ async fn check_and_install<R: Runtime>(
     })
 }
 
+fn manifest_version(text: &str) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        version: String,
+    }
+
+    let manifest: Manifest = serde_json::from_str(text).map_err(|_| "Invalid update manifest")?;
+    semver::Version::parse(&normalize_version(&manifest.version))
+        .map(|version| version.to_string())
+        .map_err(|_| "Invalid update version".to_owned())
+}
+
 fn normalize_version(version: &str) -> String {
     let version = version.trim();
     version
@@ -231,6 +244,32 @@ fn should_check_for_update(auto_update: bool, last_check: Option<u64>, now: u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_updater_and_version_display_share_the_manifest() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            config["plugins"]["updater"]["endpoints"],
+            serde_json::json!([LATEST_VERSION_URL])
+        );
+        assert_eq!(config["bundle"]["createUpdaterArtifacts"], true);
+        assert_eq!(
+            manifest_version(r#"{"version":"v3.4.1","platforms":{}}"#).unwrap(),
+            "3.4.1"
+        );
+        for invalid in ["3.4.1", "{}", r#"{"version":"latest"}"#] {
+            assert!(manifest_version(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn plus_releases_advance_the_patch_version() {
+        let version = |s: &str| semver::Version::parse(s).unwrap();
+        assert!(version("3.4.0-plus.1") < version("3.4.0"));
+        assert!(version("3.4.0") < version("3.4.1"));
+        assert!(version("3.4.1") < version("3.4.2"));
+    }
 
     fn installed_result() -> UpdateResult {
         UpdateResult {
