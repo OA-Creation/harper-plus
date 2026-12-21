@@ -1,0 +1,326 @@
+#!/bin/bash
+# Run through mac-ci-turn --vm. See README.md for setup and the visual checks.
+set -eu
+name=${1:?expected harper-test-YYYYMMDD}
+case "$(ps -p "$PPID" -o command=)" in
+    *mac-ci-turn*"--vm --vm-name $name "*) ;;
+    *) echo "Use mac-ci-turn --vm --vm-name $name $0 $*" >&2; exit 64 ;;
+esac
+# Keep stdin available for the operator. The VNC URL must stay in memory.
+exec "${VM_PYTHON:-python3}" -u /dev/fd/3 "$@" 3<<'PY'
+import argparse
+import json
+import os
+import pty
+import re
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from vncdotool import api
+
+parser = argparse.ArgumentParser()
+parser.add_argument("name")
+parser.add_argument("app", type=Path)
+parser.add_argument("--full", action="store_true")
+args = parser.parse_args()
+name = args.name
+app = args.app.resolve()
+if not re.fullmatch(r"harper-test-[0-9]{8}(-[0-9]{6})?", name):
+    parser.error("expected harper-test-YYYYMMDD[-HHMMSS]")
+if app == Path("/Applications/Harper.app"):
+    parser.error("use a workspace build")
+if app.name != "Harper.app" or not (app / "Contents/MacOS/harper-desktop").is_file():
+    parser.error("pass the built Harper.app")
+key = Path.home() / ".config/maple-mac-vm/id_ed25519"
+if not key.is_file():
+    parser.error("missing Maple VM SSH identity")
+out = Path(tempfile.mkdtemp(prefix=name + "-"))
+print("Evidence:", out)
+ssh = ["ssh", "-i", str(key), "-oBatchMode=yes", "-oIdentitiesOnly=yes",
+       "-oConnectTimeout=3", "-oStrictHostKeyChecking=accept-new",
+       "-oUserKnownHostsFile=" + str(out / "hosts"), "-oLogLevel=ERROR"]
+config = '"$HOME/Library/Application Support/harper-desktop"'
+local = "I has a apple and i recieve it yesterday."
+original = "Yesterday we go to the office."
+corrected = original.replace(" go ", " went ")
+ids = ["com.apple.TextEdit", "com.google.Chrome", "com.anthropic.claudefordesktop",
+       "com.microsoft.VSCode"] + [f"test.harper.app{i}" for i in range(29)]
+legacy = dict(dialect="American", debounce_ms=300, ignored_lints={"context_hashes": []},
+              lint_config={}, auto_update=False, onboarding_state="ready",
+              integrations=[dict(bundle_id=b, enabled=i < 4 or i % 2 == 0)
+                            for i, b in enumerate(ids)])
+
+
+def capacity():
+    runs = sp.run(["pgrep", "-f", "tart run"], capture_output=True, text=True)
+    if runs.returncode not in (0, 1):
+        raise RuntimeError("cannot count VMs")
+    vms = len(runs.stdout.splitlines())
+    devices = sp.check_output(["xcrun", "simctl", "list", "devices", "booted", "-j"])
+    sims = sum(len(group) for group in json.loads(devices)["devices"].values())
+    print(f"Running VMs {vms}, booted simulators {sims}")
+    if vms >= 2 or vms + sims / 4 + 1 > 3:
+        sys.exit("Capacity exceeded, requeue later")
+
+
+def guest(cmd, data=None, timeout=30):
+    return sp.check_output(ssh + [target, cmd], input=data or b"", timeout=timeout)
+
+
+def read_console(fd, state):
+    # Drain Tart's terminal continuously, retaining only connection details and error class.
+    try:
+        with os.fdopen(fd, "rb") as console:
+            for line in console:
+                match = re.search(rb"vnc://[^\s]+", line)
+                if match:
+                    state["url"] = urlsplit(match[0].decode())
+                if b"VZErrorDomain" in line or b"Internal Virtualization error" in line:
+                    state["vz"] = True
+    except OSError:
+        pass
+
+
+def boot():
+    global target, process
+    for attempt in range(2):
+        capacity()
+        state = {}
+        master, slave = pty.openpty()
+        process = sp.Popen(["tart", "run", name, "--no-graphics", "--no-clipboard",
+                            "--vnc-experimental"], stdin=sp.DEVNULL, stdout=slave, stderr=slave)
+        os.close(slave)
+        reader = threading.Thread(target=read_console, args=(master, state), daemon=True)
+        reader.start()
+        deadline = time.monotonic() + 180
+        while process.poll() is None:
+            if deadline - time.monotonic() < 8:
+                sys.exit("SSH timeout")
+            try:
+                ip = sp.check_output(["tart", "ip", name], stderr=sp.DEVNULL,
+                                     text=True, timeout=2).strip()
+                target = "admin@" + ip
+                guest("true", timeout=4)
+                if "url" in state:
+                    ssh[ssh.index("-oConnectTimeout=3")] = "-oConnectTimeout=20"
+                    return state["url"]
+            except (sp.CalledProcessError, sp.TimeoutExpired):
+                pass
+            time.sleep(1)
+        reader.join(2)
+        if attempt or not state.get("vz"):
+            sys.exit("VM exited during boot" + (" (VZ)" if state.get("vz") else ""))
+        print("Virtualization failed, retrying in 60 seconds")
+        time.sleep(60)
+
+
+def install():
+    guest(f'mkdir -p {config} && cd {config} && touch dictionary.txt && cat > config.json',
+          json.dumps(legacy).encode())
+    with sp.Popen(["tar", "-C", str(app.parent), "-cf", "-", app.name],
+                  stdout=sp.PIPE) as archive:
+        sp.run(ssh + [target, "mkdir -p ~/Applications && tar -xf - -C ~/Applications"],
+               stdin=archive.stdout, check=True, timeout=120)
+        if archive.wait():
+            sys.exit("App transfer failed")
+    guest("open ~/Applications/Harper.app && sleep 5 && pgrep -x harper-desktop")
+    print("Installed and running in guest")
+
+
+def shot(label):
+    time.sleep(1.5)
+    path = out / (label + ".png")
+    screen.captureScreen(str(path))
+    print(path)
+
+
+def migration():
+    saved = json.loads(guest(f"cat {config}/config.json"))
+    return (saved.get("dialect") == "American" and saved.get("debounce_ms") == 300
+            and saved.get("input_source_ids") == ["com.apple.keylayout.ABC"]
+            and [(i["bundle_id"], i["enabled"]) for i in saved["integrations"]]
+            == [(i["bundle_id"], i["enabled"]) for i in legacy["integrations"]])
+
+
+# Run only in the guest. Never store headers or prompt text in the report.
+mock = r"""
+import json
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+reason = "Yesterday requires the simple past."
+fix = dict(id=1, text="Yesterday we went to the office.", kind="grammar", why=reason,
+           changes=[dict(old="go", new="went", kind="grammar", why=reason)])
+
+class Messages(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        try:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            message, = body["messages"]
+            valid = (self.path == "/v1/messages"
+                     and self.headers.get_content_type() == "application/json"
+                     and self.headers.get("anthropic-version") == "2023-06-01"
+                     and self.headers.get("x-api-key") == "fixture"
+                     and body["model"] == "claude-haiku-5-5" and body["max_tokens"] > 0
+                     and body["system"][0]["text"] and message["role"] == "user")
+            target = "Yesterday we go to the office." in message["content"]
+        except (ValueError, KeyError, TypeError, IndexError):
+            valid = target = False
+        if not valid:
+            print("INVALID", flush=True)
+            self.send_error(400)
+            return
+        if target:
+            print("MATCH", flush=True)
+        text = json.dumps(dict(fixes=[fix] if target else []))
+        reply = dict(id="msg_mock", type="message", role="assistant", model=body["model"],
+                     content=[dict(type="text", text=text)], stop_reason="end_turn",
+                     usage=dict(input_tokens=16, output_tokens=24))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(reply).encode())
+
+HTTPServer(("127.0.0.1", 18761), Messages).serve_forever()
+"""
+
+
+def control(line):
+    op, *params = line.split()
+    if op in ("click", "move"):
+        x, y = map(int, params)
+        screen.mouseMove(x, y)
+        if op == "click":
+            screen.mousePress(1)
+    elif op == "key":
+        for key in params:
+            screen.keyPress(key)
+    elif op == "paste":
+        guest("pbcopy", line[6:].encode())
+        screen.keyPress("meta-v")
+    elif op in ("local", "ai", "pinyin", "type"):
+        phrase = {"local": local, "ai": original, "pinyin": "jiu'xiang'zhe'yang"}.get(op, line[5:])
+        for char in phrase:
+            screen.keyPress("shift-" + char.lower() if char.isupper() else char)
+            time.sleep(0.06)
+    elif op == "open":
+        actions = {
+            "ax": "open x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            "wechat": "open https://z.weixin.qq.com/",
+            "text": "open -a TextEdit",
+            "chrome": "open https://www.google.com/chrome/",
+            "claude": "open https://claude.ai/download",
+            "code": "open https://code.visualstudio.com/download",
+            "field": "open -a 'Google Chrome' /tmp/field.html",
+            "harper": "open ~/Applications/Harper.app",
+        }
+        guest(actions[params[0]])
+    elif op == "scroll":
+        screen.mousePress(5 if params[0] == "down" else 4)
+    elif op != "shot":
+        print("Unknown action")
+
+
+def read_selection():
+    guest("pbcopy", b"")
+    screen.keyPress("meta-a")
+    time.sleep(0.3)
+    screen.keyPress("meta-c")
+    time.sleep(0.5)
+    return guest("pbpaste").decode().rstrip("\n")
+
+
+def full():
+    guest("cat >/tmp/messages.py", mock.encode())
+    guest("echo '<textarea rows=12 cols=80 autofocus spellcheck=false></textarea>' >/tmp/field.html;"
+          " nohup /usr/bin/python3 /tmp/messages.py </dev/null >/tmp/checks 2>/dev/null &"
+          " sleep 2; nc -z 127.0.0.1 18761")
+    stages = [
+        ("migration", "Save an unrelated setting in Harper. Show General with ABC checked."),
+        ("wechat", "TextEdit, WeChat IME, pinyin still composing, no Harper underline."),
+        ("abc", "TextEdit, ABC, local sample. Check has, a, i and recieve."),
+        ("off", "Uncheck ABC in Harper. Return to the same sentence. No lines."),
+        ("on", "Recheck ABC. Return to TextEdit. All four lines restored."),
+        ("reason", "Use the local mock. Hover go. Check went and the simple past reason."),
+        ("single", "Click went. Verify the edited text in TextEdit."),
+        ("preview", "Restore the AI sample. Open Fix all. Verify go to went preview."),
+        ("cancel", "Cancel. Verify unchanged text."),
+        ("confirm", "Reopen Fix all and confirm. Verify edited text."),
+        ("chrome", "Chrome field, local sample. Click receive. Verify actual replacement."),
+        ("electron", "Claude or VS Code, local sample. Click receive. Verify actual replacement."),
+    ]
+    failed = []
+    for label, prompt in stages:
+        print(label, prompt)
+        while True:
+            line = input("action or pass/fail + observation > ").strip()
+            if not line:
+                continue
+            verdict, _, note = line.partition(" ")
+            if verdict in ("pass", "fail") and note:
+                shot(label)
+                if label == "migration" and not migration():
+                    verdict, note = "fail", "Persisted config mismatch. " + note
+                if label == "reason":
+                    checks = guest("cat /tmp/checks").splitlines()
+                    if b"MATCH" not in checks or b"INVALID" in checks:
+                        verdict, note = "fail", "Messages request check failed. " + note
+                expected = {"single": corrected, "cancel": original, "confirm": corrected,
+                            "chrome": local.replace("recieve", "receive"),
+                            "electron": local.replace("recieve", "receive")}
+                if verdict == "pass" and label in expected and read_selection() != expected[label]:
+                    verdict, note = "fail", "Copied text mismatch. " + note
+                print(label, verdict, note)
+                with (out / "report.txt").open("a") as report:
+                    print(label, verdict, note, file=report)
+                if verdict == "fail":
+                    failed.append(label)
+                break
+            try:
+                control(line)
+            except (KeyError, ValueError, IndexError, sp.CalledProcessError):
+                print("Action failed, check the screen and retry")
+            shot("current")
+    if failed:
+        sys.exit("Failed: " + ", ".join(failed))
+
+
+def interrupt(signum, frame):
+    sys.exit(128 + signum)
+
+
+process = None
+capacity()
+sp.run(["tart", "clone", "maple-ci-moments", name], check=True)
+try:
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupt)
+    url = boot()
+    screen = api.connect(f"127.0.0.1::{url.port}", password=url.password, timeout=15)
+    install()
+    time.sleep(12)  # Allow WebKit to paint after a cold boot.
+    shot("smoke")
+    if args.full:
+        full()
+finally:
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+    if process and process.poll() is None:
+        try:
+            sp.run(["tart", "stop", name], timeout=90, check=True)
+            process.wait(timeout=30)
+        except (sp.CalledProcessError, sp.TimeoutExpired):
+            process.terminate()
+            process.wait(timeout=30)
+    sp.run(["tart", "delete", name], check=True)
+    print("Removed", name)
+    api.shutdown()
+PY
