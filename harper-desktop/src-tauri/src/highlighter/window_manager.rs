@@ -324,6 +324,7 @@ impl WindowManagerApp {
         self.next_os_poll = Instant::now();
         if hidden {
             self.repaints.deadlines.clear();
+            (self.lint_text)(None, None, "");
         }
 
         // Empty geometry also closes the popup. Do not resurrect an old selection or stale

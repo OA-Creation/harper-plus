@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use egui::Pos2;
 use harper_core::Span;
 use harper_core::linting::{Lint, Suggestion};
@@ -18,7 +16,7 @@ impl OsBroker for DebugBroker {
 
     fn get_boxes(
         &mut self,
-        _: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
+        _: &mut crate::os_broker::LintCallback<'_>,
     ) -> Option<Vec<ActionableLint>> {
         Some(vec![ActionableLint::new(
             crate::rect::Rect::new(100.0, 100.0, 50.0, 25.0),

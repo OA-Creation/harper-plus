@@ -27,8 +27,8 @@ const allSlides: OnboardingSlide[] = [
 	},
 	{
 		id: 'accessibility',
-		title: 'Nothing leaves your device',
-		lede: 'However, Harper needs Accessibility permission to check and correct your writing in other apps.',
+		title: 'Choose when AI can check',
+		lede: 'Harper’s local rules run on your device. If you enable AI checking in Settings, sentences typed in an allowed app while an allowed input source is active are sent to your selected AI service. Harper needs Accessibility permission to check your writing in other apps.',
 	},
 	{
 		id: 'integration',

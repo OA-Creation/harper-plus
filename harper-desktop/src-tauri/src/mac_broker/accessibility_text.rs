@@ -15,12 +15,13 @@ use objc2_foundation::NSRect;
 use std::sync::Arc;
 use std::{
     cell::{Cell, RefCell},
+    hash::{DefaultHasher, Hash, Hasher},
     ptr,
 };
 
 use crate::rect::{ActionableLint, Rect};
 
-use super::LintCallback;
+use crate::os_broker::LintCallback;
 
 /// Outcome of asking macOS for the bounds of a text range.
 pub enum TextRangeBoundsProbe {
@@ -152,10 +153,15 @@ pub struct RectCollector<'a> {
     expected_rect_count: Cell<usize>,
     read_failed: Cell<bool>,
     lint_text: RefCell<&'a mut LintCallback<'a>>,
+    input_source_allowed: &'a dyn Fn() -> bool,
 }
 
 impl TreeVisitor for RectCollector<'_> {
     fn enter_element(&self, element: &AXUIElement) -> TreeWalkerFlow {
+        if !(self.input_source_allowed)() {
+            (self.lint_text.borrow_mut())(None, None, "");
+            return TreeWalkerFlow::Exit;
+        }
         if !is_supported_text_element(element) {
             return TreeWalkerFlow::Continue;
         }
@@ -170,10 +176,18 @@ impl TreeVisitor for RectCollector<'_> {
             bundle_id: self.bundle_id.clone(),
             element: element.clone(),
         };
+        if !(self.input_source_allowed)() {
+            (self.lint_text.borrow_mut())(None, None, "");
+            return TreeWalkerFlow::Exit;
+        }
         let Ok(string) = self.handler.read_text(&target) else {
             self.read_failed.set(true);
             return TreeWalkerFlow::Continue;
         };
+        if !(self.input_source_allowed)() {
+            (self.lint_text.borrow_mut())(None, None, "");
+            return TreeWalkerFlow::Exit;
+        }
         if (self.changed_editor.borrow_mut())(element) {
             self.read_failed.set(false);
             return TreeWalkerFlow::Exit;
@@ -181,7 +195,9 @@ impl TreeVisitor for RectCollector<'_> {
         self.read_failed.set(false);
 
         let mut rects = self.rects.borrow_mut();
-        let organized_lints = (self.lint_text.borrow_mut())(&string);
+        let target_id = target_id(element);
+        let organized_lints =
+            (self.lint_text.borrow_mut())(Some(&self.bundle_id), Some(target_id), &string);
 
         for (rule_name, lints) in organized_lints {
             for lint in lints {
@@ -229,14 +245,28 @@ impl TreeVisitor for RectCollector<'_> {
     fn exit_element(&self, _element: &AXUIElement) {}
 }
 
+fn target_id(element: &AXUIElement) -> usize {
+    if let Ok(identifier) = element.identifier() {
+        let identifier = identifier.to_string();
+        if !identifier.is_empty() {
+            let mut hasher = DefaultHasher::new();
+            identifier.hash(&mut hasher);
+            return hasher.finish() as usize;
+        }
+    }
+
+    element.as_concrete_TypeRef() as usize
+}
+
 impl<'a> RectCollector<'a> {
     pub fn new(
         focused: &'a AXUIElement,
-        lint_text: &'a mut LintCallback,
+        lint_text: &'a mut LintCallback<'a>,
         pid: i32,
         bundle_id: Arc<str>,
         handler: Arc<dyn TextHandler>,
         changed_editor: &'a mut dyn FnMut(&AXUIElement) -> bool,
+        input_source_allowed: &'a dyn Fn() -> bool,
     ) -> Self {
         Self {
             focused,
@@ -248,6 +278,7 @@ impl<'a> RectCollector<'a> {
             expected_rect_count: Cell::new(0),
             read_failed: Cell::new(false),
             lint_text: RefCell::new(lint_text),
+            input_source_allowed,
         }
     }
 

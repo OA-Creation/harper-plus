@@ -44,18 +44,20 @@ impl WindowsBroker {
         }
     }
 
-    pub fn should_lint_focused_window(&mut self) -> Option<bool> {
+    pub fn should_lint_focused_window(&mut self) -> Option<Option<(String, usize)>> {
         let mut service = self.service.lock().ok()?;
         let focused_window = service.resolve_focused_window()?;
         let path = get_window_path(focused_window).ok()?;
         drop(service);
+        let path = path.to_string_lossy().into_owned();
+        let target_id = focused_window as usize;
 
-        if !(self.is_integration_enabled)(&path.to_string_lossy()) {
-            return Some(false);
+        if !(self.is_integration_enabled)(&path) {
+            return Some(None);
         }
 
         match window_is_moving(HWND(focused_window as *mut c_void)) {
-            Ok(is_moving) => Some(!is_moving),
+            Ok(is_moving) => Some((!is_moving).then_some((path, target_id))),
             Err(error) => {
                 eprintln!(
                     "Unable to determine whether the focused Windows window is moving: {error}"
@@ -86,20 +88,32 @@ impl OsBroker for WindowsBroker {
 
     fn get_boxes(
         &mut self,
-        lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
+        lint_text: &mut crate::os_broker::LintCallback<'_>,
     ) -> Option<Vec<ActionableLint>> {
-        match self.should_lint_focused_window() {
-            Some(true) => {}
-            Some(false) => return Some(Vec::new()),
-            None => return None,
-        }
+        let Some(bundle_id) = self.should_lint_focused_window() else {
+            lint_text(None, None, "");
+            return None;
+        };
+        let Some((bundle_id, target_id)) = bundle_id else {
+            lint_text(None, None, "");
+            return Some(Vec::new());
+        };
 
-        let text = self.service.lock().ok()?.get_text()?;
+        let Some(text) = self
+            .service
+            .lock()
+            .ok()
+            .and_then(|service| service.get_text())
+        else {
+            lint_text(None, None, "");
+            return None;
+        };
         if text.len() > 16_000 {
+            lint_text(None, None, "");
             return Some(Vec::new());
         }
 
-        let lints = lint_text(&text);
+        let lints = lint_text(Some(&bundle_id), Some(target_id), &text);
         let rects = self
             .service
             .lock()
