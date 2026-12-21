@@ -11,7 +11,8 @@ https://github.com/OA-Creation/lantern (formerly KlaraGraff/lantern)
 MIT License
 Copyright (c) 2026 yicheng47
 Copyright (c) 2026 OA
-harper-ai-client adapts src-tauri/src/platform/keychain.rs at revision
+harper-ai-client adapts src-tauri/src/platform/keychain.rs and
+ai/{mod,router,anthropic,openai_compat,provider_words}.rs at revision
 9f1c8905f05c9f40b1077d3a8e5808bc5e9c2cb8. See harper-ai-client/LICENSE-Lantern.
 
 Twinsen81/harper — harper-llm and desktop grammar suggestions with explanations

@@ -1,6 +1,8 @@
 //! Provider configuration and local credentials for Harper.
 
 use url::{Host, Url};
+mod http;
+pub use http::{AiClient, Error, Failure, Transport};
 
 pub const KEYCHAIN_SERVICE: &str = "com.klaragraff.harper.ai";
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
@@ -136,7 +138,7 @@ mod tests {
     use std::{collections::HashMap, sync::Mutex};
 
     #[derive(Default)]
-    struct Memory(Mutex<HashMap<String, String>>);
+    pub struct Memory(Mutex<HashMap<String, String>>);
 
     impl KeyStore for Memory {
         fn read(&self, service: &Service) -> Result<Option<ApiKey>, StoreError> {
