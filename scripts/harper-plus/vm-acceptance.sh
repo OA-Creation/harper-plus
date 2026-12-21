@@ -108,6 +108,7 @@ def boot():
                 target = "admin@" + ip
                 guest("true", timeout=4)
                 if "url" in state:
+                    ssh[ssh.index("-oConnectTimeout=3")] = "-oConnectTimeout=20"
                     return state["url"]
             except (sp.CalledProcessError, sp.TimeoutExpired):
                 pass
@@ -305,6 +306,7 @@ try:
     url = boot()
     screen = api.connect(f"127.0.0.1::{url.port}", password=url.password, timeout=15)
     install()
+    time.sleep(12)  # Allow WebKit to paint after a cold boot.
     shot("smoke")
     if args.full:
         full()
@@ -320,4 +322,5 @@ finally:
             process.wait(timeout=30)
     sp.run(["tart", "delete", name], check=True)
     print("Removed", name)
+    api.shutdown()
 PY
