@@ -4,6 +4,7 @@ mod accessibility_text;
 mod app_catalog;
 mod app_icons;
 mod core_foundation_utilities;
+mod estimated_bounds;
 mod focused_target;
 mod focused_window_pid;
 pub mod input_source;
