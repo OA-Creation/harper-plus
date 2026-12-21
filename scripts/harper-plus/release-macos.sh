@@ -12,6 +12,7 @@ root=$PWD
 
 fail() { echo "$*" >&2; exit 1; }
 [[ $# == 2 && ($1 == --dry-run || $1 == --publish) ]] || fail "Usage: $0 --dry-run|--publish MAJOR.MINOR.PATCH"
+command -v minisign >/dev/null || fail "Install minisign to verify updater signatures"
 mode=$1
 version=$2
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Expected a numeric release version"
@@ -93,6 +94,7 @@ manifest = {
 pathlib.Path(archive).with_name("latest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 PY
 
+python3 scripts/harper-plus/verify-release.py "$out" "$version"
 echo "Signed release files in $out"
 if [[ $mode == --publish ]]; then
     [[ $(git rev-parse HEAD) == "$commit" ]] && git diff --quiet HEAD || fail "Checkout changed during build"
@@ -100,7 +102,28 @@ if [[ $mode == --publish ]]; then
     if [[ $version == 3.4.1000 ]]; then
         notes=(--notes "Harper Plus 首个 Apple Silicon 版本。支持按输入法启用检查、配置 AI 语法服务，并从本仓库接收签名更新。")
     fi
-    gh release create "$tag" -R OA-Creation/harper-plus --target "$commit" --draft \
-        --title "Harper Plus $version" "${notes[@]}" "$archive" "$archive.sig" "$out/latest.json"
+    drafts=$(gh release list -R OA-Creation/harper-plus --limit 1000 --json tagName,isDraft \
+        --jq '.[] | select(.isDraft) | .tagName')
+    if grep -Fxq "$tag" <<< "$drafts"; then
+        draft=$(gh release view "$tag" -R OA-Creation/harper-plus --json isDraft,databaseId \
+            --jq 'select(.isDraft) | .databaseId')
+        [[ -n $draft ]] || fail "Expected an unpublished draft"
+        echo "Resuming draft $draft for $tag"
+        gh release edit "$tag" -R OA-Creation/harper-plus --target "$commit"
+    else
+        gh release create "$tag" -R OA-Creation/harper-plus --target "$commit" --draft \
+            --title "Harper Plus $version" "${notes[@]}"
+    fi
+    gh release upload "$tag" -R OA-Creation/harper-plus --clobber "$archive" "$archive.sig" "$out/latest.json"
+    downloaded=$(mktemp -d)
+    trap 'rm -rf "$downloaded"' EXIT
+    mac-ci-turn --build gh release download "$tag" -R OA-Creation/harper-plus --dir "$downloaded"
+    for asset in Harper.app.tar.gz Harper.app.tar.gz.sig latest.json; do
+        cmp "$out/$asset" "$downloaded/$asset" || fail "Draft asset mismatch: $asset"
+    done
+    python3 scripts/harper-plus/verify-release.py "$downloaded" "$version"
+    state=$(gh release view "$tag" -R OA-Creation/harper-plus --json isDraft,targetCommitish,tagName \
+        --jq 'select(.isDraft) | [.tagName,.targetCommitish] | join(" ")')
+    [[ $state == "$tag $commit" ]] || fail "Draft changed during verification"
     gh release edit "$tag" -R OA-Creation/harper-plus --draft=false --latest
 fi
