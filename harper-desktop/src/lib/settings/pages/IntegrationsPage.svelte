@@ -114,6 +114,30 @@ async function setIntegrationEnabled(bundleId: string, enabled: boolean) {
 	}
 }
 
+async function setIntegrationAiEnabled(bundleId: string, enabled: boolean) {
+	const previousIntegrations = integrations;
+	const previousIntegrationApps = integrationApps;
+
+	integrations = integrations.map((integration) =>
+		integration.bundle_id === bundleId ? { ...integration, ai_enabled: enabled } : integration,
+	);
+	integrationApps = integrationApps.map((app) =>
+		app.bundle_id === bundleId ? { ...app, ai_enabled: enabled } : app,
+	);
+	isIntegrationsSaving = true;
+	integrationsError = '';
+
+	try {
+		await Client.setIntegrationAiEnabled(bundleId, enabled);
+	} catch (error) {
+		integrations = previousIntegrations;
+		integrationApps = previousIntegrationApps;
+		integrationsError = `Unable to update AI setting: ${error}`;
+	} finally {
+		isIntegrationsSaving = false;
+	}
+}
+
 async function removeIntegration(bundleId: string) {
 	const previousIntegrations = integrations;
 	const previousIntegrationApps = integrationApps;
@@ -149,7 +173,7 @@ async function addIntegration(bundleId: string) {
 
 	integrations = [
 		...integrations,
-		{ bundle_id: trimmedBundleId, enabled: true, display_name: trimmedBundleId },
+		{ bundle_id: trimmedBundleId, enabled: true, ai_enabled: true, display_name: trimmedBundleId },
 	];
 	integrationApps = integrations.map(toIntegrationRow);
 	isIntegrationsSaving = true;
@@ -206,13 +230,28 @@ function closeAppPicker() {
             >
               <TrashIcon className="control-icon" />
             </IconButton>
-            <Toggle
-              appearance="settings"
-              checked={app.enabled}
-              disabled={isIntegrationsLoading || isIntegrationsSaving}
-              aria-label={`Toggle ${app.name}`}
-              on:click={() => setIntegrationEnabled(app.bundle_id, !app.enabled)}
-            />
+            <div class="integration-options">
+              <div class="integration-option">
+                <span>Local</span>
+                <Toggle
+                  appearance="settings"
+                  checked={app.enabled}
+                  disabled={isIntegrationsLoading || isIntegrationsSaving}
+                  aria-label={`Enable local checking for ${app.name}`}
+                  on:click={() => setIntegrationEnabled(app.bundle_id, !app.enabled)}
+                />
+              </div>
+              <div class="integration-option">
+                <span>AI</span>
+                <Toggle
+                  appearance="settings"
+                  checked={app.ai_enabled}
+                  disabled={isIntegrationsLoading || isIntegrationsSaving}
+                  aria-label={`Enable AI checking for ${app.name}`}
+                  on:click={() => setIntegrationAiEnabled(app.bundle_id, !app.ai_enabled)}
+                />
+              </div>
+            </div>
           </div>
         {/each}
       {/if}
@@ -257,6 +296,22 @@ function closeAppPicker() {
     {/if}
   </div>
 </section>
+
+<style>
+	.integration-options {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+
+	.integration-option {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		color: var(--settings-ink-3);
+		font-size: 11px;
+	}
+</style>
 
 {#if appPickerOpen}
   <AppPickerModal
