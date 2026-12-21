@@ -525,6 +525,7 @@ fn integration_callback(
         state.integrations.push(Integration {
             bundle_id: bundle_id.to_owned(),
             enabled,
+            ai_enabled: true,
         });
         enabled
     }
@@ -545,6 +546,7 @@ fn fetch_highlighter_config(
 
         Ok(Config {
             input_source_ids: client.get_input_source_ids().await?,
+            ai_settings: crate::config::AiSettings::default(),
             weirpacks: client.get_weirpacks().await?,
             dialect,
             mutable_dictionary,

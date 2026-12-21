@@ -15,6 +15,43 @@ pub use integration::Integration;
 use serde::de::{DeserializeOwned, Error as _};
 use std::{fs, io, path::PathBuf, sync::Arc};
 
+const DEFAULT_AI_SERVICE_ADDRESS: &str = "https://api.anthropic.com";
+const DEFAULT_AI_MODEL: &str = "claude-haiku-5-5";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiProvider {
+    Anthropic,
+    OpenAiCompatible,
+}
+
+impl Default for AiProvider {
+    fn default() -> Self {
+        Self::Anthropic
+    }
+}
+
+/// Non-secret AI service preferences persisted in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct AiSettings {
+    pub provider: AiProvider,
+    pub service_address: String,
+    pub model: String,
+    pub enabled: bool,
+}
+
+impl Default for AiSettings {
+    fn default() -> Self {
+        Self {
+            provider: AiProvider::Anthropic,
+            service_address: DEFAULT_AI_SERVICE_ADDRESS.to_owned(),
+            model: DEFAULT_AI_MODEL.to_owned(),
+            enabled: true,
+        }
+    }
+}
+
 /// Persisted setup page, or completion once the user finishes onboarding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -38,6 +75,7 @@ pub struct Config {
     pub auto_enable_new_apps: bool,
     pub onboarding_state: OnboardingState,
     pub input_source_ids: Vec<String>,
+    pub ai_settings: AiSettings,
     pub debounce_ms: u64,
     /// Whether the main process may check for and install updates automatically.
     pub auto_update: bool,
@@ -59,6 +97,7 @@ impl Config {
             auto_enable_new_apps: false,
             onboarding_state: OnboardingState::Welcome,
             input_source_ids: Self::default_input_source_ids(),
+            ai_settings: AiSettings::default(),
             debounce_ms: 0,
             auto_update: true,
             last_update_check: None,
@@ -130,6 +169,7 @@ impl Config {
         self.integrations.push(Integration {
             bundle_id: bundle_id.to_string(),
             enabled: true,
+            ai_enabled: true,
         });
         self.integrations
             .sort_by(|a, b| a.bundle_id.cmp(&b.bundle_id));
@@ -147,6 +187,16 @@ impl Config {
             .find(|integration| integration.bundle_id == bundle_id)
         {
             integration.enabled = enabled;
+        }
+    }
+
+    pub fn set_integration_ai_enabled(&mut self, bundle_id: &str, enabled: bool) {
+        if let Some(integration) = self
+            .integrations
+            .iter_mut()
+            .find(|integration| integration.bundle_id == bundle_id)
+        {
+            integration.ai_enabled = enabled;
         }
     }
 
@@ -296,6 +346,7 @@ impl Config {
             "auto_enable_new_apps": self.auto_enable_new_apps,
             "onboarding_state": self.onboarding_state,
             "input_source_ids": &self.input_source_ids,
+            "ai_settings": &self.ai_settings,
             "debounce_ms": self.debounce_ms,
             "auto_update": self.auto_update,
             "last_update_check": self.last_update_check,
@@ -330,6 +381,7 @@ impl Config {
             },
             input_source_ids: deserialize_optional_field(object, "input_source_ids")?
                 .unwrap_or_else(Self::default_input_source_ids),
+            ai_settings: deserialize_optional_field(object, "ai_settings")?.unwrap_or_default(),
             debounce_ms: deserialize_optional_field(object, "debounce_ms")?.unwrap_or(0),
             auto_update: deserialize_optional_field(object, "auto_update")?.unwrap_or(true),
             last_update_check: deserialize_optional_field::<Option<u64>>(
@@ -384,7 +436,7 @@ impl Default for Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Integration, OnboardingState};
+    use super::{AiProvider, AiSettings, Config, Integration, OnboardingState};
     use harper_core::DictWordMetadata;
 
     #[test]
@@ -395,6 +447,7 @@ mod tests {
             .map(|i| Integration {
                 bundle_id: format!("org.example.App{i}"),
                 enabled: i % 3 != 0,
+                ai_enabled: i % 2 == 0,
             })
             .collect();
         config.debounce_ms = 483;
@@ -409,6 +462,46 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_str(&migrated.serialize_main().unwrap()).unwrap();
         assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn ai_settings_migrate_and_preserve_all_33_integrations() {
+        let mut config = Config::new();
+        config.integrations = (0..33)
+            .map(|index| Integration {
+                bundle_id: format!("org.example.App{index}"),
+                enabled: index % 3 != 0,
+                ai_enabled: index % 2 == 0,
+            })
+            .collect();
+        config.ai_settings = AiSettings {
+            provider: AiProvider::OpenAiCompatible,
+            service_address: "https://ai.example.com/v1".to_owned(),
+            model: "writer-model".to_owned(),
+            enabled: false,
+        };
+
+        let serialized = config.serialize_main().unwrap();
+        let restored = Config::deserialize_main(&serialized).unwrap();
+        assert_eq!(restored.integrations, config.integrations);
+        assert_eq!(restored.ai_settings, config.ai_settings);
+
+        let mut legacy: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        let object = legacy.as_object_mut().unwrap();
+        object.remove("ai_settings");
+        for integration in object["integrations"].as_array_mut().unwrap() {
+            integration.as_object_mut().unwrap().remove("ai_enabled");
+        }
+
+        let migrated = Config::deserialize_main(&legacy.to_string()).unwrap();
+        assert_eq!(migrated.integrations.len(), 33);
+        assert!(
+            migrated
+                .integrations
+                .iter()
+                .all(|integration| integration.ai_enabled)
+        );
+        assert_eq!(migrated.ai_settings, AiSettings::default());
     }
 
     #[test]
@@ -519,6 +612,8 @@ mod tests {
         assert!(serialized.contains("auto_update"));
         assert!(serialized.contains("last_update_check"));
         assert!(serialized.contains("highlighter_service_enabled"));
+        assert!(serialized.contains("ai_settings"));
+        assert!(!serialized.contains("api_key"));
     }
 
     #[test]
@@ -596,6 +691,7 @@ mod tests {
         config.integrations = vec![Integration {
             bundle_id: "com.example.Editor".to_string(),
             enabled: false,
+            ai_enabled: true,
         }];
 
         let deserialized = Config::deserialize_main(&config.serialize_main().unwrap()).unwrap();
@@ -605,6 +701,7 @@ mod tests {
             vec![Integration {
                 bundle_id: "com.example.Editor".to_string(),
                 enabled: false,
+                ai_enabled: true,
             }]
         );
     }
@@ -627,6 +724,14 @@ mod tests {
 
         config.set_integration_enabled("com.example.Editor", false);
         assert!(!config.is_integration_enabled("com.example.Editor"));
+        config.set_integration_ai_enabled("com.example.Editor", false);
+        assert!(
+            config
+                .integrations
+                .iter()
+                .find(|integration| integration.bundle_id == "com.example.Editor")
+                .is_some_and(|integration| !integration.ai_enabled)
+        );
 
         config.remove_integration("com.example.Editor");
 
