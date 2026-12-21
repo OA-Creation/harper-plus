@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use crate::rect::ActionableLint;
 
-pub type LintText = Box<dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>>;
+pub type LintCallback<'a> =
+    dyn FnMut(Option<&str>, Option<usize>, &str) -> BTreeMap<String, Vec<Lint>> + 'a;
+pub type LintText = Box<LintCallback<'static>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AccessibilityPermissionStatus {
@@ -34,10 +36,7 @@ pub trait OsBroker {
     /// Get the actionable lint boxes from the OS, provided a linting source.
     ///
     /// `None` means the accessibility read failed and the last successful result should be retained.
-    fn get_boxes(
-        &mut self,
-        lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
-    ) -> Option<Vec<ActionableLint>>;
+    fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>>;
 
     /// Grab the position of the user's cursor on the screen.
     fn cursor_position(&self) -> Option<egui::Pos2>;
@@ -101,10 +100,7 @@ impl OsBroker for NoopBroker {
         false
     }
 
-    fn get_boxes(
-        &mut self,
-        _lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
-    ) -> Option<Vec<ActionableLint>> {
+    fn get_boxes(&mut self, _lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
         Some(Vec::new())
     }
 

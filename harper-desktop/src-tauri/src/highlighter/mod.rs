@@ -32,7 +32,8 @@ pub struct Highlighter {
 impl Highlighter {
     pub fn new(
         os_broker: impl OsBroker + 'static,
-        lint_text: impl FnMut(&str) -> BTreeMap<String, Vec<Lint>> + 'static,
+        lint_text: impl FnMut(Option<&str>, Option<usize>, &str) -> BTreeMap<String, Vec<Lint>>
+        + 'static,
         ignore_lint: impl FnMut(&Lint, &Document) + 'static,
         add_to_dictionary: impl FnMut(&str) + 'static,
         disable_rule: impl FnMut(&str) + 'static,

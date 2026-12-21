@@ -252,7 +252,7 @@ pub fn run_tauri() {
 pub fn popup_debug() {
     let highlighter = Highlighter::new(
         DebugBroker,
-        |_| BTreeMap::new(),
+        |_, _, _| BTreeMap::new(),
         |_, _| {},
         |_| {},
         |_| {},
@@ -374,7 +374,10 @@ pub fn run_highlighter(has_parent: bool) {
     let refresh_debounce_ms = debounce_ms.clone();
     let refresh_linter = linter.clone();
 
-    let lint_text = move |text: &str| {
+    let lint_text = move |app_id: Option<&str>, target_id: Option<usize>, text: &str| {
+        if app_id.is_none() || target_id.is_none() {
+            return BTreeMap::new();
+        }
         let debounce_ms = *lint_debounce_ms.borrow();
         let mut debounce_state = lint_debounce_state.borrow_mut();
 
