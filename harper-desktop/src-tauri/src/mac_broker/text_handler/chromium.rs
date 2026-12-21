@@ -1,22 +1,19 @@
 //! Chromium accepts AX selections but can ignore AX text writes. Use native
 //! input for the selected range, following harperSwift 12ad90cb and f50c26c5.
-use super::super::{ax_element_attribute, focused_window_pid::focused_window_pid};
 use super::selection::{check_snapshot, checked_edit};
+use super::write_guard::{check_focus, restore_focus};
 use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
-use accessibility::{
-    attribute::{AXAttribute, AXUIElementAttributes},
-    ui_element::AXUIElement,
-};
+use accessibility::{attribute::AXAttribute, ui_element::AXUIElement};
 use accessibility_sys::{
-    AXValueCreate, AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXFocusedUIElementAttribute,
-    kAXSelectedTextRangeAttribute, kAXValueTypeCFRange,
+    AXValueCreate, AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXSelectedTextRangeAttribute,
+    kAXValueTypeCFRange,
 };
 use core_foundation::{
     base::{CFRange, CFType, TCFType},
     string::CFString,
 };
 use core_graphics::{
-    event::{CGEvent, CGEventFlags, CGEventType},
+    event::{CGEvent, CGEventFlags},
     event_source::{CGEventSource, CGEventSourceStateID},
 };
 use harper_core::{Span, linting::Suggestion};
@@ -38,47 +35,6 @@ impl TextHandler for ChromiumTextHandler {
     ) -> TextResult<()> {
         apply_native_edit(target, snapshot, span, suggestion, Ok)
     }
-}
-
-// Count physical key presses even when Chromium has not yet updated AXValue.
-fn key_count() -> u32 {
-    unsafe extern "C" {
-        fn CGEventSourceCounterForEventType(state: CGEventSourceStateID, event: CGEventType)
-        -> u32;
-    }
-    unsafe {
-        CGEventSourceCounterForEventType(CGEventSourceStateID::HIDSystemState, CGEventType::KeyDown)
-    }
-}
-
-fn restore_focus(pid: i32) -> TextResult<()> {
-    let app = AXUIElement::application(pid);
-    let front = focused_window_pid()?;
-    if front == std::process::id() as i32 {
-        app.set_frontmost(true)?;
-        // Chromium restores AXFocusedUIElement asynchronously after activation.
-        for _ in 0..15 {
-            let front = focused_window_pid()?;
-            if front != std::process::id() as i32 && front != pid {
-                break;
-            }
-            if front == pid && ax_element_attribute(&app, kAXFocusedUIElementAttribute).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-    }
-    Ok(())
-}
-
-fn check_focus(target: &TextTarget) -> TextResult<()> {
-    let app = AXUIElement::application(target.pid);
-    if focused_window_pid()? != target.pid
-        || ax_element_attribute(&app, kAXFocusedUIElementAttribute)? != target.element
-    {
-        return Err("editor focus changed".into());
-    }
-    Ok(())
 }
 
 fn selected_range(element: &AXUIElement, selection: &AXAttribute<CFType>) -> TextResult<CFRange> {
@@ -127,8 +83,8 @@ pub fn apply_native_edit(
     suggestion: &Suggestion,
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
 ) -> TextResult<()> {
-    let keys = key_count();
-    restore_focus(target.pid)?;
+    target.guard.check()?;
+    restore_focus(target)?;
     check_focus(target)?;
     let current = DefaultTextHandler.read_text(target)?;
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
@@ -146,9 +102,7 @@ pub fn apply_native_edit(
     let verify = || -> TextResult<()> {
         check_focus(target)?;
         check_snapshot(snapshot, &DefaultTextHandler.read_text(target)?)?;
-        if keys != key_count() {
-            return Err("user resumed typing".into());
-        }
+        target.guard.check()?;
         Ok(())
     };
     verify()?;
@@ -159,9 +113,7 @@ pub fn apply_native_edit(
         Ok(selected_range(&target.element, &selection)? == range)
     })?;
     for (down, up) in events {
-        if keys != key_count() {
-            return Err("user resumed typing".into());
-        }
+        target.guard.check()?;
         down.post_to_pid(target.pid);
         up.post_to_pid(target.pid);
     }
