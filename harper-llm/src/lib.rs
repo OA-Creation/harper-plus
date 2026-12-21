@@ -7,3 +7,5 @@ pub mod mask;
 pub mod prompt;
 pub mod response;
 pub use config::LlmConfig;
+pub mod check;
+pub use check::{Outcome, Prepared, SentenceFix, interpret, prepare};
