@@ -7,7 +7,7 @@ All upstream copyright notices are retained.
 Planned sources for future changes (no code imported from these projects yet)
 
 Lantern — AI provider clients and macOS Keychain integration
-https://github.com/KlaraGraff/lantern
+https://github.com/OA-Creation/lantern (formerly KlaraGraff/lantern)
 MIT License
 Copyright (c) 2026 yicheng47
 Copyright (c) 2026 OA
@@ -16,6 +16,8 @@ Copies will retain both copyright notices and the MIT permission notice.
 Twinsen81/harper — harper-llm and desktop grammar suggestions with explanations
 https://github.com/Twinsen81/harper/tree/llm-prototype
 Apache License, Version 2.0
+Parts of harper-llm derive from Margin (https://github.com/phoenixak/margin).
+Copies will retain the MIT notice in harper-llm/THIRD_PARTY_NOTICES.md.
 
 eGlu-dot-app/harperSwift — selected desktop bug fixes
 https://github.com/eGlu-dot-app/harperSwift
