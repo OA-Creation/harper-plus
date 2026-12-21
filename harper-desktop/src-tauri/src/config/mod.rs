@@ -239,7 +239,16 @@ impl Config {
         result
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
+    fn folder_path() -> Option<PathBuf> {
+        // Each test thread owns its files, including writes from current-thread Tokio tests.
+        thread_local! {
+            static ROOT: tempfile::TempDir = tempfile::tempdir().expect("create test config root");
+        }
+        ROOT.with(|root| Some(root.path().join("harper-desktop")))
+    }
+
+    #[cfg(not(test))]
     fn folder_path() -> Option<PathBuf> {
         dirs::config_dir().map(|path| path.join("harper-desktop"))
     }
@@ -558,6 +567,37 @@ mod tests {
                 .integrations
                 .iter()
                 .any(|integration| integration.bundle_id == "com.example.Editor")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_storage_stays_in_temp_directory() {
+        let folder = Config::folder_path().unwrap();
+        assert!(folder.starts_with(std::env::temp_dir()));
+        assert_ne!(
+            Some(&folder),
+            dirs::config_dir()
+                .map(|p| p.join("harper-desktop"))
+                .as_ref()
+        );
+        assert_eq!(Config::main_path().unwrap(), folder.join("config.json"));
+        assert_eq!(
+            Config::dictionary_path().unwrap(),
+            folder.join("dictionary.txt")
+        );
+
+        let mut config = Config::new();
+        config.debounce_ms = 173;
+        config
+            .mutable_dictionary
+            .append_word_str("blorple", DictWordMetadata::default());
+        config.save_to_system().await.unwrap();
+
+        assert_eq!(Config::load_from_system().await.unwrap().debounce_ms, 173);
+        assert!(
+            std::fs::read_to_string(folder.join("dictionary.txt"))
+                .unwrap()
+                .contains("blorple")
         );
     }
 
