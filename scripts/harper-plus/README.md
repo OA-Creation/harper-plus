@@ -1,8 +1,49 @@
-# Harper Plus macOS 发版
+# Harper Plus 本机脚本
+
+## Harper Desktop 虚拟机验收
+
+在 Maple 的 macOS 宿主机上从仓库根目录执行。需要 Tart、Xcode、黄金镜像的 SSH 身份和本地构建的 Apple Silicon 应用。先在仓库外准备 Python 环境。所有下载串行进行。
+
+```sh
+export VM_PYTHON="$HOME/.venvs/harper-vm/bin/python"
+mac-ci-turn --build bash -ec 'uv venv --python 3.13 "$HOME/.venvs/harper-vm" && uv pip install --python "$VM_PYTHON" vncdotool==1.2.0'
+app="$PWD/harper-desktop/src-tauri/target/debug/bundle/macos/Harper.app"
+name="harper-test-$(date +%Y%m%d-%H%M%S)"
+mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name" "$app"
+```
+
+默认冒烟用临时克隆，在客体中预置旧配置，复制并运行 Harper，检查进程，保存 `smoke.png` 后关机删除。核对截图中 Harper 的引导页。每次使用新名字。脚本只清理自己成功克隆的实例。退出、Ctrl-C 或 SSH 失败也会触发清理，机器断电等情况需核对调度器和残留克隆。
+
+### 完整验收
+
+在交互终端运行最后一行并追加 `--full`。按提示逐项操作。截图保存在脚本打印的临时目录，用图片查看器检查 `current.png`。每次输入一条命令，按回车后等待截图刷新。
+
+| 输入 | 客体中的动作 |
+| --- | --- |
+| `shot` | 等待并重新截图 |
+| `click 200 300`、`move 200 300` | 用截图像素坐标点击或悬停 |
+| `scroll down`、`scroll up` | 滚动一步 |
+| `key meta-a backspace` | 顺序发送组合键、单键 |
+| `type abc`、`paste http://127.0.0.1:18761` | 逐键输入或通过客体剪贴板粘贴 |
+| `local`、`ai`、`pinyin` | 逐键输入指定样例，不按回车 |
+| `open ax`、`open text`、`open harper` | 打开辅助功能、TextEdit、Harper |
+| `open wechat`、`open chrome`、`open claude`、`open code` | 打开官网下载页 |
+| `open field` | 在 Chrome 中打开客体本地的空文本框 |
+| `pass 观察结果`、`fail 具体原因` | 保存本项截图和判定到 `report.txt`，进入下一项 |
+
+1. 在引导页完成设置，在 Harper 通用页确认美式英语、300 毫秒和仅 ABC 勾选。首次保存后脚本核对这些字段和全部 33 个合成集成的 ID、顺序及开关。不要直接改配置来触发保存。
+2. 仅在客体系统设置界面授予 Harper 辅助功能权限，确认服务运行。通过 `open wechat` 下载安装微信输入法并启用。遇到需要未知密码的操作就记录阻塞，勿绕过权限。关闭 TextEdit 自带的自动纠错和拼写标线，使用空白纯文本文档。切微信输入法后用 `pinyin`，截图需同时显示候选窗和未提交拼音，检查没有 Harper 红线。
+3. 切回 ABC 并清空，输入 `local`。逐个核对 has、a、i、recieve。保持原文，取消勾选 ABC 后回到文档检查标线消失，再勾选并检查恢复。
+4. 只在客体中选 Anthropic，先设置地址 `http://127.0.0.1:18761`，确认后填测试占位词 `fixture`，模型选 `claude-haiku-5-5`。不使用真实凭据。输入 `ai`，悬停 go，核对 went 和 “Yesterday requires the simple past.”。脚本检查 Messages 路径、请求头、模型和正文。点建议，再恢复原句验证 Fix all 预览、取消、重新预览并确认。
+5. 依次从官网下载 Chrome 和 Claude。用 `open field` 和 Claude 的空输入框分别输入 `local`，点 receive。Claude 无法安装或无法进入输入框时改用 VS Code 空白文档，在判定里写明原因和替代应用。不要发送文本或登录个人账户。
+
+对单处修复、取消、确认及两个跨应用写回，在提交 `pass` 前保持编辑区聚焦。脚本先截图，再在客体内全选复制核对完整文本。任一自动核对失败会覆盖手工通过判定。全部完成后若有失败项则以非零状态退出。截图和报告仅保存在本地，勿在观察结果中输入敏感内容。
+
+## Harper Plus macOS 发版
 
 在仓库根目录执行。脚本使用 Apple Silicon 的 macOS 构建机、`mac-ci-turn`、Harper 开发工具、Python 3、Xcode 和已登录的 GitHub CLI。将 `origin` 指向 OA-Creation/harper-plus，`upstream` 指向 Automattic/harper。
 
-## 版本编号
+### 版本编号
 
 第一版为 **3.4.1000**。保留 `tauri.conf.json` 的上游基础版本 `M.m.p`，打包时将应用版本覆盖为 `M.m.(1000 + 100 × p + n)`。同一上游版本的发布序号 `n` 从 0 到 99。GitHub 标签使用 `plus-v` 前缀，清单和应用使用相同的纯数字版本。
 
@@ -14,7 +55,7 @@
 
 Tauri 使用 SemVer 比较更新版本，`3.4.0-plus.1` 会低于 `3.4.0`。脚本从远程 Plus 标签计算下一个版本。基础版本回退、序号耗尽或拟发布版本与现有上游标签重复时，脚本停止发布。
 
-## 构建与签名
+### 构建与签名
 
 ```sh
 python3 scripts/harper-plus/next-version.py
