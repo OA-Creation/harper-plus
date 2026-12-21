@@ -1,9 +1,11 @@
 mod chromium;
 mod default;
 mod discord;
+mod pending;
 mod router;
 mod selection;
 mod write_guard;
+pub use pending::{next_write, poll_write, schedule_write};
 pub use write_guard::WriteGuard;
 
 use accessibility::ui_element::AXUIElement;

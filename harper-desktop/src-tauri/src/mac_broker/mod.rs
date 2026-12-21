@@ -11,6 +11,7 @@ pub mod input_source;
 pub mod notifications;
 mod screenshot;
 mod text_handler;
+pub use text_handler::{next_write, poll_write};
 mod window_stability;
 
 use accessibility::TreeWalker;

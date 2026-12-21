@@ -1,6 +1,6 @@
 use super::super::accessibility_text::cf_type_to_string;
 use super::selection::{check_snapshot, utf16_range};
-use super::write_guard::{check_focus, restore_focus};
+use super::write_guard::check_focus;
 use super::{TextHandler, TextResult, TextTarget};
 use accessibility::attribute::AXUIElementAttributes;
 use core_foundation::{base::TCFType, string::CFString};
@@ -25,7 +25,6 @@ impl TextHandler for DefaultTextHandler {
         let updated = chars.into_iter().collect::<String>();
         let value = CFString::new(&updated).as_CFType();
         target.guard.check()?;
-        restore_focus(target)?;
         check_focus(target)?;
         target.guard.check()?;
         check_snapshot(snapshot, &self.read_text(target)?)?;

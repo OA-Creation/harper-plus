@@ -1,7 +1,7 @@
 //! Chromium accepts AX selections but can ignore AX text writes. Use native
 //! input for the selected range, following harperSwift 12ad90cb and f50c26c5.
 use super::selection::{check_snapshot, checked_edit};
-use super::write_guard::{check_focus, restore_focus};
+use super::write_guard::check_focus;
 use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
 use accessibility::{attribute::AXAttribute, ui_element::AXUIElement};
 use accessibility_sys::{
@@ -59,22 +59,6 @@ fn selected_range(element: &AXUIElement, selection: &AXAttribute<CFType>) -> Tex
     Ok(actual)
 }
 
-fn wait_for_selection(
-    deadline: Instant,
-    mut ready: impl FnMut() -> TextResult<bool>,
-) -> TextResult<()> {
-    loop {
-        let matched = ready()?;
-        if Instant::now() >= deadline {
-            return Err("selection timed out".into());
-        }
-        if matched {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Only Discord needs to map layout newlines to selectable text.
 pub fn apply_native_edit(
     target: &TextTarget,
@@ -84,7 +68,6 @@ pub fn apply_native_edit(
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
 ) -> TextResult<()> {
     target.guard.check()?;
-    restore_focus(target)?;
     check_focus(target)?;
     let current = DefaultTextHandler.read_text(target)?;
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
@@ -99,25 +82,30 @@ pub fn apply_native_edit(
     }
     let value = unsafe { CFType::wrap_under_create_rule(raw.cast()) };
     let selection = AXAttribute::new(&CFString::new(kAXSelectedTextRangeAttribute));
-    let verify = || -> TextResult<()> {
+    let target = target.clone();
+    let snapshot = snapshot.to_owned();
+    let verify = |target: &TextTarget, snapshot: &str| -> TextResult<()> {
         check_focus(target)?;
         check_snapshot(snapshot, &DefaultTextHandler.read_text(target)?)?;
         target.guard.check()?;
         Ok(())
     };
-    verify()?;
+    verify(&target, &snapshot)?;
     let deadline = Instant::now() + Duration::from_millis(300);
     target.element.set_attribute(&selection, value)?;
-    wait_for_selection(deadline, || {
-        verify()?;
-        Ok(selected_range(&target.element, &selection)? == range)
-    })?;
-    for (down, up) in events {
-        target.guard.check()?;
-        down.post_to_pid(target.pid);
-        up.post_to_pid(target.pid);
-    }
-    Ok(())
+    super::pending::schedule(deadline, move || {
+        verify(&target, &snapshot)?;
+        if selected_range(&target.element, &selection)? != range {
+            return Ok(false);
+        }
+        for (down, up) in &events {
+            target.guard.check()?;
+            super::pending::check_deadline(deadline)?;
+            down.post_to_pid(target.pid);
+            up.post_to_pid(target.pid);
+        }
+        Ok(true)
+    })
 }
 
 // One keyboard event reliably carries up to 20 UTF-16 units. Never send
@@ -185,31 +173,5 @@ mod tests {
             typing_chunks("123456789012345678😃").unwrap(),
             ["123456789012345678😃"]
         );
-    }
-
-    #[test]
-    fn waits_for_matching_selection() {
-        let mut states = [false, true].into_iter();
-        wait_for_selection(Instant::now() + Duration::from_secs(1), || {
-            Ok(states.next().unwrap())
-        })
-        .unwrap();
-        assert!(states.next().is_none());
-    }
-
-    #[test]
-    fn rejects_late_readback() {
-        assert!(wait_for_selection(Instant::now(), || Ok(true)).is_err());
-    }
-
-    #[test]
-    fn stops_on_changed_snapshot_without_retry() {
-        let mut values = ["old", "edited", "old"].into_iter();
-        let result = wait_for_selection(Instant::now() + Duration::from_secs(1), || {
-            check_snapshot("old", values.next().unwrap())?;
-            Ok(false)
-        });
-        assert!(result.is_err());
-        assert_eq!(values.len(), 1);
     }
 }

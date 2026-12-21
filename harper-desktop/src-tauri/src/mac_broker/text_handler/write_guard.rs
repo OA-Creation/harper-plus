@@ -59,27 +59,26 @@ fn limit_wait(element: &AXUIElement) -> TextResult<()> {
     Ok(())
 }
 
-pub fn restore_focus(target: &TextTarget) -> TextResult<()> {
+pub fn focus_ready(target: &TextTarget, activate: bool) -> TextResult<bool> {
     limit_wait(&target.element)?;
     let pid = target.pid;
     let app = AXUIElement::application(pid);
     limit_wait(&app)?;
     let front = frontmost_application_pid().ok_or("unknown foreground application")?;
     if front == std::process::id() as i32 {
-        app.set_frontmost(true)?;
-        // Chromium restores AXFocusedUIElement asynchronously after activation.
-        for _ in 0..15 {
-            let front = frontmost_application_pid().ok_or("unknown foreground application")?;
-            if front != std::process::id() as i32 && front != pid {
-                break;
-            }
-            if front == pid && ax_element_attribute(&app, kAXFocusedUIElementAttribute).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        if activate {
+            app.set_frontmost(true)?;
         }
+        return Ok(false);
     }
-    Ok(())
+    if front != pid {
+        return Err("foreground application changed".into());
+    }
+    let Ok(element) = ax_element_attribute(&app, kAXFocusedUIElementAttribute) else {
+        return Ok(false);
+    };
+    validate_focus(pid, front, element == target.element)?;
+    Ok(true)
 }
 
 pub fn check_focus(target: &TextTarget) -> TextResult<()> {

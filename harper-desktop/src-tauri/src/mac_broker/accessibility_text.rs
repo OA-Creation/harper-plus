@@ -200,14 +200,14 @@ impl TreeVisitor for RectCollector<'_> {
                         lint,
                         source_text,
                         move |suggestion| {
-                            if let Err(error) = handler.write_text(
-                                &target,
-                                &suggestion_source_text,
-                                span,
-                                &suggestion,
-                            ) {
-                                eprintln!("Unable to apply suggestion: {error}");
-                            }
+                            super::text_handler::schedule_write(target, move |target| {
+                                handler.write_text(
+                                    target,
+                                    &suggestion_source_text,
+                                    span,
+                                    &suggestion,
+                                )
+                            });
                         },
                     ));
                 }

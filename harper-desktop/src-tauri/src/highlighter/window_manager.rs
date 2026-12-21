@@ -411,6 +411,11 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
             return;
         }
 
+        #[cfg(target_os = "macos")]
+        if let Err(error) = crate::mac_broker::poll_write(!self.overlays_hidden) {
+            eprintln!("Unable to apply suggestion: {error}");
+        }
+
         if Instant::now() >= self.next_os_poll {
             // Rendering while displays sleep can rapidly accumulate Metal drawables (#3874).
             // Pause OS reads and repaint deadlines, but keep configuration synchronization alive.
@@ -420,7 +425,13 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
                 self.repaints.deadlines.clear();
                 OVERLAY_RESUME_CHECK_INTERVAL
             } else {
-                self.read_rect_updates();
+                #[cfg(target_os = "macos")]
+                let writing = crate::mac_broker::next_write().is_some();
+                #[cfg(not(target_os = "macos"))]
+                let writing = false;
+                if !writing {
+                    self.read_rect_updates();
+                }
                 self.update_cursor_hittest(event_loop);
                 if was_paused {
                     self.request_redraws();
@@ -441,6 +452,10 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
         let mut wake_at = self
             .next_os_poll
             .min(self.last_config_poll + CONFIG_POLL_INTERVAL);
+        #[cfg(target_os = "macos")]
+        if let Some(next) = crate::mac_broker::next_write() {
+            wake_at = wake_at.min(next);
+        }
         if let Some(repaint_at) = self.repaints.next_deadline() {
             wake_at = wake_at.min(repaint_at);
         }
