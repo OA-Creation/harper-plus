@@ -143,6 +143,7 @@ fn rect_has_usable_text_metrics(rect: Rect) -> bool {
 
 /// Collects lint rectangles while walking supported text elements in an AX tree.
 pub struct RectCollector<'a> {
+    focused: &'a AXUIElement,
     rects: RefCell<Vec<ActionableLint>>,
     pid: i32,
     bundle_id: Arc<str>,
@@ -163,6 +164,7 @@ impl TreeVisitor for RectCollector<'_> {
             return TreeWalkerFlow::Continue;
         };
         let target = TextTarget {
+            focused: self.focused.clone(),
             guard,
             pid: self.pid,
             bundle_id: self.bundle_id.clone(),
@@ -206,14 +208,14 @@ impl TreeVisitor for RectCollector<'_> {
                         lint,
                         source_text,
                         move |suggestion| {
-                            if let Err(error) = handler.write_text(
-                                &target,
-                                &suggestion_source_text,
-                                span,
-                                &suggestion,
-                            ) {
-                                eprintln!("Unable to apply suggestion: {error}");
-                            }
+                            super::text_handler::schedule_write(target, move |target| {
+                                handler.write_text(
+                                    target,
+                                    &suggestion_source_text,
+                                    span,
+                                    &suggestion,
+                                )
+                            });
                         },
                     ));
                 }
@@ -229,6 +231,7 @@ impl TreeVisitor for RectCollector<'_> {
 
 impl<'a> RectCollector<'a> {
     pub fn new(
+        focused: &'a AXUIElement,
         lint_text: &'a mut LintCallback,
         pid: i32,
         bundle_id: Arc<str>,
@@ -236,6 +239,7 @@ impl<'a> RectCollector<'a> {
         changed_editor: &'a mut dyn FnMut(&AXUIElement) -> bool,
     ) -> Self {
         Self {
+            focused,
             pid,
             bundle_id,
             handler,

@@ -59,6 +59,8 @@ pub struct RenderState {
 
     /// When `render` last ran, used to move the sidebar at a speed that follows real time.
     last_render: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    write_warning_until: Option<Instant>,
 
     /// Cache for markdown-rendered lint messages so popup redraws do not repeatedly rebuild markdown
     /// resources from scratch.
@@ -96,6 +98,8 @@ impl RenderState {
             rendered_popup: None,
             current_sidebar_position: FIRST_ROW_OFFSET,
             last_render: None,
+            #[cfg(target_os = "macos")]
+            write_warning_until: None,
             markdown_cache: CommonMarkCache::default(),
             ignore_lint,
             add_to_dictionary,
@@ -243,6 +247,11 @@ impl RenderState {
         self.rendered_popup
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn warn_about_write(&mut self) {
+        self.write_warning_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+    }
+
     /// Draws highlights and the active popup from the same state used by hit-testing so visible
     /// regions and clickable regions do not drift apart.
     ///
@@ -253,6 +262,19 @@ impl RenderState {
     /// Only the popup's owning window advances the sidebar animation and requests further frames.
     /// Once it reaches its target, an unchanged popup needs no ongoing repaint.
     pub fn render(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
+        #[cfg(target_os = "macos")]
+        if let Some(until) = self.write_warning_until
+            && until > Instant::now()
+        {
+            egui::Area::new("write-warning".into()).interactable(false)
+                .anchor(egui::Align2::CENTER_TOP,[0.0,48.0]).show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.label("Harper couldn’t confirm this edit. Check your text before trying again.");
+                    });
+                });
+            ui.ctx()
+                .request_repaint_after(until.saturating_duration_since(Instant::now()));
+        }
         let window_rect = screen_rects[window];
         for item in &self.retained_marks {
             draw_highlight(ui, &to_window_space(&item.rect, window_rect), &item.lint);

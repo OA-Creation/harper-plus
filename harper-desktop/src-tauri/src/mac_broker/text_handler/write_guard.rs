@@ -5,6 +5,7 @@ use super::{TextResult, TextTarget};
 use accessibility::{attribute::AXUIElementAttributes, ui_element::AXUIElement};
 use accessibility_sys::{
     AXUIElementSetMessagingTimeout, kAXErrorSuccess, kAXFocusedUIElementAttribute,
+    kAXParentAttribute,
 };
 use core_foundation::base::TCFType;
 use core_graphics::{event::CGEventType, event_source::CGEventSourceStateID};
@@ -22,6 +23,10 @@ impl WriteGuard {
             keys: key_count(),
             source: current_id(MainThreadMarker::new()?)?,
         })
+    }
+
+    pub fn keyboard_unchanged(&self) -> bool {
+        self.keys == key_count()
     }
 
     pub fn check(&self) -> TextResult<()> {
@@ -50,47 +55,90 @@ fn key_count() -> u32 {
     }
 }
 
-fn limit_wait(element: &AXUIElement) -> TextResult<()> {
+// AX timeouts persist on the handle. Always reset to the system default
+// before normal polling resumes, including on errors and cancellation.
+pub struct WriteTimeout<'a>(&'a AXUIElement);
+
+impl Drop for WriteTimeout<'_> {
+    fn drop(&mut self) {
+        unsafe { AXUIElementSetMessagingTimeout(self.0.as_concrete_TypeRef(), 0.0) };
+    }
+}
+
+pub fn limit_wait(element: &AXUIElement) -> TextResult<WriteTimeout<'_>> {
     if unsafe { AXUIElementSetMessagingTimeout(element.as_concrete_TypeRef(), 0.05) }
         != kAXErrorSuccess
     {
         return Err("unable to bound editor response time".into());
     }
-    Ok(())
+    Ok(WriteTimeout(element))
 }
 
-pub fn restore_focus(target: &TextTarget) -> TextResult<()> {
-    limit_wait(&target.element)?;
+pub fn focus_ready(target: &TextTarget, activate: bool) -> TextResult<bool> {
     let pid = target.pid;
     let app = AXUIElement::application(pid);
-    limit_wait(&app)?;
+    let _timeout = limit_wait(&app)?;
     let front = frontmost_application_pid().ok_or("unknown foreground application")?;
     if front == std::process::id() as i32 {
-        app.set_frontmost(true)?;
-        // Chromium restores AXFocusedUIElement asynchronously after activation.
-        for _ in 0..15 {
-            let front = frontmost_application_pid().ok_or("unknown foreground application")?;
-            if front != std::process::id() as i32 && front != pid {
-                break;
-            }
-            if front == pid && ax_element_attribute(&app, kAXFocusedUIElementAttribute).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+        if activate {
+            app.set_frontmost(true)?;
         }
+        return Ok(false);
     }
-    Ok(())
+    if front != pid {
+        return Err("foreground application changed".into());
+    }
+    let Ok(element) = ax_element_attribute(&app, kAXFocusedUIElementAttribute) else {
+        return Ok(false);
+    };
+    check_editor(target, &app, element)?;
+    Ok(true)
 }
 
 pub fn check_focus(target: &TextTarget) -> TextResult<()> {
     let app = AXUIElement::application(target.pid);
-    limit_wait(&app)?;
+    let _timeout = limit_wait(&app)?;
     let element = ax_element_attribute(&app, kAXFocusedUIElementAttribute)?;
+    check_editor(target, &app, element)
+}
+
+fn check_editor(target: &TextTarget, app: &AXUIElement, focused: AXUIElement) -> TextResult<()> {
+    // A Chromium editable can live inside a focused wrapper. Never accept a
+    // newly focused wrapper, an unrelated sibling or an application-wide root.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    let matches = focused == target.element
+        || (focused != *app
+            && focused == target.focused
+            && has_ancestor(target.element.clone(), &focused, |node| {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                let _timeout = if node == &target.element {
+                    None
+                } else {
+                    Some(limit_wait(node).ok()?)
+                };
+                ax_element_attribute(node, kAXParentAttribute).ok()
+            })
+            && ax_element_attribute(app, kAXFocusedUIElementAttribute)? == focused);
     validate_focus(
         target.pid,
         frontmost_application_pid().ok_or("unknown foreground application")?,
-        element == target.element,
+        matches,
     )
+}
+
+fn has_ancestor<T: PartialEq>(mut node: T, root: &T, parent: impl Fn(&T) -> Option<T>) -> bool {
+    for _ in 0..16 {
+        let Some(next) = parent(&node) else {
+            return false;
+        };
+        if &next == root {
+            return true;
+        }
+        node = next;
+    }
+    false
 }
 
 fn validate_focus(pid: i32, front: i32, same_element: bool) -> TextResult<()> {
@@ -103,6 +151,19 @@ fn validate_focus(pid: i32, front: i32, same_element: bool) -> TextResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chromium_editor_must_still_descend_from_the_focused_wrapper() {
+        let parent = |node: &u8| match node {
+            3 => Some(2),
+            2 => Some(1),
+            _ => None,
+        };
+        assert!(has_ancestor(3, &1, parent));
+        assert!(!has_ancestor(3, &4, parent));
+        assert!(!has_ancestor(3, &1, |_| None));
+        assert!(!has_ancestor(3, &1, |node| Some(*node)));
+    }
 
     #[test]
     fn rejects_focus_move_with_unchanged_text() {
