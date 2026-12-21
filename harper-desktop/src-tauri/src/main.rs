@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod debug_broker;
+mod llm_worker;
 mod tray;
 mod windows;
 
@@ -13,6 +14,7 @@ use crate::args::{Args, Command};
 use crate::communication::{Client, ProtocolError};
 use crate::config::{Config, Integration, OnboardingState};
 use crate::debounce::{DebounceState, DebounceStatus};
+use crate::llm_worker::{LlmCheckRequest, LlmWorker, merge_llm_lints, platform_transport};
 use clap::Parser;
 use harper_core::{
     DictWordMetadata, Document, IgnoredLints,
@@ -330,16 +332,36 @@ pub fn run_highlighter(has_parent: bool) {
     let lint_dictionary = dictionary.clone();
     let lint_debounce_ms = debounce_ms.clone();
     let lint_debounce_state = Rc::new(RefCell::new(DebounceState::default()));
+    let input_source_allowed = Rc::new(std::cell::Cell::new(true));
+    let input_source_version = Rc::new(std::cell::Cell::new(0_u64));
+    let llm_worker = Rc::new(RefCell::new(LlmWorker::new(platform_transport)));
 
     #[cfg(target_os = "macos")]
     let broker = {
         use mac_broker::input_source::{allows_checking, current_id};
         let snapshot = config_snapshot.clone();
         let debounce = lint_debounce_state.clone();
+        let input_source_allowed = input_source_allowed.clone();
+        let input_source_version = input_source_version.clone();
+        let last_source_id = Rc::new(RefCell::new(None::<String>));
         let was_allowed = std::cell::Cell::new(true);
         broker.with_input_policy(move || {
             let current = objc2::MainThreadMarker::new().and_then(current_id);
             let allowed = allows_checking(&snapshot.borrow().input_source_ids, current.as_deref());
+            input_source_allowed.set(allowed);
+            let source_changed = {
+                let mut previous = last_source_id.borrow_mut();
+                if previous.as_deref() == current.as_deref() {
+                    false
+                } else {
+                    *previous = current.clone();
+                    true
+                }
+            };
+            if source_changed {
+                input_source_version.set(input_source_version.get().wrapping_add(1));
+                debounce.borrow_mut().pause();
+            }
             if was_allowed.replace(allowed) && !allowed {
                 debounce.borrow_mut().pause();
             }
@@ -374,27 +396,63 @@ pub fn run_highlighter(has_parent: bool) {
     let refresh_debounce_ms = debounce_ms.clone();
     let refresh_linter = linter.clone();
 
+    let lint_input_source_allowed = input_source_allowed.clone();
+    let lint_input_source_version = input_source_version.clone();
+    let lint_llm_worker = llm_worker.clone();
+    let lint_config = config_snapshot.clone();
+    let lint_integrations = integrations.clone();
     let lint_text = move |app_id: Option<&str>, target_id: Option<usize>, text: &str| {
-        if app_id.is_none() || target_id.is_none() {
+        let (Some(app_id), Some(target_id)) = (app_id, target_id) else {
+            lint_llm_worker.borrow_mut().cancel();
             return BTreeMap::new();
-        }
+        };
+
         let debounce_ms = *lint_debounce_ms.borrow();
-        let mut debounce_state = lint_debounce_state.borrow_mut();
+        let doc = {
+            let dictionary = lint_dictionary.borrow();
+            Document::new_markdown_default(text, &*dictionary)
+        };
+        let mut organized_lints = {
+            let mut debounce_state = lint_debounce_state.borrow_mut();
+            match debounce_state.status(text, debounce_ms) {
+                DebounceStatus::Cached(lints) => lints,
+                DebounceStatus::Ready => {
+                    let mut lints = lint_linter.borrow_mut().organized_lints(&doc);
+                    for rule_lints in lints.values_mut() {
+                        lint_ignored_lints.borrow().remove_ignored(rule_lints, &doc);
+                    }
+                    debounce_state.store_lints(text, debounce_ms, &lints);
+                    lints
+                }
+            }
+        };
 
-        match debounce_state.status(text, debounce_ms) {
-            DebounceStatus::Cached(lints) => return lints,
-            DebounceStatus::Ready => {}
-        }
-
-        let dictionary = lint_dictionary.borrow();
-        let doc = Document::new_markdown_default(text, &*dictionary);
-        let mut organized_lints = lint_linter.borrow_mut().organized_lints(&doc);
-
-        for lints in organized_lints.values_mut() {
-            lint_ignored_lints.borrow().remove_ignored(lints, &doc);
-        }
-
-        debounce_state.store_lints(text, debounce_ms, &organized_lints);
+        let config = lint_config.borrow();
+        let app_ai_enabled = lint_integrations
+            .lock()
+            .map(|state| {
+                state
+                    .integrations
+                    .iter()
+                    .find(|integration| integration.bundle_id == app_id)
+                    .is_none_or(|integration| integration.ai_enabled)
+            })
+            .unwrap_or(false);
+        let mut llm_lints = lint_llm_worker.borrow_mut().lints(LlmCheckRequest {
+            app_id: Some(app_id),
+            target_id: Some(target_id),
+            input_source_version: lint_input_source_version.get(),
+            text,
+            input_source_allowed: lint_input_source_allowed.get(),
+            app_ai_enabled,
+            settings: &config.ai_settings,
+            dialect: config.dialect,
+            dictionary: &config.mutable_dictionary,
+        });
+        lint_ignored_lints
+            .borrow()
+            .remove_ignored(&mut llm_lints, &doc);
+        merge_llm_lints(&mut organized_lints, llm_lints);
 
         organized_lints
     };

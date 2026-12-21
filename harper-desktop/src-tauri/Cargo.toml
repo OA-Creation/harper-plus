@@ -11,6 +11,7 @@ publish = false
 tauri-build = { version = "2.6.1", features = [] }
 
 [dependencies]
+anyhow = "1"
 tauri = { version = "2.11.1", features = ["image-png", "tray-icon"] }
 tauri-plugin-opener = "2.5.4"
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +28,7 @@ pollster = "1.0.1"
 clap = { version = "4.6.1", features = ["derive"] }
 dirs = "6.0.0"
 harper-core = { path = "../../harper-core" }
+harper-llm = { path = "../../harper-llm" }
 harper-dictionary-wordlist = { path = "../../harper-dictionary-wordlist" }
 harper-ai-client = { path = "../../harper-ai-client" }
 egui_commonmark = "0.23.0"
