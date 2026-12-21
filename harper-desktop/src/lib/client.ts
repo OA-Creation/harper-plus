@@ -55,7 +55,17 @@ export interface InputSource {
 export interface Integration {
 	bundle_id: string;
 	enabled: boolean;
+	ai_enabled: boolean;
 	display_name: string;
+}
+
+export type AiProvider = 'anthropic' | 'open-ai-compatible';
+
+export interface AiSettings {
+	provider: AiProvider;
+	service_address: string;
+	model: string;
+	enabled: boolean;
 }
 
 export interface AppSearchResult {
@@ -267,6 +277,30 @@ export class Client {
 		return await invoke<Integration[]>('get_integrations');
 	}
 
+	static async getAiSettings(): Promise<AiSettings> {
+		return await invoke<AiSettings>('get_ai_settings');
+	}
+
+	static async setAiSettings(settings: AiSettings): Promise<void> {
+		await invoke('set_ai_settings', { aiSettings: settings });
+	}
+
+	static async getAiKeyConfigured(): Promise<boolean> {
+		return await invoke<boolean>('get_ai_key_configured');
+	}
+
+	static async saveAiApiKey(apiKey: string): Promise<void> {
+		await invoke('save_ai_api_key', { apiKey });
+	}
+
+	static async deleteAiApiKey(): Promise<void> {
+		await invoke('delete_ai_api_key');
+	}
+
+	static async checkAiModel(): Promise<'offered' | 'unlisted'> {
+		return await invoke<'offered' | 'unlisted'>('check_ai_model');
+	}
+
 	static async getAutoEnableNewApps(): Promise<boolean> {
 		return await invoke<boolean>('get_auto_enable_new_apps');
 	}
@@ -285,6 +319,10 @@ export class Client {
 
 	static async setIntegrationEnabled(bundleId: string, enabled: boolean): Promise<void> {
 		await invoke('set_integration_enabled', { bundleId, enabled });
+	}
+
+	static async setIntegrationAiEnabled(bundleId: string, enabled: boolean): Promise<void> {
+		await invoke('set_integration_ai_enabled', { bundleId, enabled });
 	}
 
 	static async getApplicationIconDataUrl(bundleId: string): Promise<string> {

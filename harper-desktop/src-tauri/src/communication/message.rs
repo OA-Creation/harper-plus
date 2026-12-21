@@ -1,4 +1,4 @@
-use crate::config::{InstalledWeirpack, Integration};
+use crate::config::{AiSettings, InstalledWeirpack, Integration};
 use harper_core::{Dialect, IgnoredLints, linting::FlatConfig};
 use serde::{Deserialize, Serialize};
 
@@ -14,6 +14,7 @@ pub enum Request {
     GetDebounceMs,
     GetIgnoredLints,
     GetIntegrations,
+    GetAiSettings,
     GetAutoEnableNewApps,
     ResolveIntegration { bundle_id: String },
     SetLintConfig { config: FlatConfig },
@@ -35,6 +36,7 @@ pub enum Response {
     GetDebounceMs { debounce_ms: u64 },
     GetIgnoredLints { ignored_lints: IgnoredLints },
     GetIntegrations { integrations: Vec<Integration> },
+    GetAiSettings { settings: AiSettings },
     GetAutoEnableNewApps { enabled: bool },
     ResolveIntegration { enabled: bool },
     Ack,
@@ -101,6 +103,14 @@ mod tests {
         let decoded: Request = serde_json::from_str(&encoded).unwrap();
 
         assert!(matches!(decoded, Request::GetIntegrations));
+    }
+
+    #[test]
+    fn get_ai_settings_request_serializes_as_json() {
+        let encoded = serde_json::to_string(&Request::GetAiSettings).unwrap();
+        let decoded: Request = serde_json::from_str(&encoded).unwrap();
+
+        assert!(matches!(decoded, Request::GetAiSettings));
     }
 
     #[test]
@@ -181,6 +191,21 @@ mod tests {
         let decoded: Response = serde_json::from_str(&encoded).unwrap();
 
         assert!(matches!(decoded, Response::GetLintConfig { .. }));
+    }
+
+    #[test]
+    fn ai_settings_response_contains_only_non_secret_preferences() {
+        let response = Response::GetAiSettings {
+            settings: AiSettings::default(),
+        };
+        let encoded = serde_json::to_string(&response).unwrap();
+        let decoded: Response = serde_json::from_str(&encoded).unwrap();
+
+        assert!(
+            matches!(decoded, Response::GetAiSettings { settings } if settings == AiSettings::default())
+        );
+        assert!(!encoded.contains("api_key"));
+        assert!(!encoded.contains("secret"));
     }
 
     #[test]

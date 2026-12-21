@@ -3764,6 +3764,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "harper-ai-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "security-framework",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "harper-brill"
 version = "3.4.0"
 dependencies = [
@@ -3834,6 +3845,7 @@ dependencies = [
  "egui-winit",
  "egui_commonmark",
  "fastrand",
+ "harper-ai-client",
  "harper-core",
  "harper-dictionary-wordlist",
  "is-macro",
