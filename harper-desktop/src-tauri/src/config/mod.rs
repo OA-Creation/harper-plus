@@ -18,17 +18,12 @@ use std::{fs, io, path::PathBuf, sync::Arc};
 const DEFAULT_AI_SERVICE_ADDRESS: &str = "https://api.anthropic.com";
 const DEFAULT_AI_MODEL: &str = "claude-haiku-5-5";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AiProvider {
+    #[default]
     Anthropic,
     OpenAiCompatible,
-}
-
-impl Default for AiProvider {
-    fn default() -> Self {
-        Self::Anthropic
-    }
 }
 
 /// Non-secret AI service preferences persisted in `config.json`.
