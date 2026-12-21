@@ -65,3 +65,5 @@ scripts/harper-plus/release-macos.sh --dry-run 3.4.1000
 使用本机 Developer ID 签名，更新私钥保存在 `~/.config/harper-plus/updater.key`，权限为 600。配套的 `.pub` 必须与 Tauri 配置一致。dry-run 不公证、不发布。Gatekeeper 可能提示 `Unnotarized Developer ID`。更新包、签名和清单位于 `target/harper-plus/plus-v3.4.1000/`。
 
 正式发布时，在干净的最新 master 上将 `--dry-run` 改为 `--publish`，并使用计算出的版本号。脚本通过 `moments-notary` 提交公证、装订票据并验证 Gatekeeper，再为最终包签名，向本仓库上传草稿并发布为最新版本。只支持 `darwin-aarch64`。
+
+发版机须安装 `minisign`。脚本用应用内置公钥验证清单签名和压缩包，核对包内版本、标识、更新 URL 与平台。发布前回下载草稿的三份资产，逐字节比较并重新验签。任一步失败保留草稿，停止发布。

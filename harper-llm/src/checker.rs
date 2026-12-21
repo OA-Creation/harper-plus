@@ -173,6 +173,12 @@ pub fn batches(config: &LlmConfig, sentences: Vec<String>) -> Vec<Vec<String>> {
 pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
     let source = document.get_source();
 
+    // Markdown offsets are bytes. Document spans count Unicode characters.
+    let full: String = source.iter().collect();
+    let ranges = crate::mask::protected_ranges(&full);
+    let mut boundaries = full.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+    boundaries.push(full.len());
+
     document
         .iter_sentences()
         .filter_map(|tokens| {
@@ -200,9 +206,31 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
 
             let span = Span::new(content.first()?.span.start, content.last()?.span.end);
 
+            // A sentence fragment cannot reconstruct a link or code delimiter outside it.
+            let start = boundaries[span.start];
+            let end = boundaries[span.end];
+            let first = ranges.partition_point(|range| range.end <= start);
+            let local = &full[start..end];
+            if ranges.get(first).is_some_and(|range| range.start < end) {
+                let local_ranges = crate::mask::protected_ranges(local);
+                if ranges[first..]
+                    .iter()
+                    .take_while(|range| range.start < end)
+                    .any(|range| {
+                        range.start < start
+                            || range.end > end
+                            || !local_ranges.iter().any(|r| {
+                                r.start + start <= range.start && r.end + start >= range.end
+                            })
+                    })
+                {
+                    return None;
+                }
+            }
+
             Some(Sentence {
                 span,
-                text: span.get_content_string(source),
+                text: local.to_owned(),
             })
         })
         .collect()
@@ -333,6 +361,52 @@ mod tests {
                 .expect("unexpected request")
                 .to_owned())
         }
+    }
+
+    #[tokio::test]
+    async fn request_omits_links_and_code() {
+        struct Inspect;
+        impl LlmTransport for Inspect {
+            async fn complete(&self, _: &str, user: &str) -> Result<String> {
+                assert!(user.contains("Visible"));
+                for protected in [
+                    "DEMO",
+                    "example.org",
+                    "ticket=",
+                    "PRIVATE",
+                    "HIDDEN",
+                    "SECRET",
+                ] {
+                    assert!(!user.contains(protected), "{user}");
+                }
+                Ok(r#"{"fixes":[]}"#.into())
+            }
+        }
+        let checker = LlmChecker::new(Inspect, LlmConfig::default(), Dialect::American);
+        checker
+            .request(
+                vec![
+                    "Visible https://example.org/a(b)?ticket=DEMO here.".into(),
+                    "Read [PRIVATE](https://example.org/a(b)?ticket=DEMO) now.".into(),
+                    "See <code class='a'>HIDDEN</code> here.".into(),
+                    "Run ````one ` SECRET `` end```` now.".into(),
+                ],
+                None,
+            )
+            .await
+            .unwrap();
+    }
+
+    #[test]
+    fn skips_fragments_split_inside_code() {
+        let doc = Document::new_plain_english_curated(
+            "Café see <code>one two three four. SECRET is a private sentence. End</code> here.",
+        );
+        assert!(
+            sentences(&doc, &LlmConfig::default())
+                .iter()
+                .all(|s| !s.text.contains("SECRET"))
+        );
     }
 
     const PAST: &str = r#"{"fixes":[{"id":1,"text":"Yesterday we went to the office.","changes":[{"old":"go","new":"went","why":"Yesterday requires past tense."}]}]}"#;
