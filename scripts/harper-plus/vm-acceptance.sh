@@ -50,7 +50,7 @@ local = "I has a apple and i recieve it yesterday."
 original = "Yesterday we go to the office."
 corrected = original.replace(" go ", " went ")
 ids = ["com.apple.TextEdit", "com.google.Chrome", "com.anthropic.claudefordesktop",
-       "com.microsoft.VSCode"] + [f"test.harper.app{i}" for i in range(29)]
+       "com.microsoft.VSCode", "com.hnc.Discord"] + [f"test.harper.app{i}" for i in range(28)]
 legacy = dict(dialect="American", debounce_ms=300, ignored_lints={"context_hashes": []},
               lint_config={}, auto_update=False, onboarding_state="ready",
               integrations=[dict(bundle_id=b, enabled=i < 4 or i % 2 == 0)
@@ -161,7 +161,31 @@ class Messages(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        if self.path != "/field":
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(b'''<form><input autofocus size="80" spellcheck="false"></form>
+<script>
+const field = document.querySelector("input");
+function record(event) { navigator.sendBeacon("/event/" + event); }
+document.querySelector("form").onsubmit = e => { e.preventDefault(); record("submit"); };
+field.onkeydown = e => { if (e.key === "Enter") record("enter"); };
+field.oninput = () => {
+  if (field.value === "I has a apple and i recieve it yesterday.") record("original");
+  if (field.value === "I has a apple and i receive it yesterday.") record("edited");
+};
+</script>''')
+
     def do_POST(self):
+        if self.path in ("/event/original", "/event/edited", "/event/submit", "/event/enter"):
+            print(self.path, flush=True)
+            self.send_response(204)
+            self.end_headers()
+            return
         try:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             message, = body["messages"]
@@ -219,7 +243,8 @@ def control(line):
             "chrome": "open https://www.google.com/chrome/",
             "claude": "open https://claude.ai/download",
             "code": "open https://code.visualstudio.com/download",
-            "field": "open -a 'Google Chrome' /tmp/field.html",
+            "discord": "open https://discord.com/download",
+            "field": "open -a 'Google Chrome' http://127.0.0.1:18761/field",
             "harper": "open ~/Applications/Harper.app",
         }
         guest(actions[params[0]])
@@ -235,14 +260,16 @@ def read_selection():
     time.sleep(0.3)
     screen.keyPress("meta-c")
     time.sleep(0.5)
-    return guest("pbpaste").decode().rstrip("\n")
+    return guest("pbpaste").decode()
 
 
 def full():
     guest("cat >/tmp/messages.py", mock.encode())
-    guest("echo '<textarea rows=12 cols=80 autofocus spellcheck=false></textarea>' >/tmp/field.html;"
-          " nohup /usr/bin/python3 /tmp/messages.py </dev/null >/tmp/checks 2>/dev/null &"
+    guest("nohup /usr/bin/python3 /tmp/messages.py </dev/null >/tmp/checks 2>/dev/null &"
           " sleep 2; nc -z 127.0.0.1 18761")
+    routes = {"default": "com.apple.TextEdit", "chrome": "com.google.Chrome",
+              "claude": "com.anthropic.claudefordesktop", "discord": "com.hnc.Discord",
+              "alternative": "com.microsoft.VSCode"}
     stages = [
         ("migration", "Save an unrelated setting in Harper. Show General with ABC checked."),
         ("wechat", "TextEdit, WeChat IME, pinyin still composing, no Harper underline."),
@@ -254,18 +281,25 @@ def full():
         ("preview", "Restore the AI sample. Open Fix all. Verify go to went preview."),
         ("cancel", "Cancel. Verify unchanged text."),
         ("confirm", "Reopen Fix all and confirm. Verify edited text."),
-        ("chrome", "Chrome field, local sample. Click receive. Verify actual replacement."),
-        ("electron", "Claude or VS Code, local sample. Click receive. Verify actual replacement."),
+        ("default", "TextEdit default handler"),
+        ("chrome", "Chrome local form (open field)"),
+        ("claude", "Claude unsent draft"),
+        ("discord", "Discord unsent draft"),
+        ("alternative", "VS Code default handler, optional"),
     ]
     failed = []
     for label, prompt in stages:
         print(label, prompt)
+        if label in routes:
+            print("Type local, click receive. Verify no submission. Use pass no-submit NOTE or skip REASON.")
         while True:
             line = input("action or pass/fail + observation > ").strip()
             if not line:
                 continue
             verdict, _, note = line.partition(" ")
-            if verdict in ("pass", "fail") and note:
+            if verdict == "skip" and label in routes:
+                verdict = "未验证"
+            if verdict in ("pass", "fail", "未验证") and note:
                 shot(label)
                 if label == "migration" and not migration():
                     verdict, note = "fail", "Persisted config mismatch. " + note
@@ -273,15 +307,26 @@ def full():
                     checks = guest("cat /tmp/checks").splitlines()
                     if b"MATCH" not in checks or b"INVALID" in checks:
                         verdict, note = "fail", "Messages request check failed. " + note
-                expected = {"single": corrected, "cancel": original, "confirm": corrected,
-                            "chrome": local.replace("recieve", "receive"),
-                            "electron": local.replace("recieve", "receive")}
+                expected = {"single": corrected, "cancel": original, "confirm": corrected}
+                if label in routes:
+                    bundle = guest("osascript -l JavaScript -e 'ObjC.import(\"AppKit\"); "
+                                   "$.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier.js'").decode().strip()
+                    expected[label] = local.replace("recieve", "receive")
+                    if verdict == "pass" and (bundle != routes[label] or not note.startswith("no-submit ")):
+                        verdict, note = "fail", "Wrong application or missing submission check. " + note
+                    if label == "chrome" and verdict == "pass":
+                        events = guest("cat /tmp/checks").splitlines()
+                        submitted = b"/event/submit" in events or b"/event/enter" in events
+                        if submitted or not all(b"/event/" + e in events for e in (b"original", b"edited")):
+                            verdict = "fail"
+                        note = f"submit_or_enter={submitted} " + note
+                    note = f"frontmost={bundle} expected={routes[label]} " + note
                 if verdict == "pass" and label in expected and read_selection() != expected[label]:
                     verdict, note = "fail", "Copied text mismatch. " + note
                 print(label, verdict, note)
                 with (out / "report.txt").open("a") as report:
                     print(label, verdict, note, file=report)
-                if verdict == "fail":
+                if verdict == "fail" or (verdict == "未验证" and label != "alternative"):
                     failed.append(label)
                 break
             try:
@@ -290,7 +335,7 @@ def full():
                 print("Action failed, check the screen and retry")
             shot("current")
     if failed:
-        sys.exit("Failed: " + ", ".join(failed))
+        sys.exit("Failed or unverified: " + ", ".join(failed))
 
 
 def interrupt(signum, frame):

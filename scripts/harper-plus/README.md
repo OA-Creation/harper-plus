@@ -27,7 +27,7 @@ mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name
 | `type abc`、`paste http://127.0.0.1:18761` | 逐键输入或通过客体剪贴板粘贴 |
 | `local`、`ai`、`pinyin` | 逐键输入指定样例，不按回车 |
 | `open ax`、`open text`、`open harper` | 打开辅助功能、TextEdit、Harper |
-| `open wechat`、`open chrome`、`open claude`、`open code` | 打开官网下载页 |
+| `open wechat`、`open chrome`、`open claude`、`open discord`、`open code` | 打开官网下载页 |
 | `open field` | 在 Chrome 中打开客体本地的空文本框 |
 | `pass 观察结果`、`fail 具体原因` | 保存本项截图和判定到 `report.txt`，进入下一项 |
 
@@ -35,9 +35,9 @@ mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name
 2. 仅在客体系统设置界面授予 Harper 辅助功能权限，确认服务运行。通过 `open wechat` 下载安装微信输入法并启用。遇到需要未知密码的操作就记录阻塞，勿绕过权限。关闭 TextEdit 自带的自动纠错和拼写标线，使用空白纯文本文档。切微信输入法后用 `pinyin`，截图需同时显示候选窗和未提交拼音，检查没有 Harper 红线。
 3. 切回 ABC 并清空，输入 `local`。逐个核对 has、a、i、recieve。保持原文，取消勾选 ABC 后回到文档检查标线消失，再勾选并检查恢复。
 4. 只在客体中选 Anthropic，先设置地址 `http://127.0.0.1:18761`，确认后填测试占位词 `fixture`，模型选 `claude-haiku-5-5`。不使用真实凭据。输入 `ai`，悬停 go，核对 went 和 “Yesterday requires the simple past.”。脚本检查 Messages 路径、请求头、模型和正文。点建议，再恢复原句验证 Fix all 预览、取消、重新预览并确认。
-5. 依次从官网下载 Chrome 和 Claude。用 `open field` 和 Claude 的空输入框分别输入 `local`，点 receive。Claude 无法安装或无法进入输入框时改用 VS Code 空白文档，在判定里写明原因和替代应用。不要发送文本或登录个人账户。
+5. 在 TextEdit、Chrome（`open field`）、Claude、Discord 分别输入 `local`，点 receive。确认没有提交、没有新增换行，输入 `pass no-submit 观察结果`。Chrome 专用表单记录原文、修改及回车或提交事件。其他应用人工检查未发送状态。只用隔离测试环境，勿登录个人账户或发送消息。无法安装或使用时输入 `skip 原因`，记录为未验证。VS Code 单独选测，不能代替 Claude。
 
-对单处修复、取消、确认及两个跨应用写回，在提交 `pass` 前保持编辑区聚焦。脚本先截图，再在客体内全选复制核对完整文本。任一自动核对失败会覆盖手工通过判定。全部完成后若有失败项则以非零状态退出。截图和报告仅保存在本地，勿在观察结果中输入敏感内容。
+对单处修复、取消、确认及各应用写回，在提交 `pass` 前保持编辑区聚焦。脚本先截图，再在客体内核对前台应用的实际 bundle ID，全选复制核对完整文本（含末尾换行）。任一自动核对失败会覆盖手工通过判定。全部完成后若有失败项或必测项未验证则以非零状态退出。截图和报告仅保存在本地，勿在观察结果中输入敏感内容。
 
 ## Harper Plus macOS 发版
 
