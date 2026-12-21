@@ -236,6 +236,7 @@ mod tests {
             integrations: vec![Integration {
                 bundle_id: "com.example.Editor".to_string(),
                 enabled: true,
+                ai_enabled: true,
             }],
         };
         let encoded = serde_json::to_string(&response).unwrap();
@@ -247,6 +248,7 @@ mod tests {
                 if integrations == vec![Integration {
                     bundle_id: "com.example.Editor".to_string(),
                     enabled: true,
+                    ai_enabled: true,
                 }]
         ));
     }

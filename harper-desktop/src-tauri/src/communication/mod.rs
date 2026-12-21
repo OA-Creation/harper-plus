@@ -135,6 +135,7 @@ mod tests {
         config.integrations = vec![crate::config::Integration {
             bundle_id: "com.example.Editor".to_string(),
             enabled: true,
+            ai_enabled: true,
         }];
         let config = Arc::new(Mutex::new(config));
         let mut client = Client::new(client_response_reader, client_request_writer);
@@ -148,6 +149,7 @@ mod tests {
             vec![crate::config::Integration {
                 bundle_id: "com.example.Editor".to_string(),
                 enabled: true,
+                ai_enabled: true,
             }]
         );
         assert!(matches!(request.unwrap(), Some(Request::GetIntegrations)));

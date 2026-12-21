@@ -4,6 +4,12 @@ use serde::{Deserialize, Serialize};
 pub struct Integration {
     pub bundle_id: String,
     pub enabled: bool,
+    #[serde(default = "default_ai_enabled")]
+    pub ai_enabled: bool,
+}
+
+fn default_ai_enabled() -> bool {
+    true
 }
 
 impl Integration {
@@ -34,6 +40,7 @@ impl Integration {
                 // Onboarding teaches users to enable integrations by enabling TextEdit,
                 // so it starts disabled while the other curated integrations start enabled.
                 enabled: bundle_id != "com.apple.TextEdit",
+                ai_enabled: true,
             })
             .collect()
     }
