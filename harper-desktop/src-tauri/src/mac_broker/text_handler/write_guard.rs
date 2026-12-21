@@ -24,6 +24,10 @@ impl WriteGuard {
         })
     }
 
+    pub fn keyboard_unchanged(&self) -> bool {
+        self.keys == key_count()
+    }
+
     pub fn check(&self) -> TextResult<()> {
         self.validate(
             MainThreadMarker::new().and_then(current_id).as_deref(),

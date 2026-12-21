@@ -1,7 +1,6 @@
 use super::super::accessibility_text::cf_type_to_string;
 use super::chromium::apply_native_edit;
 use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
-use accessibility::ui_element::AXUIElement;
 use accessibility_sys::{
     AXUIElementCopyParameterizedAttributeValue, AXValueCreate, kAXErrorSuccess, kAXValueTypeCFRange,
 };
@@ -25,7 +24,7 @@ impl TextHandler for DiscordTextHandler {
         suggestion: &Suggestion,
     ) -> TextResult<()> {
         apply_native_edit(target, snapshot, span, suggestion, |mut range| {
-            let element = &target.element;
+            target.guard.check()?;
             let start = if matches!(suggestion, Suggestion::InsertAfter(_)) {
                 span.end
             } else {
@@ -33,9 +32,9 @@ impl TextHandler for DiscordTextHandler {
             };
             let prefix = |n| snapshot.chars().take(n).collect::<String>();
             let location =
-                discord_prefix_offset(element, &prefix(start)).ok_or("unmapped selection start")?;
-            let end = discord_prefix_offset(element, &prefix(span.end))
-                .ok_or("unmapped selection end")?;
+                discord_prefix_offset(target, &prefix(start)).ok_or("unmapped selection start")?;
+            let end =
+                discord_prefix_offset(target, &prefix(span.end)).ok_or("unmapped selection end")?;
             if end - location != range.length {
                 return Err("non-text content inside edit".into());
             }
@@ -48,7 +47,7 @@ impl TextHandler for DiscordTextHandler {
 /// Discord may expose layout newlines around inline emoji in AXValue but omit them
 /// from selectable text. Confirm the entire prefix against AXStringForRange before
 /// using either coordinate system; do not guess when neither representation matches.
-fn discord_prefix_offset(element: &AXUIElement, prefix: &str) -> Option<isize> {
+fn discord_prefix_offset(target: &TextTarget, prefix: &str) -> Option<isize> {
     for candidate in [prefix.to_owned(), prefix.replace('\n', "")] {
         let length = candidate.encode_utf16().count() as isize;
         if length == 0 {
@@ -64,9 +63,10 @@ fn discord_prefix_offset(element: &AXUIElement, prefix: &str) -> Option<isize> {
         }
         let parameter = unsafe { CFType::wrap_under_create_rule(raw.cast()) };
         let mut result = ptr::null();
+        target.guard.check().ok()?;
         let status = unsafe {
             AXUIElementCopyParameterizedAttributeValue(
-                element.as_concrete_TypeRef(),
+                target.element.as_concrete_TypeRef(),
                 CFString::new(accessibility_sys::kAXStringForRangeParameterizedAttribute)
                     .as_concrete_TypeRef(),
                 parameter.as_CFTypeRef(),

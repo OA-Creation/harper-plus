@@ -5,8 +5,8 @@ use super::write_guard::check_focus;
 use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
 use accessibility::{attribute::AXAttribute, ui_element::AXUIElement};
 use accessibility_sys::{
-    AXValueCreate, AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXSelectedTextRangeAttribute,
-    kAXValueTypeCFRange,
+    AXValueCreate, AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXSelectedTextAttribute,
+    kAXSelectedTextRangeAttribute, kAXValueTypeCFRange,
 };
 use core_foundation::{
     base::{CFRange, CFType, TCFType},
@@ -59,6 +59,63 @@ fn selected_range(element: &AXUIElement, selection: &AXAttribute<CFType>) -> Tex
     Ok(actual)
 }
 
+fn set_range(target: &TextTarget, range: CFRange) -> TextResult<()> {
+    let raw = unsafe { AXValueCreate(kAXValueTypeCFRange, (&range as *const CFRange).cast()) };
+    if raw.is_null() {
+        return Err("invalid selection".into());
+    }
+    let value = unsafe { CFType::wrap_under_create_rule(raw.cast()) };
+    let selection = AXAttribute::new(&CFString::new(kAXSelectedTextRangeAttribute));
+    target.element.set_attribute(&selection, value)?;
+    Ok(())
+}
+
+fn range_of(target: &TextTarget) -> TextResult<CFRange> {
+    selected_range(
+        &target.element,
+        &AXAttribute::new(&CFString::new(kAXSelectedTextRangeAttribute)),
+    )
+}
+
+struct Selection {
+    target: TextTarget,
+    original: CFRange,
+    requested: CFRange,
+    restore: bool,
+}
+
+impl Drop for Selection {
+    fn drop(&mut self) {
+        if self.restore
+            && self.original != self.requested
+            && range_of(&self.target).ok() == Some(self.requested)
+            && check_focus(&self.target).is_ok()
+            && self.target.guard.keyboard_unchanged()
+        {
+            let _ = set_range(&self.target, self.original);
+        }
+    }
+}
+
+fn verify(target: &TextTarget, snapshot: &str) -> TextResult<()> {
+    check_focus(target)?;
+    target.guard.check()?;
+    check_snapshot(snapshot, &DefaultTextHandler.read_text(target)?)?;
+    target.guard.check()
+}
+
+fn verify_selection(
+    expected: &str,
+    actual: Option<&str>,
+    requested: CFRange,
+    current: CFRange,
+) -> TextResult<()> {
+    if actual != Some(expected) || requested != current {
+        return Err("selection changed".into());
+    }
+    Ok(())
+}
+
 /// Only Discord needs to map layout newlines to selectable text.
 pub fn apply_native_edit(
     target: &TextTarget,
@@ -69,6 +126,7 @@ pub fn apply_native_edit(
 ) -> TextResult<()> {
     target.guard.check()?;
     check_focus(target)?;
+    target.guard.check()?;
     let current = DefaultTextHandler.read_text(target)?;
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
     let range = map_range(range)?;
@@ -76,79 +134,101 @@ pub fn apply_native_edit(
         return Ok(());
     }
     let events = keyboard_events(&text)?;
-    let raw = unsafe { AXValueCreate(kAXValueTypeCFRange, (&range as *const CFRange).cast()) };
-    if raw.is_null() {
-        return Err("invalid selection".into());
-    }
-    let value = unsafe { CFType::wrap_under_create_rule(raw.cast()) };
-    let selection = AXAttribute::new(&CFString::new(kAXSelectedTextRangeAttribute));
-    let target = target.clone();
-    let snapshot = snapshot.to_owned();
-    let verify = |target: &TextTarget, snapshot: &str| -> TextResult<()> {
-        check_focus(target)?;
-        check_snapshot(snapshot, &DefaultTextHandler.read_text(target)?)?;
-        target.guard.check()?;
-        Ok(())
+    let mut selected = Selection {
+        target: target.clone(),
+        original: range_of(target)?,
+        requested: range,
+        restore: false,
     };
-    verify(&target, &snapshot)?;
+    let start = if matches!(suggestion, Suggestion::InsertAfter(_)) {
+        span.end
+    } else {
+        span.start
+    };
+    let expected = snapshot
+        .chars()
+        .skip(start)
+        .take(span.end - start)
+        .collect::<String>();
+    let mut chars = snapshot.chars().collect();
+    suggestion.apply(span, &mut chars);
+    let updated = chars.into_iter().collect::<String>();
+    let snapshot = snapshot.to_owned();
+    verify(target, &snapshot)?;
+    check_focus(target)?;
+    target.guard.check()?;
     let deadline = Instant::now() + Duration::from_millis(300);
-    target.element.set_attribute(&selection, value)?;
+    if range_of(target)? != selected.original {
+        return Err("selection changed before edit".into());
+    }
+    target.guard.check()?;
+    selected.restore = true;
+    set_range(target, range)?;
     super::pending::schedule(deadline, move || {
-        verify(&target, &snapshot)?;
-        if selected_range(&target.element, &selection)? != range {
+        let target = &selected.target;
+        verify(target, &snapshot)?;
+        let current = range_of(target)?;
+        if current == selected.original && current != range {
             return Ok(false);
         }
-        for (down, up) in &events {
+        target.guard.check()?;
+        let value: CFType = target
+            .element
+            .attribute(&AXAttribute::new(&CFString::new(kAXSelectedTextAttribute)))?;
+        let actual = super::super::accessibility_text::cf_type_to_string(&value);
+        verify_selection(&expected, actual.as_deref(), range, range_of(target)?)?;
+        check_focus(target)?;
+        target.guard.check()?;
+        super::pending::check_deadline(deadline)?;
+        selected.restore = false;
+        events.0.post_to_pid(target.pid);
+        events.1.post_to_pid(target.pid);
+        let target = target.clone();
+        let updated = updated.clone();
+        let snapshot = snapshot.clone();
+        super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
+            check_focus(&target)?;
             target.guard.check()?;
-            super::pending::check_deadline(deadline)?;
-            down.post_to_pid(target.pid);
-            up.post_to_pid(target.pid);
-        }
+            let actual = DefaultTextHandler.read_text(&target)?;
+            confirm_edit(&snapshot, &updated, &actual)
+        })?;
         Ok(true)
     })
 }
 
-// One keyboard event reliably carries up to 20 UTF-16 units. Never send
-// control keys that could submit a message or move focus.
-fn typing_chunks(text: &str) -> TextResult<Vec<&str>> {
-    let mut chunks = Vec::new();
-    let mut start = 0;
-    let mut units = 0;
-    for (offset, ch) in text.char_indices() {
-        if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}') {
-            return Err("unsafe keyboard input".into());
-        }
-        if units + ch.len_utf16() > 20 {
-            chunks.push(&text[start..offset]);
-            start = offset;
-            units = 0;
-        }
-        units += ch.len_utf16();
+fn confirm_edit(before: &str, expected: &str, actual: &str) -> TextResult<bool> {
+    if actual != before && actual != expected {
+        return Err("unexpected editor value".into());
     }
-    chunks.push(&text[start..]);
-    Ok(chunks)
+    Ok(actual == expected)
 }
 
-fn keyboard_events(text: &str) -> TextResult<Vec<(CGEvent, CGEvent)>> {
-    let chunks = typing_chunks(text)?;
+fn validate_input(text: &str) -> TextResult<()> {
+    if text.encode_utf16().count() > 20
+        || text
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}'))
+    {
+        return Err("unsafe or multi-event keyboard input".into());
+    }
+    Ok(())
+}
+
+fn keyboard_events(text: &str) -> TextResult<(CGEvent, CGEvent)> {
+    validate_input(text)?;
     let source =
         CGEventSource::new(CGEventSourceStateID::Private).map_err(|_| "keyboard unavailable")?;
-    chunks
-        .into_iter()
-        .map(|chunk| {
-            let event = |down| -> TextResult<CGEvent> {
-                let key = if chunk.is_empty() { 0x33 } else { 0 };
-                let event = CGEvent::new_keyboard_event(source.clone(), key, down)
-                    .map_err(|_| "keyboard event unavailable")?;
-                event.set_flags(CGEventFlags::empty());
-                if !chunk.is_empty() {
-                    event.set_string(chunk);
-                }
-                Ok(event)
-            };
-            Ok((event(true)?, event(false)?))
-        })
-        .collect()
+    let event = |down| -> TextResult<CGEvent> {
+        let key = if text.is_empty() { 0x33 } else { 0 };
+        let event = CGEvent::new_keyboard_event(source.clone(), key, down)
+            .map_err(|_| "keyboard event unavailable")?;
+        event.set_flags(CGEventFlags::empty());
+        if !text.is_empty() {
+            event.set_string(text);
+        }
+        Ok(event)
+    };
+    Ok((event(true)?, event(false)?))
 }
 
 #[cfg(test)]
@@ -156,22 +236,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refuses_controls_even_after_a_full_chunk() {
-        for c in ['\n', '\r', '\t', '\0', '\u{2028}', '\u{2029}'] {
-            assert!(typing_chunks(&format!("{}{c}x", "x".repeat(20))).is_err());
+    fn waits_only_for_unchanged_text_and_never_reposts() {
+        assert!(!confirm_edit("cat", "dog", "cat").unwrap());
+        assert!(confirm_edit("cat", "dog", "dog").unwrap());
+        assert!(confirm_edit("cat", "dog", "do").is_err());
+    }
+
+    #[test]
+    fn only_one_event_including_surrogate_pairs() {
+        for text in ["", "123456789012345678😃"] {
+            assert!(validate_input(text).is_ok());
+        }
+        for text in [
+            "1234567890123456789😃",
+            "123456789012345678901",
+            "\n",
+            "\t",
+            "\r",
+            "\0",
+            "\u{2028}",
+            "\u{2029}",
+        ] {
+            assert!(validate_input(text).is_err());
         }
     }
 
     #[test]
-    fn chunks_preserve_surrogate_pairs_and_empty_means_one_delete() {
-        assert_eq!(typing_chunks("").unwrap(), [""]);
-        assert_eq!(
-            typing_chunks("1234567890123456789😃x").unwrap(),
-            ["1234567890123456789", "😃x"]
-        );
-        assert_eq!(
-            typing_chunks("123456789012345678😃").unwrap(),
-            ["123456789012345678😃"]
-        );
+    fn rejects_script_selection_changes_and_missing_readback() {
+        let range = CFRange {
+            location: 2,
+            length: 3,
+        };
+        let moved = CFRange {
+            location: 9,
+            length: 3,
+        };
+        assert!(verify_selection("cat", Some("cat"), range, range).is_ok());
+        assert!(verify_selection("cat", Some("cat"), range, moved).is_err());
+        assert!(verify_selection("cat", Some("dog"), range, range).is_err());
+        assert!(verify_selection("cat", None, range, range).is_err());
     }
 }

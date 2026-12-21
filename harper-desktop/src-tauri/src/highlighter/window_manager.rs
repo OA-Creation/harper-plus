@@ -414,6 +414,8 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
         #[cfg(target_os = "macos")]
         if let Err(error) = crate::mac_broker::poll_write(!self.overlays_hidden) {
             eprintln!("Unable to apply suggestion: {error}");
+            self.render_state.warn_about_write();
+            self.request_redraws();
         }
 
         if Instant::now() >= self.next_os_poll {
