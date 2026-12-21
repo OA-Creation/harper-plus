@@ -8,9 +8,9 @@ use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker}
 use crate::{IntegrationView, PlatformBroker};
 use base64::{Engine as _, engine::general_purpose};
 #[cfg(target_os = "macos")]
-use harper_ai_client::{AiClient, ApiKey, KeyStore, Keychain};
-#[cfg(target_os = "macos")]
 use harper_ai_client::ModelCheck;
+#[cfg(target_os = "macos")]
+use harper_ai_client::{AiClient, ApiKey, KeyStore, Keychain};
 use harper_ai_client::{Provider as AiClientProvider, Service};
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints,
