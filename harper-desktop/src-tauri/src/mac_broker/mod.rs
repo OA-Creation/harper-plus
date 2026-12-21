@@ -33,7 +33,7 @@ use std::process::Command;
 use std::time::Duration;
 use std::{collections::HashMap, error::Error as StdError, sync::Mutex, time::Instant};
 
-use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
+use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintRequest, OsBroker};
 use crate::rect::ActionableLint;
 
 use self::accessibility_activation::{
@@ -339,7 +339,7 @@ impl OsBroker for MacBroker {
         lint_text: &mut crate::os_broker::LintCallback<'_>,
     ) -> Option<Vec<ActionableLint>> {
         if !self.input_source_allows_checking() {
-            lint_text(None, None, "");
+            lint_text(LintRequest::Cancel);
             return Some(Vec::new());
         }
         let focused_pid = match focused_window_pid::focused_window_pid() {
@@ -347,7 +347,7 @@ impl OsBroker for MacBroker {
             Err(err) => {
                 self.window_movement = None;
                 self.reset_accessibility_activation();
-                lint_text(None, None, "");
+                lint_text(LintRequest::Cancel);
                 eprintln!("Unable to identify focused window: {err}");
                 return Some(Vec::new());
             }
@@ -357,7 +357,7 @@ impl OsBroker for MacBroker {
         }) else {
             self.window_movement = None;
             self.reset_accessibility_activation();
-            lint_text(None, None, "");
+            lint_text(LintRequest::Cancel);
             return Some(Vec::new());
         };
         let pid = target.pid;
@@ -367,13 +367,13 @@ impl OsBroker for MacBroker {
             Ok(None) => {
                 self.window_movement = None;
                 self.reset_accessibility_activation();
-                lint_text(None, None, "");
+                lint_text(LintRequest::Cancel);
                 return Some(Vec::new());
             }
             Err(error) => {
                 self.window_movement = None;
                 self.reset_accessibility_activation();
-                lint_text(None, None, "");
+                lint_text(LintRequest::Cancel);
                 eprintln!("Unable to identify focused app bundle: {error}");
                 return Some(Vec::new());
             }
@@ -382,24 +382,24 @@ impl OsBroker for MacBroker {
         if !(self.is_integration_enabled)(&bundle_identifier) {
             self.window_movement = None;
             self.reset_accessibility_activation();
-            lint_text(None, None, "");
+            lint_text(LintRequest::Cancel);
             return Some(Vec::new());
         }
 
         // Hide highlights while window is moving to avoid "sliding" behavior.
         if self.window_is_moving(pid) {
-            lint_text(None, None, "");
+            lint_text(LintRequest::Cancel);
             return Some(Vec::new());
         }
 
         let el = AXUIElement::application(pid);
         if !self.ensure_accessibility_activation(pid, &bundle_identifier, &el) {
-            lint_text(None, None, "");
+            lint_text(LintRequest::Cancel);
             return Some(Vec::new());
         }
 
         let Some(focused) = target.element else {
-            lint_text(None, None, "");
+            lint_text(LintRequest::Cancel);
             return Some(Vec::new());
         };
 
@@ -566,7 +566,7 @@ mod input_policy_tests {
         let mut broker =
             MacBroker::new(|_| panic!("must not resolve an app")).with_input_policy(|| false);
         assert!(broker.should_hide_overlay());
-        let boxes = broker.get_boxes(&mut |_, _, _| panic!("must not lint text"));
+        let boxes = broker.get_boxes(&mut |_| panic!("must not lint text"));
         assert!(boxes.is_some_and(|boxes| boxes.is_empty()));
     }
 

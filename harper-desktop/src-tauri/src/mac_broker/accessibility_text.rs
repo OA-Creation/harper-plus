@@ -21,7 +21,7 @@ use std::{
 
 use crate::rect::{ActionableLint, Rect};
 
-use crate::os_broker::LintCallback;
+use crate::os_broker::{LintCallback, LintRequest};
 
 /// Outcome of asking macOS for the bounds of a text range.
 pub enum TextRangeBoundsProbe {
@@ -159,7 +159,7 @@ pub struct RectCollector<'a> {
 impl TreeVisitor for RectCollector<'_> {
     fn enter_element(&self, element: &AXUIElement) -> TreeWalkerFlow {
         if !(self.input_source_allowed)() {
-            (self.lint_text.borrow_mut())(None, None, "");
+            (self.lint_text.borrow_mut())(LintRequest::Cancel);
             return TreeWalkerFlow::Exit;
         }
         if !is_supported_text_element(element) {
@@ -177,7 +177,7 @@ impl TreeVisitor for RectCollector<'_> {
             element: element.clone(),
         };
         if !(self.input_source_allowed)() {
-            (self.lint_text.borrow_mut())(None, None, "");
+            (self.lint_text.borrow_mut())(LintRequest::Cancel);
             return TreeWalkerFlow::Exit;
         }
         let Ok(string) = self.handler.read_text(&target) else {
@@ -185,7 +185,7 @@ impl TreeVisitor for RectCollector<'_> {
             return TreeWalkerFlow::Continue;
         };
         if !(self.input_source_allowed)() {
-            (self.lint_text.borrow_mut())(None, None, "");
+            (self.lint_text.borrow_mut())(LintRequest::Cancel);
             return TreeWalkerFlow::Exit;
         }
         if (self.changed_editor.borrow_mut())(element) {
@@ -196,8 +196,11 @@ impl TreeVisitor for RectCollector<'_> {
 
         let mut rects = self.rects.borrow_mut();
         let target_id = target_id(element);
-        let organized_lints =
-            (self.lint_text.borrow_mut())(Some(&self.bundle_id), Some(target_id), &string);
+        let organized_lints = (self.lint_text.borrow_mut())(LintRequest::Check {
+            app_id: &self.bundle_id,
+            target_id,
+            text: &string,
+        });
 
         for (rule_name, lints) in organized_lints {
             for lint in lints {

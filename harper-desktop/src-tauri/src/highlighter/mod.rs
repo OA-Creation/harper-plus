@@ -11,7 +11,7 @@ use window_manager::{WindowManager, WindowManagerCallbacks};
 
 use harper_core::{Document, linting::Lint};
 
-use crate::os_broker::{LintText, OsBroker};
+use crate::os_broker::{LintRequest, LintText, OsBroker};
 use crate::rect::ActionableLint;
 
 type IgnoreLint = Box<dyn FnMut(&Lint, &Document)>;
@@ -32,8 +32,7 @@ pub struct Highlighter {
 impl Highlighter {
     pub fn new(
         os_broker: impl OsBroker + 'static,
-        lint_text: impl FnMut(Option<&str>, Option<usize>, &str) -> BTreeMap<String, Vec<Lint>>
-        + 'static,
+        lint_text: impl FnMut(LintRequest<'_>) -> BTreeMap<String, Vec<Lint>> + 'static,
         ignore_lint: impl FnMut(&Lint, &Document) + 'static,
         add_to_dictionary: impl FnMut(&str) + 'static,
         disable_rule: impl FnMut(&str) + 'static,

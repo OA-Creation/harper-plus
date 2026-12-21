@@ -21,6 +21,7 @@ use crate::config::{AiProvider, AiSettings};
 
 const SENTENCE_DEBOUNCE: Duration = Duration::from_millis(600);
 const KEY_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_TARGET_STATES: usize = 128;
 type TransportFactory<T> = Box<dyn Fn(&AiSettings) -> Option<T>>;
 
 pub struct LlmCheckRequest<'a> {
@@ -39,8 +40,6 @@ struct CheckerKey {
     settings: AiSettings,
     dialect: Dialect,
     dictionary: MutableDictionary,
-    app_id: String,
-    target_id: usize,
 }
 
 impl CheckerKey {
@@ -49,21 +48,31 @@ impl CheckerKey {
         settings: &AiSettings,
         dialect: Dialect,
         dictionary: &MutableDictionary,
-        app_id: &str,
-        target_id: usize,
     ) -> bool {
-        self.settings == *settings
-            && self.dialect == dialect
-            && self.dictionary == *dictionary
-            && self.app_id == app_id
-            && self.target_id == target_id
+        self.settings == *settings && self.dialect == dialect && self.dictionary == *dictionary
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct TargetKey {
+    app_id: String,
+    target_id: usize,
+}
+
+struct TargetState {
+    generation: u64,
+    active: Option<JoinHandle<()>>,
+    attempted: bool,
+    input_source_version: u64,
+    text: String,
+    first_seen: Instant,
+    lints: Vec<Lint>,
+    seen_this_pass: bool,
 }
 
 struct WorkerResult {
     generation: u64,
-    app_id: String,
-    target_id: usize,
+    key: TargetKey,
     input_source_version: u64,
     text: String,
     lints: Vec<Lint>,
@@ -76,17 +85,11 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     checker: Option<Arc<Mutex<LlmChecker<T>>>>,
     checker_key: Option<CheckerKey>,
     retry_transport_at: Instant,
-    active: Option<JoinHandle<()>>,
     results_tx: mpsc::Sender<WorkerResult>,
     results_rx: mpsc::Receiver<WorkerResult>,
-    generation: u64,
-    attempted_generation: Option<u64>,
-    app_id: Option<String>,
-    target_id: Option<usize>,
     input_source_version: Option<u64>,
-    text: Option<String>,
-    first_seen: Option<Instant>,
-    lints: Vec<Lint>,
+    next_generation: u64,
+    states: BTreeMap<TargetKey, TargetState>,
 }
 
 impl<T: LlmTransport + 'static> LlmWorker<T> {
@@ -105,17 +108,11 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             checker: None,
             checker_key: None,
             retry_transport_at: Instant::now(),
-            active: None,
             results_tx,
             results_rx,
-            generation: 0,
-            attempted_generation: None,
-            app_id: None,
-            target_id: None,
             input_source_version: None,
-            text: None,
-            first_seen: None,
-            lints: Vec::new(),
+            next_generation: 0,
+            states: BTreeMap::new(),
         }
     }
 
@@ -133,24 +130,25 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             dialect,
             dictionary,
         } = request;
-        if !input_source_allowed || !app_ai_enabled || !settings.enabled {
+        if !input_source_allowed || !settings.enabled {
             self.cancel();
-            self.checker = None;
-            self.checker_key = None;
             return Vec::new();
         }
         let (Some(app_id), Some(target_id)) = (app_id, target_id) else {
-            self.cancel();
+            self.cancel_pending();
+            self.input_source_version = None;
             return Vec::new();
         };
+        if !app_ai_enabled {
+            self.cancel_app(app_id);
+            return Vec::new();
+        }
 
         if self
             .input_source_version
             .is_some_and(|previous| previous != input_source_version)
         {
-            self.cancel();
-            self.checker = None;
-            self.checker_key = None;
+            self.cancel_pending();
         }
         self.input_source_version = Some(input_source_version);
 
@@ -158,83 +156,147 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         if self
             .checker_key
             .as_ref()
-            .is_none_or(|key| !key.matches(settings, dialect, dictionary, app_id, target_id))
+            .is_none_or(|key| !key.matches(settings, dialect, dictionary))
         {
-            self.cancel();
+            self.cancel_pending();
             self.checker_key = Some(CheckerKey {
                 settings: settings.clone(),
                 dialect,
                 dictionary: dictionary.clone(),
-                app_id: app_id.to_owned(),
-                target_id,
             });
             self.checker = self.make_checker(settings, dialect, dictionary);
             self.retry_transport_at = now + KEY_CHECK_INTERVAL;
+            self.input_source_version = Some(input_source_version);
         } else if self.checker.is_none() && now >= self.retry_transport_at {
             self.checker = self.make_checker(settings, dialect, dictionary);
             self.retry_transport_at = now + KEY_CHECK_INTERVAL;
         }
 
         if self.checker.is_none() {
-            self.cancel();
             return Vec::new();
         }
 
-        if self.app_id.as_deref() != Some(app_id)
-            || self.target_id != Some(target_id)
-            || self.text.as_deref() != Some(text)
-        {
-            self.cancel_active();
-            self.generation = self.generation.wrapping_add(1);
-            self.app_id = Some(app_id.to_owned());
-            self.target_id = Some(target_id);
-            self.text = Some(text.to_owned());
-            self.first_seen = Some(now);
-            self.attempted_generation = None;
-            self.lints.clear();
+        let key = TargetKey {
+            app_id: app_id.to_owned(),
+            target_id,
+        };
+        if !self.states.contains_key(&key) && self.states.len() >= MAX_TARGET_STATES {
+            let oldest = self
+                .states
+                .iter()
+                .filter(|(candidate, _)| *candidate != &key)
+                .min_by_key(|(_, state)| state.first_seen)
+                .map(|(candidate, _)| candidate.clone());
+            if let Some(oldest) = oldest
+                && let Some(mut state) = self.states.remove(&oldest)
+                && let Some(active) = state.active.take()
+            {
+                active.abort();
+            }
         }
-
-        self.collect_results(input_source_version);
-        if self.active.as_ref().is_some_and(JoinHandle::is_finished) {
-            self.active = None;
+        if !self.states.contains_key(&key) {
+            let generation = self.next_generation;
+            self.next_generation = self.next_generation.wrapping_add(1);
+            self.states.insert(
+                key.clone(),
+                TargetState {
+                    generation,
+                    active: None,
+                    attempted: false,
+                    input_source_version,
+                    text: text.to_owned(),
+                    first_seen: now,
+                    lints: Vec::new(),
+                    seen_this_pass: false,
+                },
+            );
         }
-
-        if self.attempted_generation != Some(self.generation)
-            && self
-                .first_seen
-                .is_some_and(|start| now.duration_since(start) >= SENTENCE_DEBOUNCE)
-        {
-            self.start_check(app_id, input_source_version, text);
+        let changed = self.states.get(&key).is_some_and(|state| {
+            state.input_source_version != input_source_version || state.text != text
+        });
+        let generation = if changed {
+            let generation = self.next_generation;
+            self.next_generation = self.next_generation.wrapping_add(1);
+            Some(generation)
+        } else {
+            None
+        };
+        let state = self.states.get_mut(&key).expect("target state inserted");
+        state.seen_this_pass = true;
+        if let Some(generation) = generation {
+            if let Some(active) = state.active.take() {
+                active.abort();
+            }
+            state.generation = generation;
+            state.input_source_version = input_source_version;
+            state.text = text.to_owned();
+            state.first_seen = now;
+            state.attempted = false;
+            state.lints.clear();
         }
-
-        self.lints.clone()
+        self.collect_results();
+        let state = self.states.get_mut(&key).expect("target state inserted");
+        if !state.attempted && now.duration_since(state.first_seen) >= SENTENCE_DEBOUNCE {
+            self.start_check(&key, input_source_version);
+        }
+        self.states
+            .get(&key)
+            .map(|state| state.lints.clone())
+            .unwrap_or_default()
     }
 
-    /// Drops queued and in-flight work and makes every pending reply stale.
+    /// Drops queued and in-flight work while preserving the sentence cache.
     pub fn cancel(&mut self) {
-        if self.active.is_none()
-            && self.app_id.is_none()
-            && self.text.is_none()
-            && self.input_source_version.is_none()
-            && self.lints.is_empty()
-        {
-            return;
-        }
-        self.cancel_active();
-        self.generation = self.generation.wrapping_add(1);
-        self.attempted_generation = None;
-        self.app_id = None;
-        self.target_id = None;
+        self.cancel_pending();
         self.input_source_version = None;
-        self.text = None;
-        self.first_seen = None;
-        self.lints.clear();
     }
 
-    fn cancel_active(&mut self) {
-        if let Some(active) = self.active.take() {
-            active.abort();
+    /// Removes results for targets that disappeared during a completed OS traversal.
+    pub fn complete_pass(&mut self) {
+        self.collect_results();
+        self.states.retain(|_, state| {
+            if !state.seen_this_pass {
+                if let Some(active) = state.active.take() {
+                    active.abort();
+                }
+                false
+            } else {
+                state.seen_this_pass = false;
+                true
+            }
+        });
+    }
+
+    pub fn begin_pass(&mut self) {
+        for state in self.states.values_mut() {
+            state.seen_this_pass = false;
         }
+    }
+
+    fn cancel_app(&mut self, app_id: &str) {
+        self.states.retain(|key, state| {
+            if key.app_id != app_id {
+                return true;
+            }
+            if let Some(active) = state.active.take() {
+                active.abort();
+            }
+            false
+        });
+    }
+
+    fn cancel_pending(&mut self) {
+        let mut generation = self.next_generation;
+        for state in self.states.values_mut() {
+            if let Some(active) = state.active.take() {
+                active.abort();
+            }
+            state.generation = generation;
+            generation = generation.wrapping_add(1);
+            state.attempted = false;
+            state.lints.clear();
+        }
+        self.next_generation = generation;
     }
 
     fn make_checker(
@@ -262,64 +324,64 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         ))))
     }
 
-    fn collect_results(&mut self, input_source_version: u64) {
+    fn collect_results(&mut self) {
         while let Ok(result) = self.results_rx.try_recv() {
-            if result.generation == self.generation
-                && self.app_id.as_deref() == Some(&result.app_id)
-                && self.target_id == Some(result.target_id)
-                && self.input_source_version == Some(input_source_version)
-                && result.input_source_version == input_source_version
-                && self.text.as_deref() == Some(&result.text)
+            if let Some(state) = self.states.get_mut(&result.key)
+                && result.generation == state.generation
+                && result.input_source_version == state.input_source_version
+                && result.text == state.text
             {
-                self.lints = result.lints;
+                state.lints = result.lints;
+            }
+        }
+        for state in self.states.values_mut() {
+            if state.active.as_ref().is_some_and(JoinHandle::is_finished) {
+                state.active = None;
             }
         }
     }
 
-    fn start_check(&mut self, app_id: &str, input_source_version: u64, text: &str) {
+    fn start_check(&mut self, key: &TargetKey, input_source_version: u64) {
         let Some(checker) = self.checker.clone() else {
             return;
         };
         let results_tx = self.results_tx.clone();
-        let app_id = app_id.to_owned();
-        let Some(target_id) = self.target_id else {
+        let Some(state) = self.states.get_mut(key) else {
             return;
         };
-        let text = text.to_owned();
-        let generation = self.generation;
-        let Some(current_input_source_version) = self.input_source_version else {
-            return;
-        };
-        if current_input_source_version != input_source_version {
+        if state.input_source_version != input_source_version {
             return;
         }
-        let input_source_version = current_input_source_version;
-        self.attempted_generation = Some(generation);
+        let text = state.text.clone();
+        let generation = state.generation;
+        let key = key.clone();
+        state.attempted = true;
 
-        self.active = Some(self.runtime.spawn(async move {
+        state.active = Some(self.runtime.spawn(async move {
             let document = Document::new_markdown_default_curated(&text);
-            let lookup = checker.lock().await.lookup(&document);
+            let mut checker = checker.lock().await;
+            let lookup = checker.lookup(&document);
             let _ = results_tx.send(WorkerResult {
                 generation,
-                app_id: app_id.clone(),
-                target_id,
+                key: key.clone(),
                 input_source_version,
                 text: text.clone(),
                 lints: lookup.lints,
             });
 
             if !lookup.missing.is_empty() {
-                let _ = checker.lock().await.check_missing(lookup.missing).await;
-                let lints = checker.lock().await.lookup(&document).lints;
-                let _ = results_tx.send(WorkerResult {
-                    generation,
-                    app_id,
-                    target_id,
-                    input_source_version,
-                    text,
-                    lints,
-                });
+                // One request attempt per unchanged text prevents poll-driven retries.
+                // A later text change or context refresh is eligible for a fresh check.
+                let _ = checker.check_missing(lookup.missing).await;
             }
+            let lints = checker.lookup(&document).lints;
+            let _ = results_tx.send(WorkerResult {
+                generation,
+                key,
+                input_source_version,
+                text,
+                lints,
+            });
         }));
     }
 }

@@ -4,8 +4,18 @@ use std::collections::BTreeMap;
 
 use crate::rect::ActionableLint;
 
-pub type LintCallback<'a> =
-    dyn FnMut(Option<&str>, Option<usize>, &str) -> BTreeMap<String, Vec<Lint>> + 'a;
+pub enum LintRequest<'a> {
+    Check {
+        app_id: &'a str,
+        target_id: usize,
+        text: &'a str,
+    },
+    Cancel,
+    PassStart,
+    PassComplete,
+}
+
+pub type LintCallback<'a> = dyn FnMut(LintRequest<'_>) -> BTreeMap<String, Vec<Lint>> + 'a;
 pub type LintText = Box<LintCallback<'static>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

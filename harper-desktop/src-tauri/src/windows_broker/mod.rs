@@ -91,11 +91,11 @@ impl OsBroker for WindowsBroker {
         lint_text: &mut crate::os_broker::LintCallback<'_>,
     ) -> Option<Vec<ActionableLint>> {
         let Some(bundle_id) = self.should_lint_focused_window() else {
-            lint_text(None, None, "");
+            lint_text(crate::os_broker::LintRequest::Cancel);
             return None;
         };
         let Some((bundle_id, target_id)) = bundle_id else {
-            lint_text(None, None, "");
+            lint_text(crate::os_broker::LintRequest::Cancel);
             return Some(Vec::new());
         };
 
@@ -105,15 +105,19 @@ impl OsBroker for WindowsBroker {
             .ok()
             .and_then(|service| service.get_text())
         else {
-            lint_text(None, None, "");
+            lint_text(crate::os_broker::LintRequest::Cancel);
             return None;
         };
         if text.len() > 16_000 {
-            lint_text(None, None, "");
+            lint_text(crate::os_broker::LintRequest::Cancel);
             return Some(Vec::new());
         }
 
-        let lints = lint_text(Some(&bundle_id), Some(target_id), &text);
+        let lints = lint_text(crate::os_broker::LintRequest::Check {
+            app_id: &bundle_id,
+            target_id,
+            text: &text,
+        });
         let rects = self
             .service
             .lock()

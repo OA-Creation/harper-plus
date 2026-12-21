@@ -16,7 +16,7 @@ use super::OpenSettings;
 use super::RefreshConfig;
 use super::render_state::{HitTarget, RenderState};
 use super::window::Window;
-use crate::os_broker::{LintText, OsBroker};
+use crate::os_broker::{LintRequest, LintText, OsBroker};
 use crate::rect::ActionableLint;
 
 const OS_POLL_INTERVAL: Duration = Duration::from_millis(16);
@@ -270,8 +270,12 @@ impl WindowManagerApp {
             self.last_ax_read = Some(Instant::now());
         }
 
+        (self.lint_text)(LintRequest::PassStart);
         let changed = match self.os_broker.get_boxes(self.lint_text.as_mut()) {
-            Some(lints) => self.render_state.set_lints(lints),
+            Some(lints) => {
+                (self.lint_text)(LintRequest::PassComplete);
+                self.render_state.set_lints(lints)
+            }
             #[cfg(target_os = "macos")]
             None => {
                 self.hovered_lint = None;
@@ -324,7 +328,7 @@ impl WindowManagerApp {
         self.next_os_poll = Instant::now();
         if hidden {
             self.repaints.deadlines.clear();
-            (self.lint_text)(None, None, "");
+            (self.lint_text)(LintRequest::Cancel);
         }
 
         // Empty geometry also closes the popup. Do not resurrect an old selection or stale

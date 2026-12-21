@@ -22,7 +22,7 @@ use harper_core::{
     spell::MergedDictionary,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::stderr;
 use std::{
     cell::RefCell,
@@ -33,7 +33,7 @@ use tauri::Manager as _;
 use tracing::{Level, error};
 use tracing_subscriber::FmtSubscriber;
 
-use crate::os_broker::{AccessibilityPermissionStatus, OsBroker};
+use crate::os_broker::{AccessibilityPermissionStatus, LintRequest, OsBroker};
 use tokio::{
     io::{Stdin, Stdout},
     runtime::{Builder, Runtime},
@@ -240,7 +240,7 @@ pub fn run_tauri() {
 pub fn popup_debug() {
     let highlighter = Highlighter::new(
         DebugBroker,
-        |_, _, _| BTreeMap::new(),
+        |_| BTreeMap::new(),
         |_, _| {},
         |_| {},
         |_| {},
@@ -317,7 +317,7 @@ pub fn run_highlighter(has_parent: bool) {
     let lint_linter = linter.clone();
     let lint_dictionary = dictionary.clone();
     let lint_debounce_ms = debounce_ms.clone();
-    let lint_debounce_state = Rc::new(RefCell::new(DebounceState::default()));
+    let lint_debounce_state = Rc::new(RefCell::new(TargetDebounceStates::default()));
     let input_source_allowed = Rc::new(std::cell::Cell::new(true));
     let input_source_version = Rc::new(std::cell::Cell::new(0_u64));
     let llm_worker = Rc::new(RefCell::new(LlmWorker::new(platform_transport)));
@@ -392,60 +392,83 @@ pub fn run_highlighter(has_parent: bool) {
     let lint_llm_worker = llm_worker.clone();
     let lint_config = config_snapshot.clone();
     let lint_integrations = integrations.clone();
-    let lint_text = move |app_id: Option<&str>, target_id: Option<usize>, text: &str| {
-        let (Some(app_id), Some(target_id)) = (app_id, target_id) else {
+    let lint_text = move |request: LintRequest<'_>| match request {
+        LintRequest::Cancel => {
             lint_llm_worker.borrow_mut().cancel();
-            return BTreeMap::new();
-        };
-
-        let debounce_ms = *lint_debounce_ms.borrow();
-        let doc = {
-            let dictionary = lint_dictionary.borrow();
-            Document::new_markdown_default(text, &*dictionary)
-        };
-        let mut organized_lints = {
-            let mut debounce_state = lint_debounce_state.borrow_mut();
-            match debounce_state.status(text, debounce_ms) {
-                DebounceStatus::Cached(lints) => lints,
-                DebounceStatus::Ready => {
-                    let mut lints = lint_linter.borrow_mut().organized_lints(&doc);
-                    for rule_lints in lints.values_mut() {
-                        lint_ignored_lints.borrow().remove_ignored(rule_lints, &doc);
-                    }
-                    debounce_state.store_lints(text, debounce_ms, &lints);
-                    lints
-                }
-            }
-        };
-
-        let config = lint_config.borrow();
-        let app_ai_enabled = lint_integrations
-            .lock()
-            .map(|state| {
-                state
-                    .integrations
-                    .iter()
-                    .find(|integration| integration.bundle_id == app_id)
-                    .is_none_or(|integration| integration.ai_enabled)
-            })
-            .unwrap_or(false);
-        let mut llm_lints = lint_llm_worker.borrow_mut().lints(LlmCheckRequest {
-            app_id: Some(app_id),
-            target_id: Some(target_id),
-            input_source_version: lint_input_source_version.get(),
+            BTreeMap::new()
+        }
+        LintRequest::PassComplete => {
+            lint_llm_worker.borrow_mut().complete_pass();
+            lint_debounce_state.borrow_mut().complete_pass();
+            BTreeMap::new()
+        }
+        LintRequest::PassStart => {
+            lint_llm_worker.borrow_mut().begin_pass();
+            lint_debounce_state.borrow_mut().start_pass();
+            BTreeMap::new()
+        }
+        LintRequest::Check {
+            app_id,
+            target_id,
             text,
-            input_source_allowed: lint_input_source_allowed.get(),
-            app_ai_enabled,
-            settings: &config.ai_settings,
-            dialect: config.dialect,
-            dictionary: &config.mutable_dictionary,
-        });
-        lint_ignored_lints
-            .borrow()
-            .remove_ignored(&mut llm_lints, &doc);
-        merge_llm_lints(&mut organized_lints, llm_lints);
+        } => {
+            let debounce_ms = *lint_debounce_ms.borrow();
+            let mut document = None;
+            let mut organized_lints = {
+                let mut debounce_state = lint_debounce_state.borrow_mut();
+                match debounce_state.status(app_id, target_id, text, debounce_ms) {
+                    DebounceStatus::Cached(lints) => lints,
+                    DebounceStatus::Ready => {
+                        let doc = {
+                            let dictionary = lint_dictionary.borrow();
+                            Document::new_markdown_default(text, &*dictionary)
+                        };
+                        let mut lints = lint_linter.borrow_mut().organized_lints(&doc);
+                        for rule_lints in lints.values_mut() {
+                            lint_ignored_lints.borrow().remove_ignored(rule_lints, &doc);
+                        }
+                        debounce_state.store_lints(app_id, target_id, text, debounce_ms, &lints);
+                        document = Some(doc);
+                        lints
+                    }
+                }
+            };
 
-        organized_lints
+            let config = lint_config.borrow();
+            let app_ai_enabled = lint_integrations
+                .lock()
+                .map(|state| {
+                    state
+                        .integrations
+                        .iter()
+                        .find(|integration| integration.bundle_id == app_id)
+                        .is_none_or(|integration| integration.ai_enabled)
+                })
+                .unwrap_or(false);
+            let mut llm_lints = lint_llm_worker.borrow_mut().lints(LlmCheckRequest {
+                app_id: Some(app_id),
+                target_id: Some(target_id),
+                input_source_version: lint_input_source_version.get(),
+                text,
+                input_source_allowed: lint_input_source_allowed.get(),
+                app_ai_enabled,
+                settings: &config.ai_settings,
+                dialect: config.dialect,
+                dictionary: &config.mutable_dictionary,
+            });
+            if !llm_lints.is_empty() {
+                let doc = document.get_or_insert_with(|| {
+                    let dictionary = lint_dictionary.borrow();
+                    Document::new_markdown_default(text, &*dictionary)
+                });
+                lint_ignored_lints
+                    .borrow()
+                    .remove_ignored(&mut llm_lints, doc);
+            }
+            merge_llm_lints(&mut organized_lints, llm_lints);
+
+            organized_lints
+        }
     };
 
     let ignore_lint = move |lint: &Lint, document: &Document| {
@@ -535,7 +558,7 @@ pub fn run_highlighter(has_parent: bool) {
                     &refresh_debounce_ms,
                     &refresh_linter,
                 ) {
-                    refresh_debounce_state.borrow_mut().pause();
+                    *refresh_debounce_state.borrow_mut() = TargetDebounceStates::default();
                     return true;
                 }
                 false
@@ -567,6 +590,65 @@ pub fn run_highlighter(has_parent: bool) {
 struct IntegrationState {
     integrations: Vec<Integration>,
     auto_enable_new_apps: bool,
+}
+
+#[derive(Default)]
+struct TargetDebounceStates {
+    states: BTreeMap<(String, usize), DebounceState>,
+    seen_this_pass: BTreeSet<(String, usize)>,
+    resume_immediately: bool,
+}
+
+impl TargetDebounceStates {
+    fn start_pass(&mut self) {
+        self.seen_this_pass.clear();
+    }
+
+    fn status(
+        &mut self,
+        app_id: &str,
+        target_id: usize,
+        text: &str,
+        debounce_ms: u64,
+    ) -> DebounceStatus {
+        let key = (app_id.to_owned(), target_id);
+        self.seen_this_pass.insert(key.clone());
+        let resume_immediately = self.resume_immediately;
+        let state = self.states.entry(key).or_default();
+        if resume_immediately {
+            state.pause();
+        }
+        state.status(text, debounce_ms)
+    }
+
+    fn store_lints(
+        &mut self,
+        app_id: &str,
+        target_id: usize,
+        text: &str,
+        debounce_ms: u64,
+        lints: &BTreeMap<String, Vec<Lint>>,
+    ) {
+        if let Some(state) = self.states.get_mut(&(app_id.to_owned(), target_id)) {
+            state.store_lints(text, debounce_ms, lints);
+        }
+    }
+
+    fn complete_pass(&mut self) {
+        self.states
+            .retain(|key, _| self.seen_this_pass.contains(key));
+        if !self.seen_this_pass.is_empty() {
+            self.resume_immediately = false;
+        }
+        self.seen_this_pass.clear();
+    }
+
+    fn pause(&mut self) {
+        self.resume_immediately = true;
+        for state in self.states.values_mut() {
+            state.pause();
+        }
+    }
 }
 
 /// Builds the broker's policy callback. Known apps are checked locally; only unknown apps with
