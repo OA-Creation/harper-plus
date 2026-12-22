@@ -60,7 +60,8 @@ if [[ $mode == --publish ]]; then
         # Drop the front matter and the title, which GitHub shows itself.
         body=$(awk 'title; /^# / { title = 1 }' "docs/harper-plus/release-notes-$version.md")
         [[ -n $body ]] || fail "The release notes are empty"
-        ! grep -Eq '草稿|\]\(\.' <<< "$body" || fail "The release notes are a draft or have relative links"
+        links=$(grep -Eo '\]\([^)]*' <<< "$body" | grep -Ev '^\]\(https?://' || true)
+        [[ $body != *草稿* && -z $links ]] || fail "The release notes are a draft or have relative links"
         notes=(--notes "$body")
     fi
     scripts/harper-plus/require-checks.sh "$commit" master
