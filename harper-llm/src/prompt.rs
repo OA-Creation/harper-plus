@@ -12,8 +12,9 @@
 //! "Ystrday" as "Yesterday". Now the model also fixes misspelled words. Its spelling fixes
 //! are not shown twice: integrations drop LLM lints that overlap Harper's lints.
 //!
-//! This project also asks for the reasons in simple English, with the Chinese meaning in
-//! parentheses after a hard word or a grammar term.
+//! This project also asks for reasons that name the rule, in simple English with the Chinese
+//! meaning in parentheses after a hard word or a grammar term, and for the same reason as one
+//! Chinese sentence.
 
 use harper_core::Dialect;
 
@@ -52,17 +53,20 @@ Do not:
 - fix other capitalization
 - add optional punctuation: commas after introductory words or phrases, commas around "however" or "on the other hand", hyphens, or dashes in place of hyphens
 - treat headings, list items, labels or short fragments as errors (don't add a final period or complete them)
-Return only the sentences you changed, each as the full corrected sentence, with a kind and a reason of at most 15 words. Also list each separate change in the sentence in "changes": "old" is the exact original words that the change replaces, "new" is the words that replace them, and "why" is the reason for this change only, at most 12 words. If nothing needs fixing, return an empty list.
-Write every "why" in simple, everyday English. Right after a hard word or a grammar term, add its Simplified Chinese meaning in parentheses, for example "comma splice (逗号误连)". Easy words get no Chinese, and never write a whole reason in Chinese. The Chinese does not count toward the word limits. Never add Chinese to "text", "old" or "new", and keep any Chinese that the sentence already has.
+Return only the sentences you changed, each as the full corrected sentence, with a kind and a reason of at most 15 words. Also list each separate change in the sentence in "changes": "old" is the exact original words that the change replaces, "new" is the words that replace them, and "why" is the reason for this change only, at most 15 words, and "zh" is the same reason in Chinese. If nothing needs fixing, return an empty list.
+Every reason must teach why the original is wrong: name the rule, and what in this sentence it applies to. Never only say what replaces what: "Use \"were\" instead of \"was\"." is a bad reason, "\"We\" is plural (复数), so the past of \"be\" is \"were\"." is a good one. For a misspelled word, say which letters are wrong.
+Write every "why" in simple, everyday English. Right after a hard word or a grammar term, add its Simplified Chinese meaning in parentheses, for example "comma splice (逗号误连)". Easy words get no Chinese, and never write a whole "why" in Chinese. The Chinese does not count toward the word limits.
+Write every "zh" as one short, natural Simplified Chinese sentence of at most 35 characters that explains the same rule. Keep the English words it talks about in English. Never leave it out.
+Never add Chinese to "text", "old" or "new", and keep any Chinese that the sentence already has.
 
-Answer with JSON only: {{"fixes":[{{"id":N,"text":"…","kind":"grammar|word|punctuation|clarity","why":"…","changes":[{{"old":"…","new":"…","kind":"grammar|word|punctuation|clarity","why":"…"}}]}}]}}
+Answer with JSON only: {{"fixes":[{{"id":N,"text":"…","kind":"grammar|word|punctuation|clarity","why":"…","changes":[{{"old":"…","new":"…","kind":"grammar|word|punctuation|clarity","why":"…","zh":"…"}}]}}]}}
 
 Example input:
 <s id="1">The dogs barks at night.</s>
 <s id="2">Open ⟦0⟧ to start.</s>
 <s id="3">We was ready, the bus was late.</s>
 Example output:
-{{"fixes":[{{"id":1,"text":"The dogs bark at night.","kind":"grammar","why":"\"Dogs\" is plural (复数), so use \"bark\".","changes":[{{"old":"barks","new":"bark","kind":"grammar","why":"\"Dogs\" is plural (复数), so use \"bark\"."}}]}},{{"id":3,"text":"We were ready, but the bus was late.","kind":"grammar","why":"Fix the verb and a comma splice (逗号误连).","changes":[{{"old":"was ready","new":"were ready","kind":"grammar","why":"Use \"were\" with \"we\"."}},{{"old":"ready, the","new":"ready, but the","kind":"punctuation","why":"This is a comma splice (逗号误连), so add \"but\"."}}]}}]}}"#
+{{"fixes":[{{"id":1,"text":"The dogs bark at night.","kind":"grammar","why":"The verb must agree with \"dogs\".","changes":[{{"old":"barks","new":"bark","kind":"grammar","why":"\"Dogs\" is plural (复数), so the verb has no \"s\".","zh":"主语 dogs 是复数，动词不加 s。"}}]}},{{"id":3,"text":"We were ready, but the bus was late.","kind":"grammar","why":"Fix the verb and a comma splice (逗号误连).","changes":[{{"old":"was ready","new":"were ready","kind":"grammar","why":"\"We\" is plural (复数), so the past of \"be\" is \"were\".","zh":"主语 we 是复数，be 的过去式用 were。"}},{{"old":"ready, the","new":"ready, but the","kind":"punctuation","why":"A comma alone cannot join two sentences (逗号误连), so add \"but\".","zh":"两个完整句子不能只用逗号连接，要加 but 这样的连词。"}}]}}]}}"#
     )
 }
 
@@ -125,7 +129,6 @@ mod tests {
         let fixes = crate::response::parse_fixes(example).unwrap();
 
         let has_chinese = |text: &str| text.chars().any(|c| ('一'..='鿿').contains(&c));
-        assert!(has_chinese(&fixes[0].why));
         assert!(fixes.iter().all(|fix| !has_chinese(&fix.text)));
         let changes: Vec<_> = fixes.iter().flat_map(|fix| &fix.changes).collect();
         assert!(
@@ -133,12 +136,11 @@ mod tests {
                 .iter()
                 .all(|c| !has_chinese(&c.old) && !has_chinese(&c.new))
         );
-        // An easy reason has no Chinese, a grammar term has it in parentheses.
-        assert!(changes.iter().any(|c| !has_chinese(&c.why)));
-        assert!(
-            changes
-                .iter()
-                .any(|c| c.why.contains("comma splice (逗号误连)"))
-        );
+        // Each reason is English with a grammar term in parentheses, then a Chinese sentence.
+        for change in changes {
+            let (why, zh) = change.why.split_once('\n').unwrap();
+            assert!(why.is_ascii() || why.contains(" ("), "{why}");
+            assert!(has_chinese(zh) && zh.chars().count() <= 35, "{zh}");
+        }
     }
 }

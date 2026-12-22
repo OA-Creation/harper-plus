@@ -25,17 +25,42 @@ pub struct Fix {
 
 /// One change inside a corrected sentence, as the model describes it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(from = "RawChange")]
 pub struct Change {
     /// The words of the original sentence that the change replaces (still masked).
-    #[serde(default)]
     pub old: String,
     /// The words that replace them (still masked).
-    #[serde(default)]
     pub new: String,
-    #[serde(default)]
     pub kind: String,
-    #[serde(default)]
+    /// The reason in English, then the Chinese one on its own line when the model gave it.
     pub why: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct RawChange {
+    old: String,
+    new: String,
+    kind: String,
+    why: String,
+    /// Optional, so an unexpected value such as `null` must not lose the fix.
+    zh: Value,
+}
+
+impl From<RawChange> for Change {
+    fn from(raw: RawChange) -> Self {
+        let zh = raw.zh.as_str().map(str::trim).unwrap_or_default();
+        let mut why = raw.why.trim().to_owned();
+        if !why.is_empty() && !zh.is_empty() {
+            why = format!("{why}\n{zh}");
+        }
+        Self {
+            old: raw.old,
+            new: raw.new,
+            kind: raw.kind,
+            why,
+        }
+    }
 }
 
 /// Reads a `usize` that is written as a JSON number or as a string with a number.
@@ -169,6 +194,23 @@ mod tests {
                 why: "Plural subject.".to_owned(),
             }]
         );
+    }
+
+    #[test]
+    fn puts_the_chinese_reason_on_its_own_line() {
+        let why = |change: &str| {
+            let content = format!(r#"{{"fixes":[{{"id":1,"text":"A.","changes":[{change}]}}]}}"#);
+            parse_fixes(&content).unwrap()[0].changes[0].why.clone()
+        };
+
+        assert_eq!(
+            why(r#"{"why":"\"We\" is plural (复数).","zh":" 主语 we 是复数。"}"#),
+            "\"We\" is plural (复数).\n主语 we 是复数。"
+        );
+        assert_eq!(why(r#"{"why":"Agreement."}"#), "Agreement.");
+        assert_eq!(why(r#"{"why":"Agreement.","zh":null}"#), "Agreement.");
+        // Without an English reason, the fix must still count as unexplained.
+        assert_eq!(why(r#"{"zh":"主谓一致。"}"#), "");
     }
 
     #[test]
