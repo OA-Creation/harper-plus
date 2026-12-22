@@ -5,6 +5,7 @@ use crate::config::{AiProvider, AiSettings, Config, InstalledWeirpack, Onboardin
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
 use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
+use crate::ui_language::UiLanguage;
 use crate::{IntegrationView, PlatformBroker};
 use base64::{Engine as _, engine::general_purpose};
 #[cfg(target_os = "macos")]
@@ -62,6 +63,8 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         check_ai_model,
         get_auto_enable_new_apps,
         set_auto_enable_new_apps,
+        get_ui_language,
+        set_ui_language,
         add_integration,
         remove_integration,
         set_integration_enabled,
@@ -546,6 +549,25 @@ async fn set_auto_enable_new_apps(
     config.auto_enable_new_apps = auto_enable_new_apps;
     if let Err(error) = config.save_to_system().await {
         config.auto_enable_new_apps = previous;
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_ui_language(config: State<'_, Arc<Mutex<Config>>>) -> Result<UiLanguage, String> {
+    Ok(config.lock().await.ui_language)
+}
+
+#[tauri::command]
+async fn set_ui_language(
+    ui_language: UiLanguage,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<(), String> {
+    let mut config = config.lock().await;
+    let previous = std::mem::replace(&mut config.ui_language, ui_language);
+    if let Err(error) = config.save_to_system().await {
+        config.ui_language = previous;
         return Err(error.to_string());
     }
     Ok(())

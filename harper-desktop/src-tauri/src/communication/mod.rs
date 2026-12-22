@@ -16,6 +16,7 @@ pub use server::Server;
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::ui_language::UiLanguage;
     use harper_core::{
         Dialect, DictWordMetadata, Document, IgnoredLints, linting::FlatConfig, linting::Lint,
         spell::Dictionary,
@@ -88,6 +89,22 @@ mod tests {
                 tokio::join!(client.get_input_source_ids(), server.receive_request());
             assert!(matches!(request.unwrap(), Some(Request::GetInputSourceIds)));
             assert_eq!(result.unwrap(), ids);
+        }
+    }
+
+    #[tokio::test]
+    async fn client_receives_ui_language_changes() {
+        let (writer, reader) = duplex(1024);
+        let (responses, replies) = duplex(1024);
+        let config = Arc::new(Mutex::new(Config::new()));
+        let mut client = Client::new(replies, writer);
+        let mut server = Server::new(reader, responses, config.clone());
+        for language in [UiLanguage::Chinese, UiLanguage::English] {
+            config.lock().await.ui_language = language;
+            let (result, request) =
+                tokio::join!(client.get_ui_language(), server.receive_request());
+            assert!(matches!(request.unwrap(), Some(Request::GetUiLanguage)));
+            assert_eq!(result.unwrap(), language);
         }
     }
 

@@ -1,4 +1,5 @@
 use crate::config::AiSettings;
+use crate::ui_language::UiLanguage;
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints, linting::FlatConfig, spell::MutableDictionary,
 };
@@ -116,6 +117,15 @@ where
             Response::GetIntegrations { integrations } => Ok(integrations),
             _ => Err(ProtocolError::UnexpectedResponse {
                 expected: "GetIntegrations",
+            }),
+        }
+    }
+
+    pub async fn get_ui_language(&mut self) -> Result<UiLanguage, ProtocolError> {
+        match self.send_request(Request::GetUiLanguage).await? {
+            Response::GetUiLanguage { language } => Ok(language),
+            _ => Err(ProtocolError::UnexpectedResponse {
+                expected: "GetUiLanguage",
             }),
         }
     }

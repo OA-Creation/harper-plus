@@ -1,4 +1,5 @@
 use crate::config::{AiSettings, InstalledWeirpack, Integration};
+use crate::ui_language::UiLanguage;
 use harper_core::{Dialect, IgnoredLints, linting::FlatConfig};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +17,7 @@ pub enum Request {
     GetIntegrations,
     GetAiSettings,
     GetAutoEnableNewApps,
+    GetUiLanguage,
     ResolveIntegration { bundle_id: String },
     SetLintConfig { config: FlatConfig },
     IgnoreLint { ignored_lints: IgnoredLints },
@@ -38,6 +40,7 @@ pub enum Response {
     GetIntegrations { integrations: Vec<Integration> },
     GetAiSettings { settings: AiSettings },
     GetAutoEnableNewApps { enabled: bool },
+    GetUiLanguage { language: UiLanguage },
     ResolveIntegration { enabled: bool },
     Ack,
 }
