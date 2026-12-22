@@ -200,6 +200,7 @@ check-desktop: build-harperjs build-lint-framework build-components build-harper
   cd "{{justfile_directory()}}/harper-desktop"
   pnpm install
   pnpm check
+  pnpm test
   just check-desktop-rust
 
 # Check formatting and lint all standalone Desktop Rust targets.

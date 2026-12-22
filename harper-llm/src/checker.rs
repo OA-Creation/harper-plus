@@ -409,6 +409,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn document_sentences_never_expose_split_protected_text() {
+        for (text, visible) in [
+            (
+                "Yesterday we go to www.example.org/DEMO?a=DEMO. It were nice.",
+                1,
+            ),
+            ("Yesterday we go to example.org for lunch. It were nice.", 2),
+            (
+                "It were nice. <pre>We has DEMO here. We has DEMO there.\n\nDEMO is one sentence.</pre>",
+                1,
+            ),
+            (
+                "It were nice. <pre>We has DEMO here.\n\nDEMO is one sentence.",
+                1,
+            ),
+        ] {
+            let doc = Document::new_markdown_default_curated(text);
+            let found = sentences(&doc, &LlmConfig::default());
+            assert_eq!(found.len(), visible, "{found:?}");
+            let prepared = prepare(
+                &LlmConfig::default(),
+                Dialect::American,
+                found.into_iter().map(|s| s.text).collect(),
+                None,
+            );
+            assert!(!prepared.user.contains("DEMO"), "{}", prepared.user);
+        }
+    }
+
     const PAST: &str = r#"{"fixes":[{"id":1,"text":"Yesterday we went to the office.","changes":[{"old":"go","new":"went","why":"Yesterday requires past tense."}]}]}"#;
 
     #[tokio::test]

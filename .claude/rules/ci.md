@@ -7,7 +7,6 @@ paths:
 
 # CI 和 macOS 检查
 
-- 改测试门槛或 CI 属于高风险改动，审查按 `CLAUDE.md` 的高风险流程。
 - Just Checks 只对目标为 `master` 的 PR 触发。
 - 能在云端 Linux 验的先在云端验。macOS 代码在本机 Mac 上用 `scripts/harper-plus/macos-check.sh <PR 编号>` 编译和测试，结果以 `macOS (local)` 状态记在提交上；真实输入框和钥匙串弹窗只能在虚拟机验证。
 - 本地 Mac 只做编译、单测和虚拟机检查，走 `mac-ci-turn`（全机 3 个槽）。
