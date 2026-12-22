@@ -13,14 +13,16 @@ use core_foundation_sys::runloop::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
 use objc2::MainThreadMarker;
 use std::{
     collections::HashSet,
-    io::{self, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{Command, Stdio},
-    sync::Once,
+    sync::{Once, mpsc},
     thread,
     time::Duration,
 };
 
 static LATEST: LatestSource = LatestSource::new();
+const REPORT_INTERVAL: Duration = Duration::from_secs(1);
+const MAX_SILENCE: Duration = Duration::from_secs(3);
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -118,35 +120,42 @@ fn follow_watcher() -> io::Result<()> {
         .stdout(Stdio::piped())
         .spawn()?;
     if let Some(output) = child.stdout.take() {
-        LATEST.follow(BufReader::new(output));
+        let (sender, reports) = mpsc::channel();
+        // Ends once the watcher is killed below, which closes its output.
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        LATEST.follow(reports, MAX_SILENCE);
     }
     let _ = child.kill();
     child.wait().map(|_| ())
 }
 
-/// Runs as the watcher process: prints the current source, and then each new one.
+/// Runs as the watcher process: prints the current source after each switch and at least once per
+/// `REPORT_INTERVAL`, which shows that it is not stuck.
 pub fn run_watcher() {
     let main_thread = MainThreadMarker::new().expect("the watcher runs on the main thread");
     thread::spawn(|| {
         let _ = io::stdin().read_to_end(&mut Vec::new());
         std::process::exit(0);
     });
-    // Makes the notification wake the loop below, which then compares the sources.
+    // Makes the notification wake the loop below, which then reports the source.
     let _observer = super::notifications::observe_selected_source(|| {});
-    let mut reported = None;
     loop {
         let id = local_id(main_thread).unwrap_or_default();
-        if reported.as_ref() != Some(&id) {
-            let mut output = io::stdout().lock();
-            if writeln!(output, "{id}")
-                .and_then(|()| output.flush())
-                .is_err()
-            {
-                return;
-            }
-            reported = Some(id);
+        let mut output = io::stdout().lock();
+        if writeln!(output, "{id}")
+            .and_then(|()| output.flush())
+            .is_err()
+        {
+            return;
         }
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 1) };
+        drop(output);
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, REPORT_INTERVAL.as_secs_f64(), 1) };
     }
 }
 

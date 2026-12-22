@@ -1,10 +1,10 @@
 //! The input source reported by the watcher process, readable at any time from any thread.
 use std::{
-    io::BufRead,
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, PoisonError, mpsc::Receiver},
+    time::Duration,
 };
 
-/// Empty until the watcher reports a source, and again when it ends.
+/// Empty until the watcher reports a source, and again when it ends or falls silent.
 pub struct LatestSource(Mutex<Option<String>>);
 
 impl LatestSource {
@@ -16,10 +16,10 @@ impl LatestSource {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = id;
     }
 
-    /// Follows the watcher's output, one source per line, until it ends.
-    pub fn follow(&self, output: impl BufRead) {
-        for line in output.lines() {
-            let Ok(id) = line else { break };
+    /// Follows the watcher's reports until they end or none arrives for `silence`. The watcher
+    /// repeats its report regularly, so a silent one is stuck and must be replaced.
+    pub fn follow(&self, reports: Receiver<String>, silence: Duration) {
+        while let Ok(id) = reports.recv_timeout(silence) {
             self.set((!id.is_empty()).then_some(id));
         }
         self.set(None);
@@ -36,7 +36,7 @@ impl LatestSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufReader, Read};
+    use std::{sync::mpsc::channel, thread, time::Instant};
 
     const ABC: &str = "com.apple.keylayout.ABC";
     const WECHAT: &str = "com.tencent.inputmethod.wetype";
@@ -62,32 +62,46 @@ mod tests {
         assert_eq!(latest.confirm(None), None);
     }
 
-    /// Yields one report per read, and checks what the previous one changed.
-    struct Reports<'a>(&'a LatestSource, Vec<(&'static str, Option<&'static str>)>);
-
-    impl Read for Reports<'_> {
-        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-            let (report, before) = self.1.remove(0);
-            assert_eq!(self.0.0.lock().unwrap().as_deref(), before);
-            buffer[..report.len()].copy_from_slice(report.as_bytes());
-            Ok(report.len())
+    fn wait_for(latest: &LatestSource, id: Option<&str>) {
+        let start = Instant::now();
+        while latest.0.lock().unwrap().as_deref() != id {
+            assert!(start.elapsed() < Duration::from_secs(60), "never {id:?}");
+            thread::sleep(Duration::from_millis(1));
         }
     }
 
     #[test]
     fn every_report_counts_at_once_and_the_end_of_the_watcher_clears_it() {
         let latest = LatestSource::new();
-        latest.follow(BufReader::new(Reports(
-            &latest,
-            vec![
-                ("com.apple.keylayout.ABC\n", None),
-                ("com.tencent.inputmethod.wetype\n", Some(ABC)),
-                // The watcher sends an empty line when macOS names no source.
-                ("\n", Some(WECHAT)),
-                ("com.apple.keylayout.ABC\n", None),
-                ("", Some(ABC)),
-            ],
-        )));
+        let (sender, reports) = channel();
+        thread::scope(|scope| {
+            scope.spawn(|| latest.follow(reports, Duration::from_secs(600)));
+            // The watcher sends an empty report when macOS names no source.
+            for id in [ABC, WECHAT, "", ABC] {
+                sender.send(id.to_owned()).unwrap();
+                wait_for(&latest, (!id.is_empty()).then_some(id));
+            }
+            drop(sender);
+        });
         assert_eq!(confirm(&latest, ABC), None);
+    }
+
+    #[test]
+    fn a_silent_watcher_is_given_up_and_its_last_report_is_cleared() {
+        let latest = LatestSource::new();
+        let (sender, reports) = channel();
+        sender.send(ABC.to_owned()).unwrap();
+        // Returns although the watcher, which holds the sender, is still there.
+        latest.follow(reports, Duration::from_millis(50));
+        assert_eq!(confirm(&latest, ABC), None);
+
+        let (replacement, reports) = channel();
+        thread::scope(|scope| {
+            scope.spawn(|| latest.follow(reports, Duration::from_secs(600)));
+            replacement.send(ABC.to_owned()).unwrap();
+            wait_for(&latest, Some(ABC));
+            drop(replacement);
+        });
+        drop(sender);
     }
 }
