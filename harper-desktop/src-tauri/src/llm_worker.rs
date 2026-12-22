@@ -1,0 +1,305 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex as StdMutex, MutexGuard, PoisonError,
+        mpsc::{self, Receiver},
+    },
+    time::{Duration, Instant},
+};
+
+use harper_ai_client::{AiClient, Failure, KeyStore, Provider, Service, Transport};
+use harper_core::{
+    Dialect, Document, IgnoredLints,
+    linting::Lint,
+    spell::{Dictionary, MutableDictionary},
+};
+use harper_llm::{LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport};
+use tokio::{
+    runtime::{Builder, Runtime},
+    sync::Mutex,
+    task::JoinHandle,
+};
+
+use crate::config::{AiProvider, AiSettings};
+
+const CHECK_DEBOUNCE: Duration = Duration::from_millis(600);
+/// Longer texts are not sent, to limit the cost of opening a large document.
+const MAX_TEXT_BYTES: usize = 16_000;
+const MAX_FAILED_TEXTS: usize = 32;
+
+type FailedTexts = Arc<StdMutex<BTreeSet<String>>>;
+type TransportFactory<T> = Box<dyn Fn(&AiSettings) -> Option<T>>;
+
+pub struct LlmCheckRequest<'a> {
+    pub text: &'a str,
+    /// The delay of the local lints, which must exist first because they win over AI lints.
+    pub local_debounce: Duration,
+    pub settings: &'a AiSettings,
+    pub dialect: Dialect,
+    pub dictionary: &'a MutableDictionary,
+}
+
+/// Everything a cached answer depends on besides the sentence.
+#[derive(PartialEq)]
+struct CheckerInputs {
+    settings: AiSettings,
+    dialect: Dialect,
+    dictionary: MutableDictionary,
+}
+
+struct Checked {
+    document: Document,
+    lints: Vec<Lint>,
+}
+
+/// A running or finished check. Dropping it aborts the request and discards its results.
+struct Check {
+    task: JoinHandle<()>,
+    results: Receiver<Checked>,
+}
+
+impl Drop for Check {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+struct CurrentText {
+    text: String,
+    since: Instant,
+    check: Option<Check>,
+    latest: Option<Checked>,
+}
+
+/// Runs AI checks away from the highlighter event loop.
+///
+/// The highlighter reads one editor at a time, so only the latest text is tracked. Answers are
+/// cached per sentence, and returning to an earlier text does not send its sentences again.
+pub struct LlmWorker<T: LlmTransport + 'static> {
+    runtime: Runtime,
+    make_transport: TransportFactory<T>,
+    inputs: Option<CheckerInputs>,
+    // A check holds this lock during its request. Only one check exists at a time, and aborting
+    // it releases the lock, so nothing else waits for the network.
+    checker: Option<Arc<Mutex<LlmChecker<T>>>>,
+    current: Option<CurrentText>,
+    /// Texts whose request failed since the last success. Survives `cancel`, so that switching
+    /// apps during an outage does not send them again.
+    failed_texts: FailedTexts,
+}
+
+impl<T: LlmTransport + 'static> LlmWorker<T> {
+    pub fn new(make_transport: impl Fn(&AiSettings) -> Option<T> + 'static) -> Self {
+        Self {
+            runtime: Builder::new_multi_thread()
+                .worker_threads(1)
+                .thread_name("harper-ai-checker")
+                .enable_all()
+                .build()
+                .expect("failed to start the AI checker runtime"),
+            make_transport: Box::new(make_transport),
+            inputs: None,
+            checker: None,
+            current: None,
+            failed_texts: FailedTexts::default(),
+        }
+    }
+
+    /// Returns the AI lints known so far for `text`, and checks it once it stops changing.
+    ///
+    /// A failed text is not sent again until the settings change or another text succeeds, so that
+    /// an outage does not cause a stream of requests.
+    pub fn lints(&mut self, request: LlmCheckRequest<'_>, ignored: &IgnoredLints) -> Vec<Lint> {
+        if !request.settings.enabled || request.text.len() > MAX_TEXT_BYTES {
+            self.cancel();
+            return Vec::new();
+        }
+        self.refresh_checker(&request);
+        let Some(checker) = &self.checker else {
+            return Vec::new();
+        };
+
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|current| current.text != request.text)
+        {
+            self.current = Some(CurrentText {
+                text: request.text.to_owned(),
+                since: Instant::now(),
+                check: None,
+                latest: None,
+            });
+        }
+        let current = self.current.as_mut().expect("current text was just set");
+
+        if current.check.is_none()
+            && current.since.elapsed() >= CHECK_DEBOUNCE.max(request.local_debounce)
+        {
+            current.check = Some(start_check(
+                &self.runtime,
+                checker.clone(),
+                current.text.clone(),
+                self.failed_texts.clone(),
+            ));
+        }
+        if let Some(check) = &current.check
+            && let Some(checked) = check.results.try_iter().last()
+        {
+            current.latest = Some(checked);
+        }
+
+        let Some(checked) = &current.latest else {
+            return Vec::new();
+        };
+        let mut lints = checked.lints.clone();
+        ignored.remove_ignored(&mut lints, &checked.document);
+        lints
+    }
+
+    /// Aborts any request and discards its results. Cached sentences are kept.
+    pub fn cancel(&mut self) {
+        self.current = None;
+    }
+
+    fn refresh_checker(&mut self, request: &LlmCheckRequest<'_>) {
+        let unchanged = self.inputs.as_ref().is_some_and(|inputs| {
+            inputs.settings == *request.settings
+                && inputs.dialect == request.dialect
+                && inputs.dictionary == *request.dictionary
+        });
+        if unchanged {
+            return;
+        }
+        self.cancel();
+        lock(&self.failed_texts).clear();
+        self.inputs = Some(CheckerInputs {
+            settings: request.settings.clone(),
+            dialect: request.dialect,
+            dictionary: request.dictionary.clone(),
+        });
+        self.checker = (self.make_transport)(request.settings)
+            .map(|transport| make_checker(transport, request));
+    }
+}
+
+fn make_checker<T: LlmTransport>(
+    transport: T,
+    request: &LlmCheckRequest<'_>,
+) -> Arc<Mutex<LlmChecker<T>>> {
+    let user_words: BTreeSet<String> = request
+        .dictionary
+        .words_iter()
+        .map(|word| word.iter().flat_map(|c| c.to_lowercase()).collect())
+        .collect();
+    let config = LlmConfig {
+        user_words: Arc::new(user_words),
+        ..LlmConfig::default()
+    };
+    Arc::new(Mutex::new(LlmChecker::new(
+        transport,
+        config,
+        request.dialect,
+    )))
+}
+
+fn start_check<T: LlmTransport + 'static>(
+    runtime: &Runtime,
+    checker: Arc<Mutex<LlmChecker<T>>>,
+    text: String,
+    failed_texts: FailedTexts,
+) -> Check {
+    let (sender, results) = mpsc::channel();
+    let task = runtime.spawn(async move {
+        // The popup hashes ignored lints with this same kind of document.
+        let document = Document::new_markdown_default_curated(&text);
+        let mut checker = checker.lock().await;
+        let lookup = checker.lookup(&document);
+        let _ = sender.send(Checked {
+            document: document.clone(),
+            lints: lookup.lints,
+        });
+        let failed_before = lock(&failed_texts).contains(&text);
+        if lookup.missing.is_empty() || failed_before {
+            return;
+        }
+
+        // Sentences answered before a failure are cached, so look them up either way.
+        match checker.check_missing(lookup.missing).await {
+            Ok(()) => lock(&failed_texts).clear(),
+            Err(error) if is_key_failure(&error) => {}
+            Err(_) => {
+                let mut failed_texts = lock(&failed_texts);
+                if failed_texts.len() >= MAX_FAILED_TEXTS {
+                    failed_texts.pop_first();
+                }
+                failed_texts.insert(text);
+            }
+        }
+        let lints = checker.lookup(&document).lints;
+        let _ = sender.send(Checked { document, lints });
+    });
+    Check { task, results }
+}
+
+fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the request failed because of the key. It cost nothing, and it may work once the user
+/// changes the key, which the worker cannot observe.
+fn is_key_failure(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<harper_ai_client::Error>()
+        .is_some_and(|error| error.kind == Failure::Credentials)
+}
+
+pub struct AiTransport(AiClient);
+
+impl LlmTransport for AiTransport {
+    async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
+        Ok(self.0.complete(system, user).await?)
+    }
+}
+
+/// Builds a client for the selected service. Its key is read in the background for each request.
+pub fn platform_transport() -> impl Fn(&AiSettings) -> Option<AiTransport> {
+    let keys = platform_key_store();
+    move |settings| {
+        let provider = match settings.provider {
+            AiProvider::Anthropic => Provider::Anthropic,
+            AiProvider::OpenAiCompatible => Provider::OpenAiCompatible,
+        };
+        let service = Service::new(provider, &settings.service_address).ok()?;
+        let client = AiClient::new(service, settings.model.clone(), keys.clone()?);
+        Some(AiTransport(client))
+    }
+}
+
+/// Harper stores AI keys only in the macOS keychain, so other platforms have no AI check.
+fn platform_key_store() -> Option<Arc<dyn KeyStore>> {
+    #[cfg(target_os = "macos")]
+    return Some(Arc::new(harper_ai_client::PausingKeyStore::new(
+        harper_ai_client::Keychain,
+        Duration::from_secs(600),
+    )));
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Adds the AI lints that do not overlap one of Harper's own lints.
+pub fn merge_llm_lints(organized: &mut BTreeMap<String, Vec<Lint>>, mut llm_lints: Vec<Lint>) {
+    llm_lints.retain(|llm_lint| {
+        !organized
+            .values()
+            .flatten()
+            .any(|lint| lint.span.overlaps_with(llm_lint.span))
+    });
+    if !llm_lints.is_empty() {
+        organized.insert(LLM_ORIGIN_TAG.to_owned(), llm_lints);
+    }
+}
+
+#[cfg(test)]
+#[path = "llm_worker_tests.rs"]
+mod tests;

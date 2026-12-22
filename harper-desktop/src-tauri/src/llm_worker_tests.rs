@@ -1,0 +1,347 @@
+use super::*;
+use harper_core::{DictWordMetadata, Span, linting::LintKind};
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread::sleep,
+};
+
+const YESTERDAY: &str = "Yesterday we go to the office.";
+const TODAY: &str = "Today they goes to the office.";
+
+/// Fixes the two sentences above, and records every request.
+#[derive(Clone, Default)]
+struct FakeTransport {
+    prompts: Arc<Mutex<Vec<(String, String)>>>,
+    finished: Arc<AtomicUsize>,
+    aborted: Arc<AtomicUsize>,
+    delay: Duration,
+    fails: Arc<AtomicBool>,
+    no_key: Arc<AtomicBool>,
+}
+
+struct AbortCounter(Option<Arc<AtomicUsize>>);
+
+impl Drop for AbortCounter {
+    fn drop(&mut self) {
+        if let Some(aborted) = &self.0 {
+            aborted.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl LlmTransport for FakeTransport {
+    async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
+        if self.no_key.load(Ordering::SeqCst) {
+            return Err(harper_ai_client::Error {
+                provider: Provider::Anthropic,
+                kind: Failure::Credentials,
+            }
+            .into());
+        }
+        self.prompts
+            .lock()
+            .unwrap()
+            .push((system.to_owned(), user.to_owned()));
+        let mut counter = AbortCounter(Some(self.aborted.clone()));
+        tokio::time::sleep(self.delay).await;
+        counter.0 = None;
+        self.finished.fetch_add(1, Ordering::SeqCst);
+        anyhow::ensure!(!self.fails.load(Ordering::SeqCst), "simulated failure");
+        Ok(if user.contains(TODAY) {
+            r#"{"fixes":[{"id":1,"text":"Today they go to the office.","changes":[{"old":"goes","new":"go","why":"The subject is plural."}]}]}"#
+        } else {
+            r#"{"fixes":[{"id":1,"text":"Yesterday we went to the office.","changes":[{"old":"go","new":"went","why":"Yesterday requires past tense."}]}]}"#
+        }
+        .to_owned())
+    }
+}
+
+impl FakeTransport {
+    fn slow() -> Self {
+        Self {
+            delay: Duration::from_secs(60),
+            ..Self::default()
+        }
+    }
+
+    fn worker(&self) -> LlmWorker<Self> {
+        let transport = self.clone();
+        LlmWorker::new(move |_| Some(transport.clone()))
+    }
+
+    fn requests(&self) -> usize {
+        self.prompts.lock().unwrap().len()
+    }
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !condition() {
+        assert!(start.elapsed() < Duration::from_secs(60), "timeout: {what}");
+        sleep(Duration::from_millis(2));
+    }
+}
+
+fn poll_with(
+    worker: &mut LlmWorker<FakeTransport>,
+    text: &str,
+    dialect: Dialect,
+    dictionary: &MutableDictionary,
+    ignored: &IgnoredLints,
+) -> Vec<Lint> {
+    worker.lints(
+        LlmCheckRequest {
+            text,
+            local_debounce: Duration::ZERO,
+            settings: &AiSettings::default(),
+            dialect,
+            dictionary,
+        },
+        ignored,
+    )
+}
+
+fn poll(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+    poll_with(
+        worker,
+        text,
+        Dialect::American,
+        &MutableDictionary::new(),
+        &IgnoredLints::new(),
+    )
+}
+
+/// Polls `text` as if it had already stopped changing.
+fn poll_settled(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+    poll(worker, text);
+    if let Some(current) = &mut worker.current {
+        current.since -= CHECK_DEBOUNCE;
+    }
+    poll(worker, text)
+}
+
+/// Waits until the check of the current text has ended, and returns its lints.
+fn finish(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+    poll_settled(worker, text);
+    wait_until("the check ends", || {
+        let current = worker.current.as_ref().unwrap();
+        current.check.as_ref().unwrap().task.is_finished()
+    });
+    poll(worker, text)
+}
+
+#[test]
+fn returns_the_fix_and_its_reason() {
+    let transport = FakeTransport::default();
+    let lints = finish(&mut transport.worker(), YESTERDAY);
+
+    assert_eq!(lints.len(), 1);
+    assert_eq!(lints[0].span, Span::new(13, 15));
+    assert_eq!(lints[0].message, "Yesterday requires past tense.");
+    assert_eq!(transport.requests(), 1);
+}
+
+#[test]
+fn waits_until_the_text_stops_changing() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    poll(&mut worker, YESTERDAY);
+    poll(&mut worker, YESTERDAY);
+    assert!(worker.current.as_ref().unwrap().check.is_none());
+
+    poll_settled(&mut worker, YESTERDAY);
+    assert!(worker.current.as_ref().unwrap().check.is_some());
+}
+
+#[test]
+fn turning_ai_off_aborts_the_request_and_sends_nothing_more() {
+    let transport = FakeTransport::slow();
+    let mut worker = transport.worker();
+    poll_settled(&mut worker, YESTERDAY);
+    wait_until("the request starts", || transport.requests() == 1);
+
+    let settings = AiSettings {
+        enabled: false,
+        ..AiSettings::default()
+    };
+    let lints = worker.lints(
+        LlmCheckRequest {
+            text: YESTERDAY,
+            local_debounce: Duration::ZERO,
+            settings: &settings,
+            dialect: Dialect::American,
+            dictionary: &MutableDictionary::new(),
+        },
+        &IgnoredLints::new(),
+    );
+
+    assert!(lints.is_empty());
+    assert!(worker.current.is_none());
+    wait_until("the request is aborted", || {
+        transport.aborted.load(Ordering::SeqCst) == 1
+    });
+}
+
+#[test]
+fn long_texts_are_not_sent() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    poll_settled(
+        &mut worker,
+        &YESTERDAY.repeat(MAX_TEXT_BYTES / YESTERDAY.len() + 1),
+    );
+    assert!(worker.current.is_none());
+}
+
+#[test]
+fn a_success_makes_failed_texts_eligible_again() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    transport.fails.store(true, Ordering::SeqCst);
+    finish(&mut worker, YESTERDAY);
+
+    transport.fails.store(false, Ordering::SeqCst);
+    finish(&mut worker, TODAY);
+    assert_eq!(finish(&mut worker, YESTERDAY).len(), 1);
+}
+
+#[test]
+fn text_is_checked_after_a_missing_key_is_added() {
+    let transport = FakeTransport {
+        no_key: Arc::new(AtomicBool::new(true)),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    assert!(finish(&mut worker, YESTERDAY).is_empty());
+
+    transport.no_key.store(false, Ordering::SeqCst);
+    // Opening the settings and returning to the editor cancels the current check.
+    worker.cancel();
+    assert_eq!(finish(&mut worker, YESTERDAY).len(), 1);
+}
+
+#[test]
+fn failed_texts_are_not_sent_again_when_switching_editors() {
+    let transport = FakeTransport {
+        fails: Arc::new(AtomicBool::new(true)),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    for _ in 0..5 {
+        assert!(finish(&mut worker, YESTERDAY).is_empty());
+        worker.cancel();
+        assert!(finish(&mut worker, TODAY).is_empty());
+    }
+    assert_eq!(transport.requests(), 2);
+}
+
+#[test]
+fn the_request_uses_the_dialect_and_the_user_dictionary() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let mut dictionary = MutableDictionary::new();
+    dictionary.append_word_str("Jira", DictWordMetadata::default());
+    let text = "Jira is a helpful project.";
+    let ignored = IgnoredLints::new();
+    poll_with(&mut worker, text, Dialect::British, &dictionary, &ignored);
+    worker.current.as_mut().unwrap().since -= CHECK_DEBOUNCE;
+    poll_with(&mut worker, text, Dialect::British, &dictionary, &ignored);
+    wait_until("the request starts", || transport.requests() == 1);
+
+    let (system, user) = transport.prompts.lock().unwrap()[0].clone();
+    assert!(system.contains("British English"));
+    assert!(user.contains("These words are correct; keep them unchanged: Jira."));
+}
+
+#[test]
+fn new_text_aborts_the_old_request_and_never_shows_its_results() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(200),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    poll_settled(&mut worker, YESTERDAY);
+    wait_until("the request starts", || transport.requests() == 1);
+
+    let lints = finish(&mut worker, TODAY);
+    assert_eq!(lints.len(), 1);
+    assert_eq!(lints[0].message, "The subject is plural.");
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 1);
+    assert_eq!(transport.finished.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn cancel_aborts_the_request() {
+    let transport = FakeTransport::slow();
+    let mut worker = transport.worker();
+    poll_settled(&mut worker, YESTERDAY);
+    wait_until("the request starts", || transport.requests() == 1);
+
+    worker.cancel();
+    wait_until("the request is aborted", || {
+        transport.aborted.load(Ordering::SeqCst) == 1
+    });
+}
+
+#[test]
+fn alternating_editors_both_get_lints_with_one_request_each() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    for _ in 0..3 {
+        assert_eq!(finish(&mut worker, YESTERDAY)[0].span, Span::new(13, 15));
+        assert_eq!(finish(&mut worker, TODAY)[0].span, Span::new(11, 15));
+        worker.cancel();
+    }
+    assert_eq!(transport.requests(), 2);
+}
+
+#[test]
+fn only_new_sentences_are_sent() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    finish(&mut worker, YESTERDAY);
+    let lints = finish(&mut worker, &format!("{YESTERDAY} {TODAY}"));
+
+    assert_eq!(lints.len(), 2);
+    let prompts = transport.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(!prompts[1].1.contains(YESTERDAY));
+}
+
+#[test]
+fn ignored_lints_are_hidden() {
+    let mut worker = FakeTransport::default().worker();
+    let lints = finish(&mut worker, YESTERDAY);
+    let mut ignored = IgnoredLints::new();
+    // The same document as the popup builds when the user ignores a lint.
+    ignored.ignore_lint(
+        &lints[0],
+        &Document::new_markdown_default_curated(YESTERDAY),
+    );
+
+    let lints = poll_with(
+        &mut worker,
+        YESTERDAY,
+        Dialect::American,
+        &MutableDictionary::new(),
+        &ignored,
+    );
+    assert!(lints.is_empty());
+}
+
+#[test]
+fn merge_drops_ai_lints_that_overlap_local_lints() {
+    let lint = |start, end| Lint {
+        span: Span::new(start, end),
+        lint_kind: LintKind::Grammar,
+        ..Lint::default()
+    };
+    let mut organized = BTreeMap::from([("Local".to_owned(), vec![lint(5, 7)])]);
+    merge_llm_lints(&mut organized, vec![lint(4, 6), lint(9, 11)]);
+
+    assert_eq!(organized["Local"], [lint(5, 7)]);
+    assert_eq!(organized[LLM_ORIGIN_TAG], [lint(9, 11)]);
+}
