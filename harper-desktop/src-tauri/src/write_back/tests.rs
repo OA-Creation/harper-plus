@@ -24,7 +24,10 @@ enum Op {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Change {
     TypeKey,
+    /// A key without text, such as the input source shortcut.
+    PressShortcut,
     FocusOther,
+    BecomePassword,
     MoveCaret,
     EditText,
 }
@@ -36,6 +39,7 @@ struct App {
     selection: (usize, usize),
     keys: Vec<String>,
     focus_moved: bool,
+    is_password: bool,
     keyboard_used: bool,
     ops: Vec<Op>,
     change: Option<(usize, Change)>,
@@ -86,6 +90,8 @@ impl App {
                 self.keyboard_used = true;
                 self.insert("X");
             }
+            Change::PressShortcut => self.keyboard_used = true,
+            Change::BecomePassword => self.is_password = true,
             Change::FocusOther => self.focus_moved = true,
             Change::MoveCaret => self.selection = (2, 2),
             Change::EditText => self.text.extend(" more".encode_utf16()),
@@ -139,11 +145,9 @@ impl Editor for Fake {
             false => Ok(()),
         }
     }
-    fn keyboard_unchanged(&self) -> bool {
-        !self.0.borrow().keyboard_used
-    }
     fn check_focus(&self) -> TextResult<()> {
-        match self.op(Op::Focus).focus_moved {
+        let app = self.op(Op::Focus);
+        match app.focus_moved || app.is_password {
             true => Err("focus".into()),
             false => Ok(()),
         }
@@ -305,6 +309,7 @@ fn a_change_at_any_moment_stops_all_later_writes() {
         for (change, sees) in [
             (Change::TypeKey, Op::Guard),
             (Change::FocusOther, Op::Focus),
+            (Change::BecomePassword, Op::Focus),
             (Change::MoveCaret, Op::Range),
             (Change::EditText, Op::Read),
         ] {
@@ -328,6 +333,10 @@ fn a_change_at_any_moment_stops_all_later_writes() {
                         !later[seen..].contains(&Op::Write),
                         "{path:?} {change:?} before call {at}: {later:?}"
                     );
+                    if change == Change::BecomePassword {
+                        let reads = |op: &Op| matches!(op, Op::Read | Op::SelectedText);
+                        assert!(!later[seen..].iter().any(reads), "{path:?} read at {at}");
+                    }
                 }
             }
         }
@@ -382,4 +391,36 @@ fn pausing_before_the_keys_restores_the_selection() {
     assert_eq!(app.0.borrow().selection, (4, 6));
     assert_eq!(app.0.borrow().writes(), 0);
     assert_eq!(app.text(), TEXT);
+}
+
+/// Otherwise the word stays selected and the next key replaces it.
+#[test]
+fn a_cancelled_write_restores_only_its_own_selection_in_the_same_editor() {
+    let clean = Fake::new(TEXT);
+    write(&clean, Path::Native, &two_fixes()).unwrap();
+    let calls = clean.0.borrow().ops.len();
+    let word = (14, 21);
+    for (change, expected) in [
+        (Change::PressShortcut, (4, 6)),
+        (Change::MoveCaret, (2, 2)),
+        (Change::FocusOther, word),
+        (Change::BecomePassword, word),
+    ] {
+        let mut cancelled = 0;
+        for at in 0..calls {
+            let app = Fake::with(TEXT, |app| {
+                app.selection = (4, 6);
+                app.change = Some((at, change));
+            });
+            let result = write(&app, Path::Native, &two_fixes());
+            let app = app.0.borrow();
+            if app.ops.contains(&Op::Select) && app.writes() == 0 {
+                assert!(result.is_err());
+                assert_eq!(app.text(), TEXT);
+                assert_eq!(app.selection, expected, "{change:?} before call {at}");
+                cancelled += 1;
+            }
+        }
+        assert!(cancelled > 0, "{change:?}");
+    }
 }

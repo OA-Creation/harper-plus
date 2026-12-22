@@ -28,8 +28,7 @@ pub trait Editor: Clone + 'static {
 
     /// Fails when the input source changed or a key was pressed since the capture.
     fn check_guard(&self) -> TextResult<()>;
-    fn keyboard_unchanged(&self) -> bool;
-    /// Fails when another app or element has the focus.
+    /// Fails when another app or element has the focus, or the editor may now be a password field.
     fn check_focus(&self) -> TextResult<()>;
     /// Like `check_focus`, but `false` while the focus still returns from the Harper popup.
     fn focus_ready(&self, activate: bool) -> TextResult<bool>;
