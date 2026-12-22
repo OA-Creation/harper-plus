@@ -65,6 +65,8 @@ export interface AiSettings {
 	provider: AiProvider;
 	service_address: string;
 	model: string;
+	/** How much the model thinks. Without it, the service decides. */
+	level?: string;
 	enabled: boolean;
 }
 

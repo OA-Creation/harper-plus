@@ -46,6 +46,8 @@ pub struct State {
     paused_until: Option<Instant>,
     failures: u32,
     next_start: Option<Instant>,
+    /// The levels that the service refused for this model.
+    pub rejected_levels: Vec<String>,
 }
 
 impl State {
@@ -90,8 +92,24 @@ impl AiClient {
         self.bucket().lock().await.usage
     }
 
-    // Serialize requests per provider and model. A cancelled future releases the lock.
+    /// Whether the service refused the level of this client. Requests then go without one.
+    pub async fn level_rejected(&self) -> bool {
+        let Some(level) = &self.level else {
+            return false;
+        };
+        self.bucket().lock().await.rejected_levels.contains(level)
+    }
+
     pub async fn limited(&self, request: RequestBuilder) -> Result<Value, Failure> {
+        self.limited_at(request, None).await
+    }
+
+    // Serialize requests per provider and model. A cancelled future releases the lock.
+    async fn limited_at(
+        &self,
+        request: RequestBuilder,
+        level: Option<&str>,
+    ) -> Result<Value, Failure> {
         let bucket = self.bucket();
         let mut state = bucket.lock().await;
         if state
@@ -104,7 +122,7 @@ impl AiClient {
             tokio::time::sleep_until(start).await;
         }
         state.next_start = Some(Instant::now() + Duration::from_millis(250));
-        let value = self.send(request, &mut state).await?;
+        let value = self.send(request, level, &mut state).await?;
         state.usage.record(&value["usage"]);
         Ok(value)
     }
@@ -176,13 +194,21 @@ pub fn undated(name: &str) -> &str {
 
 impl Transport for AiClient {
     async fn complete(&self, system: &str, user: &str) -> Result<String, Error> {
-        let (path, body) = self.body(system, user);
-        let request = http_client()
-            .map_err(|e| self.error(e))?
-            .post(self.service.endpoint(path))
-            .json(&body);
-        self.limited(request)
-            .await
+        let http = http_client().map_err(|e| self.error(e))?;
+        let send = |level| {
+            let (path, body) = self.body(system, user, level);
+            let request = http.post(self.service.endpoint(path)).json(&body);
+            self.limited_at(request, level)
+        };
+        let mut level = self.level.as_deref();
+        if self.level_rejected().await {
+            level = None;
+        }
+        let mut result = send(level).await;
+        if level.is_some() && result == Err(Failure::Request) && self.level_rejected().await {
+            result = send(None).await;
+        }
+        result
             .and_then(|v| self.parse(&v))
             .map_err(|e| self.error(e))
     }

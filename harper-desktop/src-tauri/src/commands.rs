@@ -1,7 +1,7 @@
 //! This module centralizes all the Rust commands to be made available to the JavaScript
 //! environment. Use [`application_message_handler`] to load them into the Tauri runtime.
 
-use crate::config::{AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
+use crate::config::{AiChoice, AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
 use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
@@ -12,12 +12,13 @@ use base64::{Engine as _, engine::general_purpose};
 use harper_ai_client::ModelCheck;
 #[cfg(target_os = "macos")]
 use harper_ai_client::{AiClient, ApiKey, KeyStore, Keychain};
-use harper_ai_client::{Provider as AiClientProvider, Service};
+use harper_ai_client::{Provider as AiClientProvider, Service, is_level};
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints,
     linting::FlatConfig,
     spell::{Dictionary, MutableDictionary},
 };
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use tauri::ipc::Invoke;
 use tauri::{Emitter, Manager, Runtime, State};
@@ -53,6 +54,7 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         get_integrations,
         get_ai_settings,
         set_ai_settings,
+        get_ai_choice,
         #[cfg(target_os = "macos")]
         get_ai_key_configured,
         #[cfg(target_os = "macos")]
@@ -465,15 +467,52 @@ async fn set_ai_settings(
     if ai_settings.model.is_empty() {
         return Err("Enter a model name.".to_owned());
     }
+    ai_settings.level = ai_settings.level.filter(|level| is_level(level));
     ai_service(&ai_settings)?;
 
     let mut config = config.lock().await;
+    let choices = remembered_choices(&config.ai_choices, [&config.ai_settings, &ai_settings]);
     let previous = std::mem::replace(&mut config.ai_settings, ai_settings);
+    let previous_choices = std::mem::replace(&mut config.ai_choices, choices);
     if let Err(error) = config.save_to_system().await {
         config.ai_settings = previous;
+        config.ai_choices = previous_choices;
         return Err(error.to_string());
     }
     Ok(())
+}
+
+fn remembered_choices<'a>(
+    choices: &BTreeMap<String, AiChoice>,
+    used: impl IntoIterator<Item = &'a AiSettings>,
+) -> BTreeMap<String, AiChoice> {
+    let mut choices = choices.clone();
+    for settings in used {
+        if let Ok(service) = ai_service(settings) {
+            choices.insert(service.account(), settings.into());
+        }
+    }
+    choices
+}
+
+/// The model and level last used with a service, or `None` if it was never used.
+#[tauri::command]
+async fn get_ai_choice(
+    provider: AiProvider,
+    service_address: String,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<Option<AiChoice>, String> {
+    let service = ai_service(&AiSettings {
+        provider,
+        service_address,
+        ..AiSettings::default()
+    })?;
+    Ok(config
+        .lock()
+        .await
+        .ai_choices
+        .get(&service.account())
+        .cloned())
 }
 
 #[cfg(target_os = "macos")]
@@ -766,8 +805,9 @@ fn search_apps(
 
 #[cfg(test)]
 mod tests {
-    use super::ai_service_for_key;
+    use super::{ai_service, ai_service_for_key, remembered_choices};
     use crate::config::{AiProvider, AiSettings};
+    use std::collections::BTreeMap;
 
     #[test]
     fn a_key_is_only_accepted_for_the_saved_service() {
@@ -784,5 +824,31 @@ mod tests {
         );
         assert!(account(AiProvider::Anthropic, "https://api.anthropic.com").is_err());
         assert!(account(AiProvider::OpenAiCompatible, "http://127.0.0.1:8080").is_err());
+    }
+
+    #[test]
+    fn each_service_keeps_its_own_model_and_level() {
+        let first = AiSettings {
+            level: Some("low".to_owned()),
+            ..AiSettings::default()
+        };
+        let second = AiSettings {
+            provider: AiProvider::OpenAiCompatible,
+            service_address: "https://ai.example.com/v1".to_owned(),
+            model: "writer-model".to_owned(),
+            ..AiSettings::default()
+        };
+        let changed = AiSettings {
+            model: "other-model".to_owned(),
+            ..second.clone()
+        };
+        let account = |settings| ai_service(settings).unwrap().account();
+
+        let choices = remembered_choices(&BTreeMap::new(), [&first, &second]);
+        let choices = remembered_choices(&choices, [&second, &changed]);
+
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[&account(&first)], (&first).into());
+        assert_eq!(choices[&account(&second)], (&changed).into());
     }
 }

@@ -657,6 +657,7 @@ fn fetch_highlighter_config(
         Ok(Config {
             input_source_ids: client.get_input_source_ids().await?,
             ai_settings,
+            ai_choices: Default::default(),
             weirpacks: client.get_weirpacks().await?,
             dialect,
             mutable_dictionary,
