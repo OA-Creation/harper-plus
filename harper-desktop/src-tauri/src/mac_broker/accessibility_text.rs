@@ -5,8 +5,8 @@ use accessibility::{Error, TreeVisitor, TreeWalker, TreeWalkerFlow};
 use accessibility_sys::{
     AXUIElementCopyParameterizedAttributeValue, AXValueCreate, AXValueGetType, AXValueGetValue,
     AXValueRef, kAXBoundsForRangeParameterizedAttribute, kAXErrorIllegalArgument, kAXErrorNoValue,
-    kAXErrorParameterizedAttributeUnsupported, kAXErrorSuccess, kAXValueTypeCFRange,
-    kAXValueTypeCGRect,
+    kAXErrorParameterizedAttributeUnsupported, kAXErrorSuccess, kAXSecureTextFieldSubrole,
+    kAXValueTypeCFRange, kAXValueTypeCGRect,
 };
 use core::{ffi::c_void, mem::MaybeUninit};
 use core_foundation::base::{CFRange, CFType, TCFType};
@@ -152,12 +152,17 @@ pub struct RectCollector<'a> {
     expected_rect_count: Cell<usize>,
     read_failed: Cell<bool>,
     lint_text: RefCell<&'a mut LintCallback<'a>>,
+    checking_allowed: &'a dyn Fn() -> bool,
 }
 
 impl TreeVisitor for RectCollector<'_> {
     fn enter_element(&self, element: &AXUIElement) -> TreeWalkerFlow {
-        if !is_supported_text_element(element) {
+        if !is_supported_text_element(element) || is_password_field(element) {
             return TreeWalkerFlow::Continue;
+        }
+        // Finding the editor can take long enough for the user to switch input sources.
+        if !(self.checking_allowed)() {
+            return TreeWalkerFlow::Exit;
         }
 
         let Some(guard) = super::text_handler::WriteGuard::capture() else {
@@ -174,6 +179,10 @@ impl TreeVisitor for RectCollector<'_> {
             self.read_failed.set(true);
             return TreeWalkerFlow::Continue;
         };
+        if !(self.checking_allowed)() {
+            self.read_failed.set(false);
+            return TreeWalkerFlow::Exit;
+        }
         if (self.changed_editor.borrow_mut())(element) {
             self.read_failed.set(false);
             return TreeWalkerFlow::Exit;
@@ -237,6 +246,7 @@ impl<'a> RectCollector<'a> {
         bundle_id: Arc<str>,
         handler: Arc<dyn TextHandler>,
         changed_editor: &'a mut dyn FnMut(&AXUIElement) -> bool,
+        checking_allowed: &'a dyn Fn() -> bool,
     ) -> Self {
         Self {
             focused,
@@ -248,6 +258,7 @@ impl<'a> RectCollector<'a> {
             expected_rect_count: Cell::new(0),
             read_failed: Cell::new(false),
             lint_text: RefCell::new(lint_text),
+            checking_allowed,
         }
     }
 
@@ -269,6 +280,12 @@ pub fn is_supported_text_element(el: &AXUIElement) -> bool {
     }
 
     false
+}
+
+/// Returns whether an element is a password field, which Harper must never read.
+fn is_password_field(el: &AXUIElement) -> bool {
+    el.subrole()
+        .is_ok_and(|subrole| subrole == kAXSecureTextFieldSubrole)
 }
 
 /// Returns whether an AX role represents editable text supported by the highlighter.
