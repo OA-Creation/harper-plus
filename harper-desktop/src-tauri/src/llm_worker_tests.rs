@@ -350,20 +350,19 @@ fn merge_drops_ai_lints_that_overlap_local_lints() {
 fn fix_all_waits_for_a_running_check_but_not_for_a_failed_one() {
     let transport = FakeTransport::default();
     let mut worker = transport.worker();
-    let ignored = IgnoredLints::new();
     let text = "We was late for the train.";
-    let checked = |worker: &mut LlmWorker<FakeTransport>| match worker.fix_state(text, &ignored) {
-        LlmState::Available { sentences, .. } => Some(sentences[0].checked),
+    let checked = |worker: &LlmWorker<FakeTransport>| match worker.fix_state(text) {
+        LlmState::Available { sentences } => Some(sentences[0].checked),
         LlmState::Unavailable => None,
     };
 
-    assert_eq!(checked(&mut worker), None);
+    assert_eq!(checked(&worker), None);
     poll(&mut worker, text);
-    assert_eq!(checked(&mut worker), Some(false));
+    assert_eq!(checked(&worker), Some(false));
     finish(&mut worker, text);
-    assert_eq!(checked(&mut worker), Some(true));
+    assert_eq!(checked(&worker), Some(true));
     worker.cancel();
-    assert_eq!(checked(&mut worker), None);
+    assert_eq!(checked(&worker), None);
 }
 
 #[test]
@@ -375,10 +374,28 @@ fn fix_all_does_not_wait_for_a_failed_request() {
 
     finish(&mut worker, text);
 
-    let LlmState::Available { sentences, lints } = worker.fix_state(text, &IgnoredLints::new())
-    else {
+    let LlmState::Available { sentences } = worker.fix_state(text) else {
         panic!("expected the AI state");
     };
     assert!(sentences[0].checked);
-    assert!(lints.is_empty());
+}
+
+#[test]
+fn fix_all_waits_until_a_new_result_is_shown() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let checked = |worker: &LlmWorker<FakeTransport>| match worker.fix_state(YESTERDAY) {
+        LlmState::Available { sentences } => sentences[0].checked,
+        LlmState::Unavailable => panic!("expected the AI state"),
+    };
+
+    poll_settled(&mut worker, YESTERDAY);
+    wait_until("the check ends", || {
+        let current = worker.current.as_ref().unwrap();
+        current.check.as_ref().unwrap().task.is_finished()
+    });
+    assert!(!checked(&worker));
+
+    assert_eq!(poll(&mut worker, YESTERDAY).len(), 1);
+    assert!(checked(&worker));
 }
