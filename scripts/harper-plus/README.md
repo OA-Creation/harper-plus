@@ -29,7 +29,7 @@ name="harper-test-$(date +%Y%m%d-%H%M%S)"
 mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name" "$app"
 ```
 
-默认冒烟用临时克隆，在客体中预置旧配置，复制并运行 Harper，检查进程，保存 `smoke.png` 后关机删除。核对截图中 Harper 的引导页。每次使用新名字。脚本只清理自己成功克隆的实例。退出、Ctrl-C 或 SSH 失败也会触发清理，机器断电等情况需核对调度器和残留克隆。
+默认冒烟用临时克隆，在客体中预置旧配置、让菜单栏时钟显示秒数（画面静止时 VNC 截图会超时），复制并运行 Harper，检查进程，保存 `smoke.png` 后关机删除。核对截图中 Harper 的引导页。每次使用新名字。脚本只清理自己成功克隆的实例。退出、Ctrl-C 或 SSH 失败也会触发清理，机器断电等情况需核对调度器和残留克隆。
 
 ### 完整验收
 
@@ -40,19 +40,19 @@ mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name
 | `shot` | 等待并重新截图 |
 | `click 200 300`、`move 200 300` | 用截图像素坐标点击或悬停 |
 | `scroll down`、`scroll up` | 滚动一步 |
-| `key meta-a backspace` | 顺序发送组合键、单键 |
+| `key alt-a backspace` | 顺序发送组合键、单键。Tart 的 VNC 里 `alt-` 是 Command，`meta-` 是 Option |
 | `type abc`、`paste http://127.0.0.1:18761` | 逐键输入或通过客体剪贴板粘贴 |
 | `local`、`ai`、`pinyin` | 逐键输入指定样例，不按回车 |
 | `open ax`、`open text`、`open harper` | 打开辅助功能、TextEdit、Harper |
 | `open wechat`、`open chrome`、`open claude`、`open discord`、`open code` | 打开官网下载页 |
 | `open field` | 在 Chrome 中打开客体本地的空文本框 |
-| `pass 观察结果`、`fail 具体原因` | 保存本项截图和判定到 `report.txt`，进入下一项 |
+| `pass 观察结果`、`fail 具体原因`、`skip 原因` | 保存本项截图和判定到 `report.txt`，进入下一项。`skip` 记为“未验证”（未测） |
 
 1. 在引导页完成设置，在 Harper 通用页确认美式英语、300 毫秒和仅 ABC 勾选。首次保存后脚本核对这些字段和全部 33 个合成集成的 ID、顺序及开关。不要直接改配置来触发保存。
-2. 仅在客体系统设置界面授予 Harper 辅助功能权限，确认服务运行。通过 `open wechat` 下载安装微信输入法并启用。遇到需要未知密码的操作就记录阻塞，勿绕过权限。关闭 TextEdit 自带的自动纠错和拼写标线，使用空白纯文本文档。切微信输入法后用 `pinyin`，截图需同时显示候选窗和未提交拼音，检查没有 Harper 红线。
+2. 仅在客体系统设置界面授予 Harper 辅助功能权限，确认服务运行。通过 `open wechat` 下载安装微信输入法并启用。授予权限要输入虚拟机的管理员密码，脚本没有免密码的做法。不知道密码时不要猜，也不要绕过权限：划线、弹窗、“全部修复”和写回（`wechat` 到 `alternative` 各项）都用 `skip 原因` 记“未测”。其他需要未知密码的操作同样记录阻塞。关闭 TextEdit 自带的自动纠错和拼写标线，使用空白纯文本文档。切微信输入法后用 `pinyin`，截图需同时显示候选窗和未提交拼音，检查没有 Harper 红线。
 3. 切回 ABC 并清空，输入 `local`。逐个核对 has、a、i、recieve。保持原文，取消勾选 ABC 后回到文档检查标线消失，再勾选并检查恢复。
 4. 只在客体中选 Anthropic，先设置地址 `http://127.0.0.1:18761`，确认后填测试占位词 `fixture`，模型选 `claude-haiku-5-5`。不使用真实凭据。输入 `ai`，悬停 go，核对 went 和 “Yesterday requires the simple past.”。脚本检查 Messages 路径、请求头、模型和正文。点建议，再恢复原句验证 Fix all 预览、取消、重新预览并确认。
-5. 在 TextEdit、Chrome（`open field`）、Claude、Discord 分别输入 `local`，点 receive。确认没有提交、没有新增换行，输入 `pass no-submit 观察结果`。Chrome 专用表单记录原文、修改及回车或提交事件。其他应用人工检查未发送状态。只用隔离测试环境，勿登录个人账户或发送消息。无法安装或使用时输入 `skip 原因`，记录为未验证。VS Code 单独选测，不能代替 Claude。
+5. 在 TextEdit、Chrome（`open field`）、Claude、Discord 分别输入 `local`，点 receive。确认没有提交、没有新增换行，输入 `pass no-submit 观察结果`。Chrome 专用表单记录原文、修改及回车或提交事件。其他应用人工检查未发送状态。只用隔离测试环境，勿登录个人账户或发送消息。无法安装或使用时输入 `skip 原因`。VS Code 单独选测，不能代替 Claude。
 
 对单处修复、取消、确认及各应用写回，在提交 `pass` 前保持编辑区聚焦。脚本先截图，再在客体内核对前台应用的实际 bundle ID，全选复制核对完整文本（含末尾换行）。任一自动核对失败会覆盖手工通过判定。全部完成后若有失败项或必测项未验证则以非零状态退出。截图和报告仅保存在本地，勿在观察结果中输入敏感内容。
 
