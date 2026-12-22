@@ -17,6 +17,7 @@ use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
 type PlanFixAll = Box<dyn FnMut(&str, &[VisibleLint]) -> FixAllPlan>;
+type SendChecks = Box<dyn FnMut()>;
 type CancelChecks = Box<dyn FnMut()>;
 type IgnoreLint = Box<dyn FnMut(&Lint, &Document)>;
 type AddToDictionary = Box<dyn FnMut(&str)>;
@@ -39,6 +40,7 @@ impl Highlighter {
         os_broker: impl OsBroker + 'static,
         lint_text: impl FnMut(&str, &str) -> BTreeMap<String, Vec<Lint>> + 'static,
         plan_fix_all: impl FnMut(&str, &[VisibleLint]) -> FixAllPlan + 'static,
+        send_checks: impl FnMut() + 'static,
         cancel_checks: impl FnMut() + 'static,
         ignore_lint: impl FnMut(&Lint, &Document) + 'static,
         add_to_dictionary: impl FnMut(&str) + 'static,
@@ -48,6 +50,7 @@ impl Highlighter {
     ) -> Result<Self, Error> {
         let lint_text: LintText = Box::new(lint_text);
         let plan_fix_all: PlanFixAll = Box::new(plan_fix_all);
+        let send_checks: SendChecks = Box::new(send_checks);
         let cancel_checks: CancelChecks = Box::new(cancel_checks);
         let ignore_lint: IgnoreLint = Box::new(ignore_lint);
         let add_to_dictionary: AddToDictionary = Box::new(add_to_dictionary);
@@ -61,6 +64,7 @@ impl Highlighter {
                 WindowManagerCallbacks {
                     lint_text,
                     plan_fix_all,
+                    send_checks,
                     cancel_checks,
                     ignore_lint,
                     add_to_dictionary,

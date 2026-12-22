@@ -9,7 +9,6 @@ use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 use winit::window::WindowId;
 
 use super::AddToDictionary;
-use super::CancelChecks;
 use super::DisableRule;
 use super::Error;
 use super::IgnoreLint;
@@ -18,6 +17,7 @@ use super::PlanFixAll;
 use super::RefreshConfig;
 use super::render_state::{HitTarget, RenderState};
 use super::window::Window;
+use super::{CancelChecks, SendChecks};
 use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
@@ -67,6 +67,7 @@ pub struct WindowManager {
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
     plan_fix_all: PlanFixAll,
+    send_checks: SendChecks,
     cancel_checks: CancelChecks,
     ignore_lint: IgnoreLint,
     add_to_dictionary: AddToDictionary,
@@ -79,6 +80,8 @@ pub struct WindowManagerCallbacks {
     pub lint_text: LintText,
     /// Plans "Fix all" for the text of the open popup.
     pub plan_fix_all: PlanFixAll,
+    /// Sends the background checks prepared by earlier reads.
+    pub send_checks: SendChecks,
     /// Stops background checks because no editor can be linted now.
     pub cancel_checks: CancelChecks,
     pub ignore_lint: IgnoreLint,
@@ -108,6 +111,7 @@ impl WindowManager {
             os_broker,
             lint_text: callbacks.lint_text,
             plan_fix_all: callbacks.plan_fix_all,
+            send_checks: callbacks.send_checks,
             cancel_checks: callbacks.cancel_checks,
             ignore_lint: callbacks.ignore_lint,
             add_to_dictionary: callbacks.add_to_dictionary,
@@ -145,6 +149,7 @@ impl WindowManager {
             WindowManagerCallbacks {
                 lint_text: self.lint_text,
                 plan_fix_all: self.plan_fix_all,
+                send_checks: self.send_checks,
                 cancel_checks: self.cancel_checks,
                 ignore_lint: self.ignore_lint,
                 add_to_dictionary: self.add_to_dictionary,
@@ -215,6 +220,7 @@ struct WindowManagerApp {
     render_state: RenderState,
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
+    send_checks: SendChecks,
     cancel_checks: CancelChecks,
     last_config_poll: Instant,
     next_os_poll: Instant,
@@ -250,6 +256,7 @@ impl WindowManagerApp {
             ),
             os_broker,
             lint_text: callbacks.lint_text,
+            send_checks: callbacks.send_checks,
             cancel_checks: callbacks.cancel_checks,
             last_config_poll: Instant::now(),
             next_os_poll: Instant::now(),
@@ -451,6 +458,11 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
             self.error = Some(error);
             event_loop.exit();
             return;
+        }
+        // The input source was checked again just above. A text waits for longer than a switch takes
+        // to be reported before it is prepared, so a switch before the text was read is known here.
+        if !self.overlays_hidden {
+            (self.send_checks)();
         }
 
         #[cfg(target_os = "macos")]

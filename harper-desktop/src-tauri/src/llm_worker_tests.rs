@@ -92,6 +92,19 @@ fn poll_with(
     dictionary: &MutableDictionary,
     ignored: &IgnoredLints,
 ) -> Vec<Lint> {
+    let lints = read_with(worker, text, dialect, dictionary, ignored);
+    worker.send();
+    lints
+}
+
+/// Reads the text without starting its check.
+fn read_with(
+    worker: &mut LlmWorker<FakeTransport>,
+    text: &str,
+    dialect: Dialect,
+    dictionary: &MutableDictionary,
+    ignored: &IgnoredLints,
+) -> Vec<Lint> {
     worker.lints(
         LlmCheckRequest {
             text,
@@ -381,4 +394,49 @@ fn fix_all_does_not_wait_for_a_failed_request() {
     };
     assert!(sentences[0].checked);
     assert!(lints.is_empty());
+}
+
+/// Reads `text` after it stopped changing, which prepares its check.
+fn prepare(worker: &mut LlmWorker<FakeTransport>, text: &str) {
+    for _ in 0..2 {
+        read_with(
+            worker,
+            text,
+            Dialect::American,
+            &MutableDictionary::new(),
+            &IgnoredLints::new(),
+        );
+        worker.current.as_mut().unwrap().since -= CHECK_DEBOUNCE;
+    }
+    assert!(worker.current.as_ref().unwrap().prepared);
+}
+
+#[test]
+fn reading_alone_never_sends() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    prepare(&mut worker, YESTERDAY);
+    assert!(worker.current.as_ref().unwrap().check.is_none());
+
+    worker.send();
+    wait_until("the request is sent", || transport.requests() == 1);
+}
+
+#[test]
+fn a_switch_or_new_settings_before_sending_stop_the_request() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    prepare(&mut worker, YESTERDAY);
+    worker.cancel();
+    worker.send();
+    assert!(worker.current.is_none());
+
+    prepare(&mut worker, YESTERDAY);
+    worker.unprepare();
+    worker.send();
+    assert!(worker.current.as_ref().unwrap().check.is_none());
+
+    prepare(&mut worker, YESTERDAY);
+    worker.send();
+    wait_until("the request is sent", || transport.requests() == 1);
 }

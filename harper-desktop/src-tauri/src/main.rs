@@ -54,6 +54,8 @@ mod debounce;
 mod desktop_updater;
 pub mod highlighter;
 pub mod highlighter_service;
+#[cfg(any(target_os = "macos", test))]
+mod latest_source;
 pub mod lint_kind_color;
 mod os_broker;
 #[cfg(any(target_os = "macos", test))]
@@ -131,6 +133,10 @@ pub fn main() {
     match args.command {
         Some(Command::Highlighter { no_parent }) => run_highlighter(!no_parent),
         Some(Command::PopupDebug) => popup_debug(),
+        #[cfg(target_os = "macos")]
+        Some(Command::InputSourceWatcher) => mac_broker::input_source::run_watcher(),
+        #[cfg(not(target_os = "macos"))]
+        Some(Command::InputSourceWatcher) => eprintln!("only available on macOS"),
         None => run_tauri(),
     }
 }
@@ -247,6 +253,7 @@ pub fn popup_debug() {
         |_, _| BTreeMap::new(),
         |_, _| fix_all::FixAllPlan::Wait,
         || {},
+        || {},
         |_, _| {},
         |_| {},
         |_| {},
@@ -331,7 +338,8 @@ pub fn run_highlighter(has_parent: bool) {
 
     #[cfg(target_os = "macos")]
     let broker = {
-        use mac_broker::input_source::{allows_checking, current_id};
+        use mac_broker::input_source::{allows_checking, current_id, start_watcher};
+        start_watcher();
         let snapshot = config_snapshot.clone();
         let debounce = lint_debounce_state.clone();
         let was_allowed = std::cell::Cell::new(true);
@@ -437,6 +445,9 @@ pub fn run_highlighter(has_parent: bool) {
             .fix_state(text, &fix_ignored_lints.borrow());
         fix_all::plan(text, visible, &llm)
     };
+    let send_llm_worker = llm_worker.clone();
+    let send_checks = move || send_llm_worker.borrow_mut().send();
+    let refresh_llm_worker = llm_worker.clone();
     let cancel_checks = move || llm_worker.borrow_mut().cancel();
 
     let ignore_lint = move |lint: &Lint, document: &Document| {
@@ -527,6 +538,8 @@ pub fn run_highlighter(has_parent: bool) {
                     &refresh_linter,
                 ) {
                     refresh_debounce_state.borrow_mut().pause();
+                    // The new settings may forbid sending text that was read before.
+                    refresh_llm_worker.borrow_mut().unprepare();
                     return true;
                 }
                 false
@@ -542,6 +555,7 @@ pub fn run_highlighter(has_parent: bool) {
         broker,
         lint_text,
         plan_fix_all,
+        send_checks,
         cancel_checks,
         ignore_lint,
         add_to_dictionary,

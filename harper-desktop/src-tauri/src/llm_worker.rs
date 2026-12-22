@@ -73,6 +73,8 @@ impl Drop for Check {
 struct CurrentText {
     text: String,
     since: Instant,
+    /// Whether `send` may check this text.
+    prepared: bool,
     check: Option<Check>,
     latest: Option<Checked>,
 }
@@ -114,7 +116,9 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         }
     }
 
-    /// Returns the AI lints known so far for `text`, and checks it once it stops changing.
+    /// Returns the AI lints known so far for `text`, and prepares its check once it stops changing.
+    /// Only `send` starts the check, because this runs while another app is being read, when a
+    /// switch of the input source may not be visible yet.
     ///
     /// A failed text is not sent again until the settings change or another text succeeds, so that
     /// an outage does not cause a stream of requests.
@@ -124,9 +128,9 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             return Vec::new();
         }
         self.refresh_checker(&request);
-        let Some(checker) = &self.checker else {
+        if self.checker.is_none() {
             return Vec::new();
-        };
+        }
 
         if self
             .current
@@ -136,6 +140,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             self.current = Some(CurrentText {
                 text: request.text.to_owned(),
                 since: Instant::now(),
+                prepared: false,
                 check: None,
                 latest: None,
             });
@@ -145,12 +150,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         if current.check.is_none()
             && current.since.elapsed() >= CHECK_DEBOUNCE.max(request.local_debounce)
         {
-            current.check = Some(start_check(
-                &self.runtime,
-                checker.clone(),
-                current.text.clone(),
-                self.failed_texts.clone(),
-            ));
+            current.prepared = true;
         }
         if let Some(check) = &current.check
             && let Some(checked) = check.results.try_iter().last()
@@ -164,6 +164,28 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         let mut lints = checked.lints.clone();
         ignored.remove_ignored(&mut lints, &checked.document);
         lints
+    }
+
+    /// Starts the prepared check. Call it right after confirming that checking is still allowed.
+    pub fn send(&mut self) {
+        if let Some(checker) = &self.checker
+            && let Some(current) = &mut self.current
+            && std::mem::take(&mut current.prepared)
+        {
+            current.check = Some(start_check(
+                &self.runtime,
+                checker.clone(),
+                current.text.clone(),
+                self.failed_texts.clone(),
+            ));
+        }
+    }
+
+    /// Keeps a prepared check from being sent until the text is read again.
+    pub fn unprepare(&mut self) {
+        if let Some(current) = &mut self.current {
+            current.prepared = false;
+        }
     }
 
     /// What the AI check knows about `text`, for "Fix all". A failed request leaves its sentences
