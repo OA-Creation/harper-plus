@@ -2,7 +2,9 @@
 
 use url::{Host, Url};
 mod http;
+mod pausing;
 pub use http::{AiClient, Error, Failure, ModelCheck, Transport, Usage};
+pub use pausing::PausingKeyStore;
 
 pub const KEYCHAIN_SERVICE: &str = "com.klaragraff.harper.ai";
 pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
