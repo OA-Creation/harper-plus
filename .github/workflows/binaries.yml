@@ -3,7 +3,7 @@ name: Binaries
 on:
   push:
     branches: ["master"]
-    tags: ["v*"]
+    tags: ["v*", "plus-v*"]
 
 # Grant each job only the token permissions it needs.
 permissions: {}
@@ -14,6 +14,8 @@ jobs:
     if: github.event.pull_request.draft == false
     strategy:
       matrix:
+        # Build for macOS only on release tags, not on every merge.
+        exclude: ${{ fromJSON(github.ref_type == 'tag' && '[]' || '[{"platform":{"os":"macOS-latest"}}]') }}
         platform:
           - release_for: Windows-x86_64
             os: windows-latest
