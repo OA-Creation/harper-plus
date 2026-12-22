@@ -1,0 +1,31 @@
+name: Local macOS Check
+
+# The macOS checks run on a maintainer's Mac, which records the result with
+# scripts/harper-plus/macos-check.sh. Until then, this shows them as pending.
+on:
+  push:
+    branches: ["master"]
+  # Needed to write a status on PRs from forks. Never check out or run PR code here.
+  pull_request_target:
+    branches: ["master"]
+
+permissions: {}
+
+jobs:
+  mark-pending:
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write # To add the pending status.
+    steps:
+      - name: Mark the local macOS check as pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CONTEXT: macOS (local)
+        run: |
+          recorded=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/status?per_page=100" \
+            --jq '[.statuses[] | select(.context == env.CONTEXT)] | length')
+          if [[ $recorded == 0 ]]; then
+            gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=pending \
+              -f context="$CONTEXT" -f description="Run scripts/harper-plus/macos-check.sh on a Mac"
+          fi
