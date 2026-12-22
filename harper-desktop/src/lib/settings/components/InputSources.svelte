@@ -42,7 +42,7 @@ async function refresh() {
 		error = '';
 		loading = false;
 	} catch (reason) {
-		if (request === generation) error = `无法读取输入法设置：${reason}`;
+		if (request === generation) error = `Unable to load input source (输入法) settings: ${reason}`;
 	}
 }
 
@@ -56,7 +56,7 @@ async function toggle(id: string) {
 		selected = next;
 		void refresh();
 	} catch (reason) {
-		error = `无法保存输入法设置：${reason}`;
+		error = `Unable to save input source (输入法) settings: ${reason}`;
 	} finally {
 		saving = false;
 	}
@@ -65,8 +65,8 @@ async function toggle(id: string) {
 
 {#if visible}
 	<div class="stanza">
-		<div class="eyebrow">生效输入法</div>
-		<p class="section-copy">仅在使用已勾选的输入法时检查文本。</p>
+		<div class="eyebrow">Input sources (输入法)</div>
+		<p class="section-copy">Harper checks your text only when you use an input source (输入法) that you select here.</p>
 		<div class="rows">
 			{#each sources as source (source.id)}
 				<SettingRow top>
@@ -87,9 +87,9 @@ async function toggle(id: string) {
 		{#if error}
 			<p class="result-summary" role="alert">{error}</p>
 		{:else if loading}
-			<p class="result-summary">正在读取输入法…</p>
+			<p class="result-summary">Loading input sources (输入法)…</p>
 		{:else if !sources.some((source) => selected.includes(source.id))}
-			<p class="result-summary" role="status">已暂停检查</p>
+			<p class="result-summary" role="status">Checking is paused (暂停). Select an input source (输入法) to start again.</p>
 		{/if}
 	</div>
 	<div class="divider"></div>

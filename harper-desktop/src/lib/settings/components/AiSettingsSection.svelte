@@ -55,7 +55,7 @@ async function loadKeyStatus() {
 	try {
 		keyConfigured = await Client.getAiKeyConfigured();
 	} catch (reason) {
-		error = `Unable to read API key status: ${reason}`;
+		error = `Unable to read API key (密钥) status: ${reason}`;
 	}
 }
 
@@ -110,9 +110,9 @@ async function saveApiKey() {
 		await Client.saveAiApiKey(apiKey, settings);
 		apiKey = '';
 		keyConfigured = true;
-		status = 'API key saved in Harper’s keychain.';
+		status = 'API key (密钥) saved in Harper’s keychain (钥匙串).';
 	} catch (reason) {
-		error = `Unable to save API key: ${reason}`;
+		error = `Unable to save API key (密钥): ${reason}`;
 	} finally {
 		saving = false;
 	}
@@ -125,9 +125,9 @@ async function deleteApiKey() {
 		await Client.deleteAiApiKey();
 		keyConfigured = false;
 		apiKey = '';
-		status = 'API key deleted from Harper’s keychain.';
+		status = 'API key (密钥) deleted from Harper’s keychain (钥匙串).';
 	} catch (reason) {
-		error = `Unable to delete API key: ${reason}`;
+		error = `Unable to delete API key (密钥): ${reason}`;
 	} finally {
 		saving = false;
 	}
@@ -143,7 +143,7 @@ async function checkModel() {
 		status =
 			result === 'offered'
 				? 'The service lists this model.'
-				: 'The service did not list this model. A manually entered model may still work.';
+				: 'The service does not list this model. The model name you typed may still work.';
 	} catch (reason) {
 		if (activeCheck === check) error = `Unable to check model: ${reason}`;
 	} finally {
@@ -157,12 +157,12 @@ async function checkModel() {
 	<div class="stanza">
 		<div class="eyebrow">AI checking</div>
 		<div class="warning-banner" role="note">
-			<strong>开启后，在生效输入法下打的句子会发送到所选的 AI 服务。</strong>
+			<strong>When AI checking is on, Harper sends your sentences to your AI service. This happens only while you use a selected input source (输入法).</strong>
 		</div>
 
 		<SettingRow top>
 			<strong>Enable AI checking</strong>
-			<p>AI suggestions appear alongside Harper’s local rules when a key is configured.</p>
+			<p>After you save an API key (密钥), you get AI suggestions (建议) and Harper’s own rules.</p>
 			<Toggle
 				slot="control"
 				appearance="settings"
@@ -212,7 +212,7 @@ async function checkModel() {
 		</div>
 
 		<div class="inline-row">
-			<label for="ai-api-key">API key:</label>
+			<label for="ai-api-key">API key (密钥):</label>
 			<Input
 				unstyled
 				id="ai-api-key"
@@ -229,18 +229,18 @@ async function checkModel() {
 		</div>
 		<div class="inline-row">
 			<span>Key status:</span>
-			<strong>{keyConfigured ? '已配置' : '未配置'}</strong>
+			<strong>{keyConfigured ? 'Saved' : 'Not saved'}</strong>
 			{#if keyConfigured}
 				<Button unstyled class="button danger" type="button" disabled={loading || saving || dirty} on:click={deleteApiKey}>
-					删除
+					Delete key
 				</Button>
 			{/if}
 		</div>
 
 		{#if dirty}
-			<p class="result-summary" role="status">请先保存服务设置，再填写 API 密钥。</p>
+			<p class="result-summary" role="status">First click “Save service settings”. Then enter your API key (密钥).</p>
 		{:else if !loading && !keyConfigured && !error}
-			<p class="result-summary" role="status">尚未配置 API 密钥。Harper 只使用本地规则。</p>
+			<p class="result-summary" role="status">No API key (密钥) is saved. Harper uses only its own rules on your computer.</p>
 		{/if}
 		{#if error}
 			<p class="result-summary" role="alert">{error}</p>

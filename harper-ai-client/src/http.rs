@@ -37,19 +37,31 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = match self.provider {
             Provider::Anthropic => "Anthropic",
-            Provider::OpenAiCompatible => "OpenAI 兼容服务",
+            Provider::OpenAiCompatible => "OpenAI-compatible service",
         };
         let hint = match self.kind {
-            Failure::Credentials => "凭据不可用，请检查钥匙串和 API 密钥。",
-            Failure::Permission => "权限不足，请检查模型访问权限。",
-            Failure::Request => "请求被拒绝，请检查服务地址和模型名称。",
-            Failure::RateLimit => "已达用量限制，请稍后重试或检查额度。",
-            Failure::Offline => "连接失败，请检查网络和服务地址。",
-            Failure::Timeout => "请求超时，请稍后重试。",
-            Failure::Response => "响应格式异常，请检查服务协议。",
-            Failure::Server => "服务暂不可用，请稍后重试。",
+            Failure::Credentials => {
+                "Harper could not use your API key (密钥). Check the key and your keychain (钥匙串)."
+            }
+            Failure::Permission => {
+                "Access was denied (被拒绝). Check that your account can use this model."
+            }
+            Failure::Request => {
+                "The service rejected (拒绝) the request. Check the service address and model name."
+            }
+            Failure::RateLimit => {
+                "You reached a usage limit (用量限制). Try again later, or check your balance (余额)."
+            }
+            Failure::Offline => {
+                "Harper could not connect. Check your network and the service address."
+            }
+            Failure::Timeout => "The service took too long to answer. Try again later.",
+            Failure::Response => {
+                "Harper could not read the answer. Check the service type and address."
+            }
+            Failure::Server => "The service is not working now. Try again later.",
         };
-        write!(f, "{name} {hint}")
+        write!(f, "{name}: {hint}")
     }
 }
 impl std::error::Error for Error {}

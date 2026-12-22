@@ -334,7 +334,7 @@ impl RenderState {
             egui::Area::new("write-warning".into()).interactable(false)
                 .anchor(egui::Align2::CENTER_TOP,[0.0,48.0]).show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label("Harper couldn’t confirm an edit and stopped. Earlier changes may be applied. Check your text.");
+                        ui.label("Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text.");
                     });
                 });
             ui.ctx()

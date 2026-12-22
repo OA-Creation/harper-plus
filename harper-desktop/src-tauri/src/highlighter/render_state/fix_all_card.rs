@@ -63,7 +63,7 @@ pub fn render_fix_all_card(
                             ui,
                             ButtonContent::Text("Apply"),
                             DISMISS_BACKGROUND,
-                            "Write these changes",
+                            "Make these changes",
                         )
                         .clicked()
                     {
@@ -133,7 +133,9 @@ fn render_plan(ui: &mut egui::Ui, plan: &FixAllPlan) {
         ui.add_space(8.0);
         note(
             ui,
-            &format!("Not included: {left} without a single fix. Choose those one by one."),
+            &format!(
+                "Not included: {left} with no fix or more than one fix. Check them one by one."
+            ),
         );
     }
 }
