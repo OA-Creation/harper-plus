@@ -18,9 +18,8 @@ use std::{
     ptr,
 };
 
+use crate::os_broker::LintCallback;
 use crate::rect::{ActionableLint, Rect};
-
-use super::LintCallback;
 
 /// Outcome of asking macOS for the bounds of a text range.
 pub enum TextRangeBoundsProbe {
@@ -190,7 +189,7 @@ impl TreeVisitor for RectCollector<'_> {
         self.read_failed.set(false);
 
         let mut rects = self.rects.borrow_mut();
-        let organized_lints = (self.lint_text.borrow_mut())(&string);
+        let organized_lints = (self.lint_text.borrow_mut())(&self.bundle_id, &string);
 
         for (rule_name, lints) in organized_lints {
             for lint in lints {

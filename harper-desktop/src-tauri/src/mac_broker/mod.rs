@@ -27,19 +27,13 @@ use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::CFString;
 use core_graphics::event::CGEvent;
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-use harper_core::linting::Lint;
 use objc2_app_kit::NSRunningApplication;
 use send_wrapper::SendWrapper;
 use std::process::Command;
 use std::time::Duration;
-use std::{
-    collections::{BTreeMap, HashMap},
-    error::Error as StdError,
-    sync::Mutex,
-    time::Instant,
-};
+use std::{collections::HashMap, error::Error as StdError, sync::Mutex, time::Instant};
 
-use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
+use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker};
 use crate::rect::ActionableLint;
 
 use self::accessibility_activation::{
@@ -325,8 +319,6 @@ impl Drop for MacBroker {
     }
 }
 
-pub(super) type LintCallback<'a> = dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>> + 'a;
-
 impl OsBroker for MacBroker {
     fn is_harper_desktop(app_id: &str) -> bool {
         app_id == BUNDLE_ID
@@ -342,7 +334,7 @@ impl OsBroker for MacBroker {
         !self.input_source_allows_checking() || self.screenshot_poll.is_running()
     }
 
-    fn get_boxes(&mut self, lint_text: &mut LintCallback) -> Option<Vec<ActionableLint>> {
+    fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
         if !self.input_source_allows_checking() {
             return Some(Vec::new());
         }
@@ -560,7 +552,7 @@ mod input_policy_tests {
         let mut broker =
             MacBroker::new(|_| panic!("must not resolve an app")).with_input_policy(|| false);
         assert!(broker.should_hide_overlay());
-        let boxes = broker.get_boxes(&mut |_| panic!("must not lint text"));
+        let boxes = broker.get_boxes(&mut |_, _| panic!("must not lint text"));
         assert!(boxes.is_some_and(|boxes| boxes.is_empty()));
     }
 

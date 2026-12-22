@@ -238,7 +238,8 @@ pub fn run_tauri() {
 pub fn popup_debug() {
     let highlighter = Highlighter::new(
         DebugBroker,
-        |_| BTreeMap::new(),
+        |_, _| BTreeMap::new(),
+        || {},
         |_, _| {},
         |_| {},
         |_| {},
@@ -367,7 +368,7 @@ pub fn run_highlighter(has_parent: bool) {
     let ignore_cache = lint_debounce_state.clone();
     let dictionary_cache = lint_debounce_state.clone();
     let disable_cache = lint_debounce_state.clone();
-    let lint_text = move |text: &str| {
+    let lint_text = move |_app_id: &str, text: &str| {
         let debounce_ms = *lint_debounce_ms.borrow();
         let mut debounce_state = lint_debounce_state.borrow_mut();
 
@@ -491,6 +492,8 @@ pub fn run_highlighter(has_parent: bool) {
     if let Err(error) = Highlighter::new(
         broker,
         lint_text,
+        // Linting is synchronous for now, so there is nothing to cancel.
+        || {},
         ignore_lint,
         add_to_dictionary,
         disable_rule,
