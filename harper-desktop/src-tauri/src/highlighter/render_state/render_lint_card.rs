@@ -331,7 +331,7 @@ fn fix_all_row(ui: &mut egui::Ui) -> egui::Response {
 
     hover_text(
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
-        "Preview the fixes for this text before applying them",
+        "See all the fixes before Harper makes them",
     )
 }
 

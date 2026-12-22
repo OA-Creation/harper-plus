@@ -84,6 +84,8 @@ function field(id: string) {
 	return document.getElementById(id) as HTMLInputElement | HTMLSelectElement;
 }
 
+const keyStatus = () => document.querySelector('.inline-row strong')?.textContent?.trim();
+
 function button(label: string) {
 	const found = [...document.querySelectorAll('button')].find(
 		(item) => item.textContent?.trim() === label,
@@ -152,7 +154,7 @@ test('does not accept a key until service changes are saved', async () => {
 	await edit('ai-service-address', LOCAL);
 	expect(field('ai-api-key').disabled).toBe(true);
 	expect(button('Save key').disabled).toBe(true);
-	expect(document.body.textContent).toContain('请先保存服务设置，再填写 API 密钥。');
+	expect(document.body.textContent).toContain('First click “Save service settings”. Then enter your API key (密钥).');
 
 	await click('Save service settings');
 	await edit('ai-api-key', 'fake-key');
@@ -176,15 +178,15 @@ test('discards a typed key when the service changes', async () => {
 test('does not show the old key status when the new one cannot be read', async () => {
 	keys.set(OFFICIAL, 'fake-key');
 	await reopen();
-	expect(document.body.textContent).toContain('已配置');
+	expect(keyStatus()).toBe('Saved');
 
 	await edit('ai-service-address', LOCAL);
 	failing.add('get_ai_key_configured');
 	await click('Save service settings');
 	expect(saved.service_address).toBe(LOCAL);
-	expect(document.body.textContent).toContain('Unable to read API key status');
+	expect(document.body.textContent).toContain('Unable to read API key (密钥) status');
 	expect(document.body.textContent).not.toContain('Unable to save AI settings');
-	expect(document.body.textContent).not.toContain('已配置');
+	expect(keyStatus()).toBe('Not saved');
 });
 
 test('shows the saved service when the key status cannot be read', async () => {
@@ -223,7 +225,7 @@ const changesDuringCheck: [string, () => Promise<void>][] = [
 			await click('Save key');
 		},
 	],
-	['a deleted key', () => click('删除')],
+	['a deleted key', () => click('Delete key')],
 ];
 
 test.each(

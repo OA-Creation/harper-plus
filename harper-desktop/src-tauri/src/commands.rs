@@ -428,8 +428,10 @@ fn ai_service(settings: &AiSettings) -> Result<Service, String> {
         AiProvider::Anthropic => AiClientProvider::Anthropic,
         AiProvider::OpenAiCompatible => AiClientProvider::OpenAiCompatible,
     };
-    Service::new(provider, &settings.service_address)
-        .map_err(|_| "Enter a valid HTTPS service address or local HTTP address.".to_owned())
+    Service::new(provider, &settings.service_address).map_err(|_| {
+        "Enter a correct service address. Use HTTPS, or HTTP for a service on your computer."
+            .to_owned()
+    })
 }
 
 /// The saved service, if it is still the one shown where the key was typed.
@@ -477,7 +479,7 @@ async fn get_ai_key_configured(config: State<'_, Arc<Mutex<Config>>>) -> Result<
     let settings = config.lock().await.ai_settings.clone();
     ai_service(&settings)?
         .configured(&Keychain)
-        .map_err(|_| "Unable to read Harper's keychain entry.".to_owned())
+        .map_err(|_| "Harper could not read the key from the keychain (钥匙串).".to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -490,10 +492,11 @@ async fn save_ai_api_key(
 ) -> Result<(), String> {
     let settings = config.lock().await.ai_settings.clone();
     let service = ai_service_for_key(&settings, provider, &service_address)?;
-    let key = ApiKey::new(&api_key).map_err(|_| "The API key is invalid.".to_owned())?;
+    let key = ApiKey::new(&api_key)
+        .map_err(|_| "This API key (密钥) has the wrong format. Copy it again.".to_owned())?;
     Keychain
         .write(&service, &key)
-        .map_err(|_| "Unable to save the key in Harper's keychain.".to_owned())
+        .map_err(|_| "Harper could not save the key in the keychain (钥匙串).".to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -503,7 +506,7 @@ async fn delete_ai_api_key(config: State<'_, Arc<Mutex<Config>>>) -> Result<(), 
     let service = ai_service(&settings)?;
     Keychain
         .delete(&service)
-        .map_err(|_| "Unable to delete the key from Harper's keychain.".to_owned())
+        .map_err(|_| "Harper could not delete the key from the keychain (钥匙串).".to_owned())
 }
 
 #[cfg(target_os = "macos")]
@@ -606,7 +609,7 @@ async fn set_integration_ai_enabled(
         .iter()
         .find(|integration| integration.bundle_id == bundle_id)
         .map(|integration| integration.ai_enabled)
-        .ok_or_else(|| "Integration not found.".to_owned())?;
+        .ok_or_else(|| "Harper could not find this app in the list.".to_owned())?;
     config.set_integration_ai_enabled(&bundle_id, enabled);
     if let Err(error) = config.save_to_system().await {
         config.set_integration_ai_enabled(&bundle_id, previous);
