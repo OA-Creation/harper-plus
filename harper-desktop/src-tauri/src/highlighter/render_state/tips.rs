@@ -11,7 +11,7 @@ pub const TIPS: &[&str] = &[
     "Want fewer interruptions? Try a 300 ms checking delay in Settings → General.",
     "Choose which apps Harper checks in Settings → Integrations.",
     "Use the settings button in this popup to open Harper’s preferences.",
-    "Harper’s own rules run on your device. If AI checking is on and you saved an API key (密钥), your sentences also go to your AI service.",
+    "Harper’s own rules run on your device. If AI checking is on and you saved an API key, your sentences also go to your AI service.",
     "Read a sentence aloud to catch awkward phrasing.",
     "Use consistent terminology so readers can follow your ideas.",
 ];
