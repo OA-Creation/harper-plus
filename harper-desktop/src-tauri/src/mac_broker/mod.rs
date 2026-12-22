@@ -30,10 +30,12 @@ use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use objc2_app_kit::NSRunningApplication;
 use send_wrapper::SendWrapper;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::Duration;
 use std::{collections::HashMap, error::Error as StdError, sync::Mutex, time::Instant};
 
 use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker};
+use crate::read_gate::ReadGate;
 use crate::rect::ActionableLint;
 
 use self::accessibility_activation::{
@@ -72,7 +74,7 @@ pub struct MacBroker {
     window_movement: Option<WindowMovementState>,
     accessibility_activation: Option<AccessibilityActivationState>,
     screenshot_poll: ScreenshotPoll,
-    input_policy: Option<SendWrapper<Box<dyn Fn() -> bool>>>,
+    input_policy: Option<SendWrapper<Rc<dyn Fn() -> bool>>>,
 }
 
 impl MacBroker {
@@ -95,7 +97,7 @@ impl MacBroker {
 
     /// The highlighter runs this callback on the same thread as its config snapshot and TIS.
     pub fn with_input_policy(mut self, policy: impl Fn() -> bool + 'static) -> Self {
-        self.input_policy = Some(SendWrapper::new(Box::new(policy)));
+        self.input_policy = Some(SendWrapper::new(Rc::new(policy)));
         self
     }
 
@@ -172,6 +174,8 @@ impl MacBroker {
         pid: pid_t,
         bundle_id: &str,
         app: &AXUIElement,
+        focused: Option<&AXUIElement>,
+        gate: &ReadGate<'_>,
     ) -> bool {
         let needs_new_activation = match &self.accessibility_activation {
             Some(state) => state.pid != pid || state.bundle_id != bundle_id,
@@ -202,7 +206,14 @@ impl MacBroker {
                     return false;
                 }
 
-                let verification = verify_accessibility_activation(app);
+                let verification = focused.map_or(
+                    AccessibilityActivationVerification::NoSupportedTextElement,
+                    |focused| verify_accessibility_activation(focused, gate),
+                );
+                if !gate.is_open() {
+                    // An interrupted probe says nothing about the app, so it is not counted.
+                    return false;
+                }
 
                 if verification == AccessibilityActivationVerification::FoundTextRangeBounds {
                     eprintln!(
@@ -335,7 +346,14 @@ impl OsBroker for MacBroker {
     }
 
     fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
-        if !self.input_source_allows_checking() {
+        let input_policy = self
+            .input_policy
+            .as_ref()
+            .filter(|policy| policy.valid())
+            .map(|policy| Rc::clone(policy));
+        let checking_allowed = || input_policy.as_ref().is_some_and(|policy| policy());
+        let gate = ReadGate::new(&checking_allowed, &text_handler::shortcut_key_count);
+        if !gate.is_open() {
             return Some(Vec::new());
         }
         let focused_pid = match focused_window_pid::focused_window_pid() {
@@ -381,7 +399,13 @@ impl OsBroker for MacBroker {
         }
 
         let el = AXUIElement::application(pid);
-        if !self.ensure_accessibility_activation(pid, &bundle_identifier, &el) {
+        if !self.ensure_accessibility_activation(
+            pid,
+            &bundle_identifier,
+            &el,
+            target.element.as_ref(),
+            &gate,
+        ) {
             return Some(Vec::new());
         }
 
@@ -402,8 +426,6 @@ impl OsBroker for MacBroker {
             }
             changed
         };
-        let input_policy = self.input_policy.as_ref();
-        let checking_allowed = || input_policy.is_some_and(|policy| policy.valid() && policy());
         let collector = RectCollector::new(
             &focused,
             lint_text,
@@ -411,7 +433,7 @@ impl OsBroker for MacBroker {
             bundle_identifier.into(),
             self.text_handler.clone(),
             &mut changed_editor,
-            &checking_allowed,
+            &gate,
         );
 
         TreeWalker::new().walk(&focused, &collector);

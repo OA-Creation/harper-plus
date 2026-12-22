@@ -6,7 +6,7 @@ mod router;
 mod selection;
 mod write_guard;
 pub use pending::{next_write, poll_write, schedule_write};
-pub use write_guard::WriteGuard;
+pub use write_guard::{WriteGuard, shortcut_key_count};
 
 use accessibility::ui_element::AXUIElement;
 use default::DefaultTextHandler;
