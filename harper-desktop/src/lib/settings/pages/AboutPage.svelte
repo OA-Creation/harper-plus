@@ -29,7 +29,7 @@ async function loadCurrentVersion() {
         <p class="muted">{$t('Version {version}', { version: currentVersion || $t('unknown') })}</p>
         <p>
           {$t(
-            'An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is on and you save an API key (密钥), Harper also sends sentences from the text you are editing to your AI service. No accounts, no telemetry.',
+            'An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is on and you save an API key (密钥) or choose a model on your Mac, Harper also sends sentences from the text you are editing to your AI service. No accounts, no telemetry.',
           )}
         </p>
         <div class="actions-row center">

@@ -29,7 +29,7 @@ const allSlides: OnboardingSlide[] = [
 	{
 		id: 'accessibility',
 		title: 'You control what leaves your device',
-		lede: 'Harper’s own rules run on your device (设备). AI checking sends sentences to your AI service only after you add an API key (密钥). To check and fix your writing in other apps, Harper needs Accessibility (辅助功能) permission (权限).',
+		lede: 'Harper’s own rules run on your device (设备). AI checking sends sentences to your AI service only after you add an API key (密钥) or choose a model on your Mac. To check and fix your writing in other apps, Harper needs Accessibility (辅助功能) permission (权限).',
 	},
 	{
 		id: 'integration',
