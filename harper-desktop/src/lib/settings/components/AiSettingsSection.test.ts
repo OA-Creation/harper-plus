@@ -154,7 +154,9 @@ test('does not accept a key until service changes are saved', async () => {
 	await edit('ai-service-address', LOCAL);
 	expect(field('ai-api-key').disabled).toBe(true);
 	expect(button('Save key').disabled).toBe(true);
-	expect(document.body.textContent).toContain('First click “Save service settings”. Then enter your API key (密钥).');
+	expect(document.body.textContent).toContain(
+		'First click “Save service settings”. Then enter your API key (密钥).',
+	);
 
 	await click('Save service settings');
 	await edit('ai-api-key', 'fake-key');
