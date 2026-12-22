@@ -5,8 +5,8 @@ name: Local macOS Check
 on:
   push:
     branches: ["master"]
-  # Needed to write a status on PRs from forks. Never check out or run PR code here.
-  pull_request_target:
+  # GitHub blocks `pull_request_target` in public repositories by default.
+  pull_request:
     branches: ["master"]
 
 # Cancel superseded runs when `master` gets new commits. PR runs get a unique group.
@@ -18,6 +18,8 @@ permissions: {}
 
 jobs:
   mark-pending:
+    # PRs from forks and Dependabot get a read-only token, which can't write a status.
+    if: github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
     runs-on: ubuntu-latest
     permissions:
       statuses: write # To add the pending status.
