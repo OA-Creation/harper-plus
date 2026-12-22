@@ -89,7 +89,7 @@ mac-ci-turn --build bash -euc '
 ' _ "$target" "$licenses" "{\"version\":\"$version\",\"bundle\":{\"createUpdaterArtifacts\":false,
     \"resources\":{\"$licenses\":\"licenses/THIRD_PARTY_LICENSES.txt\"}}}"
 
-app="$CARGO_TARGET_DIR/$target/release/bundle/macos/Harper.app"
+app="$CARGO_TARGET_DIR/$target/release/bundle/macos/Harper Plus for Mac.app"
 info="$app/Contents/Info.plist"
 [[ $(plutil -extract CFBundleIdentifier raw "$info") == com.klaragraff.harper ]] || fail "Wrong bundle ID"
 [[ $(plutil -extract CFBundleShortVersionString raw "$info") == "$version" ]] || fail "Wrong bundle version"
@@ -110,7 +110,7 @@ else
     spctl --assess --type execute --verbose=4 "$app" || echo "Dry run skips notarization. Gatekeeper may reject this build." >&2
 fi
 
-COPYFILE_DISABLE=1 tar -czf "$archive" -C "$(dirname "$app")" Harper.app
+COPYFILE_DISABLE=1 tar -czf "$archive" -C "$(dirname "$app")" "$(basename "$app")"
 (
     cd harper-desktop
     export TAURI_SIGNING_PRIVATE_KEY_PATH="$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=''
@@ -147,7 +147,7 @@ if [[ $mode == --publish ]]; then
         gh release edit "$tag" -R OA-Creation/harper-plus "${changes[@]}"
     else
         gh release create "$tag" -R OA-Creation/harper-plus --target "$commit" --draft \
-            --title "Harper Plus $version" "${notes[@]}"
+            --title "Harper Plus for Mac $version" "${notes[@]}"
     fi
     gh release upload "$tag" -R OA-Creation/harper-plus --clobber "$archive" "$archive.sig" "$out/latest.json"
     download_release

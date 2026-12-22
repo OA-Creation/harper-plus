@@ -33,7 +33,7 @@ export HARPER_VM_SSH_KEY="<私钥文件路径>"
 export HARPER_VM_IMAGE="<黄金镜像名>"
 export VM_PYTHON="$HOME/.venvs/harper-vm/bin/python"
 mac-ci-turn --build bash -ec 'uv venv --python 3.13 "$HOME/.venvs/harper-vm" && uv pip install --python "$VM_PYTHON" vncdotool==1.2.0'
-app="$PWD/harper-desktop/src-tauri/target/debug/bundle/macos/Harper.app"
+app="$PWD/harper-desktop/src-tauri/target/debug/bundle/macos/Harper Plus for Mac.app"
 name="harper-test-$(date +%Y%m%d-%H%M%S)"
 mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name" "$app"
 ```
@@ -65,7 +65,7 @@ mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name
 
 对单处修复、取消、确认及各应用写回，在提交 `pass` 前保持编辑区聚焦。脚本先截图，再在客体内核对前台应用的实际 bundle ID，全选复制核对完整文本（含末尾换行）。任一自动核对失败会覆盖手工通过判定。全部完成后若有失败项或必测项未验证则以非零状态退出。截图和报告仅保存在本地，勿在观察结果中输入敏感内容。
 
-## Harper Plus macOS 发版
+## Harper Plus for Mac 发版
 
 在仓库根目录执行。脚本使用 Apple Silicon 的 macOS 构建机、`mac-ci-turn`、Harper 开发工具、Python 3、Xcode 和已登录的 GitHub CLI。将 `origin` 指向 OA-Creation/harper-plus，`upstream` 指向 Automattic/harper。
 
@@ -82,6 +82,8 @@ mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name
 Tauri 使用 SemVer 比较更新版本，`3.4.0-plus.1` 会低于 `3.4.0`。脚本从远程 Plus 标签计算下一个版本。基础版本回退、序号耗尽或拟发布版本与现有上游标签重复时，脚本停止发布。
 
 ### 构建与签名
+
+应用名写在 `tauri.macos.conf.json`，打包时自动合并，官方的 `tauri.conf.json` 不用改。
 
 ```sh
 python3 scripts/harper-plus/next-version.py

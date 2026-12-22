@@ -1,11 +1,11 @@
 ---
-title: Harper Plus 3.4.1000 发版说明
+title: Harper Plus for Mac 3.4.1000 发版说明
 description: 首版和官方 Harper 相比多了什么，有哪些已知风险，哪些还没测过。
 ---
 
-# Harper Plus 3.4.1000
+# Harper Plus for Mac 3.4.1000
 
-Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版，和官方没有关系。它检查英文拼写和语法。只支持 Apple Silicon 的 Mac。
+Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版，和官方没有关系。它检查英文拼写和语法。只支持 Apple Silicon 的 Mac。
 
 从官方版换过来，请先看[安装和回退](https://github.com/OA-Creation/harper-plus/blob/master/docs/harper-plus/install.md)。
 

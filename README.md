@@ -1,4 +1,4 @@
-> **Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版。** 桌面端按当前输入法决定是否检查，加入了能解释每处修改原因的 AI 语法检查，并收入了社区 fork 中的部分 bug 修复。这些改动在本仓库独立维护，不向官方提交 PR。下文是上游项目的原始说明。
+> **Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版。** 桌面端按当前输入法决定是否检查，加入了能解释每处修改原因的 AI 语法检查，并收入了社区 fork 中的部分 bug 修复。这些改动在本仓库独立维护，不向官方提交 PR。下文是上游项目的原始说明。
 
 <div id="header" align="center">
     <img src="logo.svg" width="400px" />

@@ -24,7 +24,7 @@ async function loadCurrentVersion() {
 
 <section class="about">
         <div class="about-mark" aria-hidden="true"><Logo /></div>
-        <h1>Harper for Mac</h1>
+        <h1>Harper Plus for Mac</h1>
         <p class="muted">Version {currentVersion || 'unknown'}</p>
         <p>
           An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is
