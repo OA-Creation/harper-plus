@@ -8,6 +8,7 @@ use harper_core::Dialect;
 
 use crate::LlmConfig;
 use crate::diff::{Hunk, anchor_insertion, apply_hunks, to_hunks, tokenize};
+use crate::fix_all::is_line_break;
 use crate::guards::{Rejection, guard_fix, says_no_error};
 use crate::mask::{Masked, mask, protected_ranges, unmask};
 use crate::prompt::{keep_words_note, system_prompt, user_prompt};
@@ -124,7 +125,10 @@ pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64)
         return Outcome::Rejected(Rejection::Placeholders);
     };
 
-    let hunks = to_hunks(original, &fixed);
+    // The prompt joins the lines of a sentence, so the answer has a space where the original has
+    // a line break. Each break becomes one space here: the offsets stay the same.
+    let one_line = original.replace(is_line_break, " ");
+    let hunks = to_hunks(&one_line, &fixed.replace(is_line_break, " "));
     if hunks.is_empty() {
         return if says_no_error(&fix.why) {
             Outcome::Correct
@@ -149,9 +153,12 @@ pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64)
             ..change.clone()
         })
         .collect();
-    let fixes = explained_fixes(original, hunks, &changes, &fix.kind, fix.why.trim());
+    let fixes = explained_fixes(&one_line, hunks, &changes, &fix.kind, fix.why.trim());
     if edits_protected(original, &fixes) {
         return Outcome::Rejected(Rejection::Placeholders);
+    }
+    if edits_line_break(original, &fixes) {
+        return Outcome::Rejected(Rejection::LineBreak);
     }
 
     if fixes
@@ -164,6 +171,16 @@ pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64)
     } else {
         Outcome::Fixed(fixes)
     }
+}
+
+/// True when a fix replaces text with a line break, or adds one. The other fixes of the sentence
+/// can depend on it (a word that moves to another line), so they must not be shown alone.
+fn edits_line_break(original: &str, fixes: &[SentenceFix]) -> bool {
+    let chars: Vec<char> = original.chars().collect();
+    fixes.iter().any(|fix| {
+        fix.replacement.contains(is_line_break)
+            || chars[fix.start..fix.end].iter().any(|c| is_line_break(*c))
+    })
 }
 
 /// True when a fix changes protected text. The diff sees the restored text, so it can match a
@@ -241,7 +258,10 @@ pub fn combine(
         .unwrap_or_default();
     let fixes = explained_fixes(original, hunks, &changes, kind, "");
 
-    if fixes.iter().any(|f| f.why.is_empty()) || edits_protected(original, &fixes) {
+    if fixes.iter().any(|f| f.why.is_empty())
+        || edits_protected(original, &fixes)
+        || edits_line_break(original, &fixes)
+    {
         return None;
     }
     Some(if fixes.is_empty() {
@@ -450,6 +470,135 @@ mod tests {
                 "Spelling.".to_owned()
             )
         );
+    }
+
+    /// Evaluates `fixed` with one change per pair of `changes`.
+    fn check(original: &str, fixed: &str, changes: &[(&str, &str)], ratio: f64) -> Outcome {
+        let changes: Vec<Value> = changes
+            .iter()
+            .map(|(old, new)| json!({ "old": old, "new": new, "why": "A reason." }))
+            .collect();
+        let fix = json!({ "id": 1, "text": fixed, "why": "A reason.", "changes": changes });
+        let fix = serde_json::from_value(fix).unwrap();
+        evaluate(original, &mask(original), &fix, ratio)
+    }
+
+    #[test]
+    fn fixes_next_to_a_line_break_keep_it() {
+        for (original, fixed, changes, expected) in [
+            ("We was\nlate.", "We were late.", vec![], "We were\nlate."),
+            ("We\nwas late.", "We were late.", vec![], "We\nwere late."),
+            (
+                "😀 We\nwas\nlate.",
+                "😀 We were late.",
+                vec![],
+                "😀 We\nwere\nlate.",
+            ),
+            (
+                "We was\u{2028}late.",
+                "We were late.",
+                vec![],
+                "We were\u{2028}late.",
+            ),
+            ("I need\nbook.", "I need a book.", vec![], "I need\na book."),
+            (
+                "However\nI agree.",
+                "However, I agree.",
+                vec![],
+                "However,\nI agree.",
+            ),
+            ("It is\nis fine.", "It is fine.", vec![], "It is\nfine."),
+            (
+                "I has\nwent home.",
+                "I have gone home.",
+                vec![("has", "have"), ("went", "gone")],
+                "I have\ngone home.",
+            ),
+            (
+                "She have\ntwo cat and\nthree dog.",
+                "She has two cats and three dogs.",
+                vec![("have", "has"), ("cat", "cats"), ("dog", "dogs")],
+                "She has\ntwo cats and\nthree dogs.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &changes, 1.0);
+            assert!(
+                matches!(outcome, Outcome::Fixed(_)),
+                "{original:?}: {outcome:?}"
+            );
+            assert_eq!(apply(original, &outcome), expected);
+        }
+        assert_eq!(
+            check("We were\nlate.", "We were late.", &[], 1.0),
+            Outcome::Echo
+        );
+    }
+
+    #[test]
+    fn a_fix_that_cannot_keep_a_line_break_rejects_the_sentence() {
+        let moved = [("Yesterday we met the team", "We met the team yesterday")];
+        for (original, fixed, changes) in [
+            // Only "team" -> "team yesterday" would repeat the word.
+            (
+                "Yesterday\nwe met the team.",
+                "We met the team yesterday.",
+                &moved[..],
+            ),
+            ("We met in\norder to talk.", "We met to talk.", &[]),
+            ("Well\nwe agree.", "we agree.", &[]),
+            ("We agree\nnow.", "We agree.", &[]),
+            ("The big\nred car.", "The red car.", &[]),
+            ("We was\r\nlate.", "We were late.", &[]),
+            // One reason for both words, so they are one fix.
+            (
+                "I has\nwent home.",
+                "I have gone home.",
+                &[("has went", "have gone")],
+            ),
+            (
+                "We saw a lot\nof big dog.",
+                "We saw many big dogs.",
+                &[("a lot of", "many"), ("dog", "dogs")],
+            ),
+        ] {
+            assert_eq!(
+                check(original, fixed, changes, 1.0),
+                Outcome::Rejected(Rejection::LineBreak),
+                "{original:?}"
+            );
+        }
+        // The edit ratio still counts the words around the break.
+        assert_eq!(
+            check(
+                "Yesterday\nwe met the team.",
+                "We met the team yesterday.",
+                &moved,
+                0.35
+            ),
+            Outcome::Rejected(Rejection::EditRatio)
+        );
+    }
+
+    #[test]
+    fn joined_fixes_do_not_cross_a_line_break() {
+        let original = "I has\nwent home.";
+        let fixes = |sentence: &str, fixed: &str| match check(sentence, fixed, &[], 1.0) {
+            Outcome::Fixed(fixes) => fixes,
+            outcome => panic!("{outcome:?}"),
+        };
+        let first = fixes(original, "I have went home.");
+        let mut second = fixes("I have\nwent home.", "I have gone home.");
+
+        let joined = combine(original, &first, &second, 1.0).unwrap();
+        assert_eq!(apply(original, &joined), "I have\ngone home.");
+        let Outcome::Fixed(joined) = joined else {
+            unreachable!()
+        };
+        assert_eq!(joined.len(), 2);
+
+        // Without a line break in either fix, but with one between them that cannot be split.
+        second[0].replacement = "been gone".to_owned();
+        assert_eq!(combine(original, &first, &second, 1.0), None);
     }
 
     #[test]

@@ -551,7 +551,7 @@ fn touches(sentence: Span<char>, lint: Span<char>) -> bool {
 }
 
 /// Line separators that editors expose in AXValue.
-fn is_line_break(c: char) -> bool {
+pub fn is_line_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 

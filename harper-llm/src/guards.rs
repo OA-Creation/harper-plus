@@ -17,6 +17,8 @@ pub enum Rejection {
     SaysNoError,
     /// At least one edit has no reliable explanation.
     MissingReason,
+    /// The fix changes text on both sides of a line break, so it cannot keep the break.
+    LineBreak,
     /// The number of negation words changed.
     Negation,
     /// The numbers changed.
