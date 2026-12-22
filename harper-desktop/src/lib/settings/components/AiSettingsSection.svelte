@@ -53,7 +53,7 @@ async function refresh() {
 async function loadKeyStatus() {
 	keyConfigured = false;
 	try {
-		keyConfigured = await Client.getAiKeyConfigured();
+		keyConfigured = await Client.getAiKeyConfigured(settings);
 	} catch (reason) {
 		error = `Unable to read API key (密钥) status: ${reason}`;
 	}
@@ -122,7 +122,7 @@ async function deleteApiKey() {
 	saving = true;
 	discardCheck();
 	try {
-		await Client.deleteAiApiKey();
+		await Client.deleteAiApiKey(settings);
 		keyConfigured = false;
 		apiKey = '';
 		status = 'API key (密钥) deleted from Harper’s keychain (钥匙串).';

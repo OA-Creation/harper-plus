@@ -44,6 +44,7 @@ use tokio::{
 
 #[cfg(target_os = "macos")]
 mod accessibility_watch;
+mod ai_model_commands;
 mod app_restart;
 mod args;
 pub mod color;
