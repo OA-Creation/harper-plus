@@ -257,12 +257,18 @@ impl RenderState {
             return HitTarget::Popup;
         }
 
+        // The padding of one mark can reach into the next line, and the mark of an error that
+        // wraps covers other errors. The closest and then smallest mark is the one meant.
         self.lints()
             .iter()
-            .position(|positioned_lint| {
-                rect_bounds(&positioned_lint.rect.with_friendly_padding()).contains(pos)
+            .enumerate()
+            .filter(|(_, lint)| rect_bounds(&lint.rect.with_friendly_padding()).contains(pos))
+            .map(|(index, lint)| {
+                let bounds = rect_bounds(&lint.rect);
+                (index, bounds.distance_sq_to_pos(pos), bounds.area())
             })
-            .map_or(HitTarget::None, HitTarget::Lint)
+            .min_by(|a, b| a.1.total_cmp(&b.1).then(a.2.total_cmp(&b.2)))
+            .map_or(HitTarget::None, |(index, ..)| HitTarget::Lint(index))
     }
 
     /// Invalidates native hit regions before changed geometry is painted.
@@ -566,6 +572,8 @@ fn lint_kind_color32(lint_kind: LintKind) -> egui::Color32 {
 
 #[cfg(test)]
 mod tests {
+    mod interaction;
+
     use super::*;
     use harper_core::{
         Span,
@@ -678,15 +686,6 @@ mod tests {
     }
 
     fn popup_galleys(rule_name: &str, message: &str) -> Vec<std::sync::Arc<egui::Galley>> {
-        fn collect(shape: &egui::Shape, texts: &mut Vec<std::sync::Arc<egui::Galley>>) {
-            match shape {
-                egui::Shape::Text(text) => texts.push(text.galley.clone()),
-                egui::Shape::Vec(shapes) => {
-                    shapes.iter().for_each(|shape| collect(shape, texts));
-                }
-                _ => {}
-            }
-        }
         let mut lint = lint_at(100.0);
         lint.rule_name = rule_name.to_owned();
         lint.lint.lint_kind = LintKind::Grammar;
@@ -709,10 +708,18 @@ mod tests {
             );
             texts.clear();
             for clipped in &output.shapes {
-                collect(&clipped.shape, &mut texts);
+                collect_texts(&clipped.shape, &mut texts);
             }
         }
-        texts
+        texts.into_iter().map(|text| text.galley).collect()
+    }
+
+    fn collect_texts(shape: &egui::Shape, texts: &mut Vec<egui::epaint::TextShape>) {
+        match shape {
+            egui::Shape::Text(text) => texts.push(text.clone()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect_texts(shape, texts)),
+            _ => {}
+        }
     }
 
     #[test]

@@ -662,6 +662,10 @@ fn all_displays_asleep() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::debug_broker::DebugBroker;
+    use crate::fix_all::FixAllPlan;
+    use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback};
+    use std::{cell::Cell, cell::RefCell, rc::Rc};
 
     #[test]
     fn only_idle_popup_hover_defers_text_reads() {
@@ -768,5 +772,105 @@ mod tests {
         assert!(!schedule.take_due(hidden, now));
         assert_eq!(schedule.next_deadline(), Some(now + OS_POLL_INTERVAL));
         assert!(schedule.take_due(visible, now + OS_POLL_INTERVAL));
+    }
+
+    /// The error of `DebugBroker` in an editor, with the pointer on it.
+    #[derive(Clone, Default)]
+    struct FakeBroker {
+        hidden: Rc<Cell<bool>>,
+        read_fails: Rc<Cell<bool>>,
+    }
+
+    impl OsBroker for FakeBroker {
+        fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
+            if self.read_fails.get() {
+                return None;
+            }
+            lint_text("com.example.editor", "Some text");
+            DebugBroker.get_boxes(lint_text)
+        }
+
+        fn cursor_position(&self) -> Option<egui::Pos2> {
+            DebugBroker.cursor_position()
+        }
+
+        fn should_hide_overlay(&mut self) -> bool {
+            self.hidden.get()
+        }
+
+        fn accessibility_permission_status(&self) -> AccessibilityPermissionStatus {
+            DebugBroker.accessibility_permission_status()
+        }
+
+        fn request_accessibility_permission(&self) -> AccessibilityPermissionStatus {
+            DebugBroker.request_accessibility_permission()
+        }
+
+        fn installed_application_bundle_ids(&self) -> Result<Vec<String>, String> {
+            DebugBroker.installed_application_bundle_ids()
+        }
+
+        fn application_icon_png(&self, id: &str) -> Result<Vec<u8>, String> {
+            DebugBroker.application_icon_png(id)
+        }
+
+        fn launch_app_bundle(&self, id: &str) -> Result<(), String> {
+            DebugBroker.launch_app_bundle(id)
+        }
+
+        fn search_apps(&self, query: &str) -> Result<Vec<AppSearchResult>, String> {
+            DebugBroker.search_apps(query)
+        }
+    }
+
+    #[test]
+    fn switching_to_an_unchecked_input_source_clears_marks_and_popup() {
+        let broker = FakeBroker::default();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let (read, cancelled) = (calls.clone(), calls.clone());
+        let mut app = WindowManagerApp::new(
+            Vec::new(),
+            Box::new(broker.clone()),
+            WindowManagerCallbacks {
+                lint_text: Box::new(move |_, _| {
+                    read.borrow_mut().push("read");
+                    Default::default()
+                }),
+                plan_fix_all: Box::new(|_, _| FixAllPlan::Wait),
+                send_checks: Box::new(|| {}),
+                cancel_checks: Box::new(move || cancelled.borrow_mut().push("cancel")),
+                ignore_lint: Box::new(|_, _| {}),
+                add_to_dictionary: Box::new(|_| {}),
+                disable_rule: Box::new(|_| {}),
+                refresh_config: Box::new(|| false),
+                open_settings: Box::new(|| {}),
+            },
+        );
+        let mark = DebugBroker.cursor_position().unwrap();
+
+        app.read_rect_updates();
+        app.select_hit_lint();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1512.0, 982.0));
+        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            app.render_state.render(ui, &[screen], 0)
+        });
+        let cards = app.render_state.popup_layout().expect("the popup is open");
+
+        broker.hidden.set(true);
+        app.update_overlay_visibility().unwrap();
+        app.update_overlay_visibility().unwrap();
+        assert!(app.should_pause_overlays());
+        assert!(!app.can_render_window(WindowId::from(1)));
+        for pos in [mark, cards.list.center(), cards.flyout.center()] {
+            assert_eq!(app.render_state.hit_target_at_pos(pos), HitTarget::None);
+        }
+        assert_eq!(*calls.borrow(), ["read", "cancel"]);
+
+        // Switching back must not bring back old marks when the first read fails.
+        broker.hidden.set(false);
+        broker.read_fails.set(true);
+        app.update_overlay_visibility().unwrap();
+        app.read_rect_updates();
+        assert_eq!(app.render_state.hit_target_at_pos(mark), HitTarget::None);
     }
 }
