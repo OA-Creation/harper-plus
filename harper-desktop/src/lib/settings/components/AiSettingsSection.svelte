@@ -14,12 +14,12 @@ const DEFAULT_SETTINGS: AiSettings = {
 
 let visible = false;
 let settings: AiSettings = DEFAULT_SETTINGS;
-let draft: AiSettings = DEFAULT_SETTINGS;
+let draft: AiSettings = { ...DEFAULT_SETTINGS };
 let keyConfigured = false;
 let apiKey = '';
 let loading = true;
 let saving = false;
-let checking = false;
+let activeCheck: symbol | null = null;
 let error = '';
 let status = '';
 
@@ -27,6 +27,8 @@ $: dirty =
 	draft.provider !== settings.provider ||
 	draft.service_address !== settings.service_address ||
 	draft.model !== settings.model;
+$: checking = activeCheck !== null;
+$: if (dirty) discardCheck();
 
 onMount(() => {
 	if (!isTauri() || platform() !== 'macos') return;
@@ -38,18 +40,30 @@ async function refresh() {
 	loading = true;
 	error = '';
 	try {
-		const [next, configured] = await Promise.all([
-			Client.getAiSettings(),
-			Client.getAiKeyConfigured(),
-		]);
-		settings = next;
-		draft = next;
-		keyConfigured = configured;
-	} catch (reason) {
-		error = `Unable to load AI settings: ${reason}`;
-	} finally {
+		settings = await Client.getAiSettings();
+		draft = { ...settings };
+		await loadKeyStatus();
 		loading = false;
+	} catch (reason) {
+		// Stay disabled: saving now would overwrite the real settings with the defaults.
+		error = `Unable to load AI settings: ${reason}`;
 	}
+}
+
+async function loadKeyStatus() {
+	keyConfigured = false;
+	try {
+		keyConfigured = await Client.getAiKeyConfigured();
+	} catch (reason) {
+		error = `Unable to read API key status: ${reason}`;
+	}
+}
+
+/** Drops a model check, finished or not, that no longer describes the service and key shown. */
+function discardCheck() {
+	activeCheck = null;
+	error = '';
+	status = '';
 }
 
 async function saveSettings() {
@@ -67,13 +81,16 @@ async function saveSettings() {
 
 async function persistSettings(next: AiSettings, refreshKey = false) {
 	saving = true;
-	error = '';
-	status = '';
+	discardCheck();
 	try {
 		await Client.setAiSettings(next);
+		// A key typed for the previous service must not be saved for the new one.
+		if (next.provider !== settings.provider || next.service_address !== settings.service_address) {
+			apiKey = '';
+		}
 		settings = next;
-		draft = next;
-		if (refreshKey) keyConfigured = await Client.getAiKeyConfigured();
+		draft = { ...next };
+		if (refreshKey) await loadKeyStatus();
 	} catch (reason) {
 		error = `Unable to save AI settings: ${reason}`;
 	} finally {
@@ -88,10 +105,9 @@ async function setAiEnabled(enabled: boolean) {
 async function saveApiKey() {
 	if (!apiKey.trim()) return;
 	saving = true;
-	error = '';
-	status = '';
+	discardCheck();
 	try {
-		await Client.saveAiApiKey(apiKey);
+		await Client.saveAiApiKey(apiKey, settings);
 		apiKey = '';
 		keyConfigured = true;
 		status = 'API key saved in Harper’s keychain.';
@@ -104,8 +120,7 @@ async function saveApiKey() {
 
 async function deleteApiKey() {
 	saving = true;
-	error = '';
-	status = '';
+	discardCheck();
 	try {
 		await Client.deleteAiApiKey();
 		keyConfigured = false;
@@ -119,19 +134,20 @@ async function deleteApiKey() {
 }
 
 async function checkModel() {
-	checking = true;
-	error = '';
-	status = '';
+	discardCheck();
+	const check = Symbol();
+	activeCheck = check;
 	try {
 		const result = await Client.checkAiModel();
+		if (activeCheck !== check) return;
 		status =
 			result === 'offered'
 				? 'The service lists this model.'
 				: 'The service did not list this model. A manually entered model may still work.';
 	} catch (reason) {
-		error = `Unable to check model: ${reason}`;
+		if (activeCheck === check) error = `Unable to check model: ${reason}`;
 	} finally {
-		checking = false;
+		if (activeCheck === check) activeCheck = null;
 	}
 }
 </script>
@@ -221,13 +237,15 @@ async function checkModel() {
 			{/if}
 		</div>
 
-		{#if !loading && !keyConfigured}
+		{#if dirty}
+			<p class="result-summary" role="status">请先保存服务设置，再填写 API 密钥。</p>
+		{:else if !loading && !keyConfigured && !error}
 			<p class="result-summary" role="status">尚未配置 API 密钥。Harper 只使用本地规则。</p>
 		{/if}
-		{#if loading}
-			<p class="result-summary">Loading AI settings…</p>
-		{:else if error}
+		{#if error}
 			<p class="result-summary" role="alert">{error}</p>
+		{:else if loading}
+			<p class="result-summary">Loading AI settings…</p>
 		{:else if status}
 			<p class="result-summary" role="status">{status}</p>
 		{/if}
