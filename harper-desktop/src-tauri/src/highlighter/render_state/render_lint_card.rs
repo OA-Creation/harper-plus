@@ -143,12 +143,17 @@ enum ButtonContent<'a> {
 /// explanation are two separate floating cards. The caller supplies bounded layout limits from
 /// [`popup_layout_for_lint`]. The returned rectangles are the actual card bounds for hit-testing.
 ///
+/// `from_ai` marks a lint of the AI check: its reason comes from the AI service, and it has no
+/// Harper rule to disable.
+///
 /// `shown_suggestion` only selects the highlighted row. `tip` is the session's retained decision;
 /// rendering never selects or rotates tips.
+#[allow(clippy::too_many_arguments)]
 pub fn render_lint_card(
     ui: &mut egui::Ui,
     layout: PopupLayout,
     lint: &Lint,
+    from_ai: bool,
     source_text: &str,
     shown_suggestion: Option<usize>,
     tip: Option<&TipLayout>,
@@ -177,7 +182,7 @@ pub fn render_lint_card(
         layout.flyout,
         |ui| {
             let mut action = None;
-            render_flyout(ui, lint, markdown_cache, &mut action);
+            render_flyout(ui, lint, from_ai, markdown_cache, &mut action);
             action
         },
     );
@@ -492,16 +497,21 @@ fn render_list_footer(ui: &mut egui::Ui, action: &mut Option<LintCardAction>) {
 fn render_flyout(
     ui: &mut egui::Ui,
     lint: &Lint,
+    from_ai: bool,
     markdown_cache: &mut CommonMarkCache,
     action: &mut Option<LintCardAction>,
 ) {
-    render_kind_header(ui, lint.lint_kind);
+    render_kind_header(ui, lint.lint_kind, from_ai);
 
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(FLYOUT_WIDTH - 20.0);
-            render_lint_message(ui, markdown_cache, &lint.message, lint.lint_kind);
+            if from_ai {
+                render_ai_reason(ui, &lint.message);
+            } else {
+                render_lint_message(ui, markdown_cache, &lint.message, lint.lint_kind);
+            }
         });
 
     egui::Frame::new()
@@ -541,13 +551,13 @@ fn render_flyout(
             });
         });
 
-    if disable_rule_row(ui).clicked() {
+    if !from_ai && disable_rule_row(ui).clicked() {
         *action = Some(LintCardAction::DisableRule);
     }
 }
 
 /// Renders the lint kind above the explanation, underlined in the lint color.
-fn render_kind_header(ui: &mut egui::Ui, lint_kind: LintKind) {
+fn render_kind_header(ui: &mut egui::Ui, lint_kind: LintKind, from_ai: bool) {
     const BORDER_HEIGHT: f32 = 2.0;
 
     let (rect, _) = ui.allocate_exact_size(
@@ -555,7 +565,12 @@ fn render_kind_header(ui: &mut egui::Ui, lint_kind: LintKind) {
         egui::Sense::hover(),
     );
     let border_top = rect.bottom() - BORDER_HEIGHT;
-    let label = single_line_galley(ui, &lint_kind.to_string(), 12.0, FLYOUT_WIDTH - 20.0);
+    let label = single_line_galley(
+        ui,
+        &kind_title(lint_kind, from_ai),
+        12.0,
+        FLYOUT_WIDTH - 20.0,
+    );
 
     paint_text(
         ui.painter(),
@@ -568,6 +583,27 @@ fn render_kind_header(ui: &mut egui::Ui, lint_kind: LintKind) {
         egui::Rect::from_min_max(egui::pos2(rect.left(), border_top), rect.right_bottom()),
         0.0,
         lint_kind_color32(lint_kind),
+    );
+}
+
+fn kind_title(lint_kind: LintKind, from_ai: bool) -> String {
+    if from_ai {
+        format!("AI · {lint_kind}")
+    } else {
+        lint_kind.to_string()
+    }
+}
+
+/// Renders the reason of an AI fix as plain text. The AI service writes it, so markdown in it must
+/// not turn into links or change which characters the user sees.
+fn render_ai_reason(ui: &mut egui::Ui, reason: &str) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(reason)
+                .size(12.0)
+                .color(MUTED_TEXT_COLOR),
+        )
+        .wrap(),
     );
 }
 
