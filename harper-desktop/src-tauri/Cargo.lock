@@ -3893,6 +3893,7 @@ dependencies = [
  "anyhow",
  "harper-core",
  "lru",
+ "pulldown-cmark",
  "regex",
  "serde",
  "serde_json",
