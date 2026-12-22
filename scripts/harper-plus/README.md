@@ -19,7 +19,7 @@ scripts/harper-plus/macos-check.sh master   # 合并后，在 Mac 上运行
 
 ## Harper Desktop 虚拟机验收
 
-在 Maple 的 macOS 宿主机上从仓库根目录执行。需要 Tart、Xcode、黄金镜像的 SSH 身份和本地构建的 Apple Silicon 应用。先在仓库外准备 Python 环境。所有下载串行进行。
+在维护者的 macOS 宿主机上从仓库根目录执行。需要 Tart、Xcode、黄金镜像的 SSH 身份和本地构建的 Apple Silicon 应用。先在仓库外准备 Python 环境。所有下载串行进行。
 
 ```sh
 export VM_PYTHON="$HOME/.venvs/harper-vm/bin/python"
