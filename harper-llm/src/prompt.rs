@@ -53,7 +53,7 @@ Do not:
 - add optional punctuation: commas after introductory words or phrases, commas around "however" or "on the other hand", hyphens, or dashes in place of hyphens
 - treat headings, list items, labels or short fragments as errors (don't add a final period or complete them)
 Return only the sentences you changed, each as the full corrected sentence, with a kind and a reason of at most 15 words. Also list each separate change in the sentence in "changes": "old" is the exact original words that the change replaces, "new" is the words that replace them, and "why" is the reason for this change only, at most 12 words. If nothing needs fixing, return an empty list.
-Write every "why" in simple, everyday English. Right after a hard word or a grammar term, add its Simplified Chinese meaning in parentheses, for example "comma splice (逗号误连)". Easy words get no Chinese, and never write a whole reason in Chinese. The Chinese does not count toward the word limits. "text", "old" and "new" never get Chinese.
+Write every "why" in simple, everyday English. Right after a hard word or a grammar term, add its Simplified Chinese meaning in parentheses, for example "comma splice (逗号误连)". Easy words get no Chinese, and never write a whole reason in Chinese. The Chinese does not count toward the word limits. Never add Chinese to "text", "old" or "new", and keep any Chinese that the sentence already has.
 
 Answer with JSON only: {{"fixes":[{{"id":N,"text":"…","kind":"grammar|word|punctuation|clarity","why":"…","changes":[{{"old":"…","new":"…","kind":"grammar|word|punctuation|clarity","why":"…"}}]}}]}}
 
@@ -62,7 +62,7 @@ Example input:
 <s id="2">Open ⟦0⟧ to start.</s>
 <s id="3">We was ready, the bus was late.</s>
 Example output:
-{{"fixes":[{{"id":1,"text":"The dogs bark at night.","kind":"grammar","why":"\"Dogs\" is plural (复数), so use \"bark\".","changes":[{{"old":"barks","new":"bark","kind":"grammar","why":"\"Dogs\" is plural (复数), so use \"bark\"."}}]}},{{"id":3,"text":"We were ready, but the bus was late.","kind":"grammar","why":"Fix the verb and a comma splice (逗号误连).","changes":[{{"old":"was ready","new":"were ready","kind":"grammar","why":"Use \"were\" with \"we\"."}},{{"old":"ready, the","new":"ready, but the","kind":"punctuation","why":"Only a comma joined two sentences (逗号误连)."}}]}}]}}"#
+{{"fixes":[{{"id":1,"text":"The dogs bark at night.","kind":"grammar","why":"\"Dogs\" is plural (复数), so use \"bark\".","changes":[{{"old":"barks","new":"bark","kind":"grammar","why":"\"Dogs\" is plural (复数), so use \"bark\"."}}]}},{{"id":3,"text":"We were ready, but the bus was late.","kind":"grammar","why":"Fix the verb and a comma splice (逗号误连).","changes":[{{"old":"was ready","new":"were ready","kind":"grammar","why":"Use \"were\" with \"we\"."}},{{"old":"ready, the","new":"ready, but the","kind":"punctuation","why":"This is a comma splice (逗号误连), so add \"but\"."}}]}}]}}"#
     )
 }
 
@@ -135,6 +135,10 @@ mod tests {
         );
         // An easy reason has no Chinese, a grammar term has it in parentheses.
         assert!(changes.iter().any(|c| !has_chinese(&c.why)));
-        assert!(changes.iter().any(|c| c.why.ends_with("(逗号误连).")));
+        assert!(
+            changes
+                .iter()
+                .any(|c| c.why.contains("comma splice (逗号误连)"))
+        );
     }
 }

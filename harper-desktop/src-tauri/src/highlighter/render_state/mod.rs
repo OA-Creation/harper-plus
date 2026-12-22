@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn popup_wraps_a_reason_with_chinese_and_keeps_all_of_it() {
-        let reason = "Only a comma joined two sentences (逗号误连), so add \"but\" \
+        let reason = "This is a comma splice (逗号误连), so add \"but\" \
                       (连词：用来连接两个句子的词).";
 
         let galley = popup_galleys(LLM_ORIGIN_TAG, reason)

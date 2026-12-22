@@ -1,5 +1,8 @@
 //! Native overlay fonts shared by highlighter windows.
 
+#[cfg(target_os = "macos")]
+use std::sync::LazyLock;
+
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
 
 const ATKINSON_REGULAR: &[u8] =
@@ -43,20 +46,25 @@ fn platform_fonts() -> (FontData, FontData) {
 /// Loads one of macOS's installed Chinese fonts. The reasons of the AI check can contain
 /// Chinese, and no other font here has Chinese characters. PingFang is not listed: since
 /// macOS 15 it has no stable path.
+///
+/// The file is large, so it is read once and shared by every window's context.
 #[cfg(target_os = "macos")]
 fn chinese_font() -> Option<FontData> {
-    [
-        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-        "/System/Library/Fonts/STHeiti Light.ttc",
-    ]
-    .into_iter()
-    .find_map(|path| match std::fs::read(path) {
-        Ok(bytes) => Some(FontData::from_owned(bytes)),
-        Err(error) => {
-            eprintln!("Could not load {path}: {error}");
-            None
-        }
-    })
+    static BYTES: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| {
+        [
+            "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/STHeiti Light.ttc",
+        ]
+        .into_iter()
+        .find_map(|path| match std::fs::read(path) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                eprintln!("Could not load {path}: {error}");
+                None
+            }
+        })
+    });
+    BYTES.as_deref().map(FontData::from_static)
 }
 
 /// Creates an independent overlay context using San Francisco on macOS and Atkinson elsewhere.
