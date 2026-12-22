@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +13,9 @@ SCRIPTS = Path(__file__).resolve().parent
 CONFIG = "harper-desktop/src-tauri/tauri.conf.json"
 TOOLS = ("cargo-about", "codesign", "ditto", "gh", "mac-ci-turn", "minisign", "plutil", "pnpm",
          "security", "spctl", "stat", "xcrun")
-IDENTITY = "Developer ID Application: JIANWEI LI (TEAMID0000)"
+# The script names the certificate without its team.
+IDENTITY = re.search("^identity='(.+)'$", (SCRIPTS / "release-macos.sh").read_text(), re.M)[1]
+IDENTITY += " (TEAMID0000)"
 VERSION = "3.4.1000"
 TAG = f"plus-v{VERSION}"
 BUILD = "mac-ci-turn --build bash"
