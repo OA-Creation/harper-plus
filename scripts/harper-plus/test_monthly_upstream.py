@@ -116,8 +116,11 @@ class MonthlyUpstream(unittest.TestCase):
     def test_listed_paths_are_gone(self):
         root = SCRIPTS.parents[1]
         listed = (root / REMOVED).read_text().splitlines()
-        self.assertTrue(listed)
-        self.assertEqual([name for name in listed if not name or (root / name).exists()], [])
+        self.assertTrue(all(listed))
+        # Ask Git, because ignored files such as node_modules can outlive the deleted folders.
+        tracked = subprocess.run(["git", "ls-files", "--", *listed], cwd=root, check=True, text=True,
+                                 stdout=subprocess.PIPE).stdout
+        self.assertEqual(tracked, "")
 
 
 if __name__ == "__main__":
