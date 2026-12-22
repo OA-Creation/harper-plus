@@ -4,7 +4,7 @@ use super::pending::{next_write, poll_write, schedule_write};
 use super::replace::{replace_edit, replace_edits};
 use super::{CFRange, Editor, TextResult};
 use harper_core::{Span, linting::Suggestion};
-use harper_llm::fix_all::TextEdit;
+use harper_llm::fix_all::{TextEdit, apply_edit};
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 use std::time::Duration;
@@ -37,14 +37,23 @@ enum Change {
 struct App {
     text: Vec<u16>,
     selection: (usize, usize),
+    /// For an app that reports a new selection one readback late: the reported and the next one.
+    late_selection: Option<[(usize, usize); 2]>,
     keys: Vec<String>,
     focus_moved: bool,
     is_password: bool,
     keyboard_used: bool,
     ops: Vec<Op>,
     change: Option<(usize, Change)>,
+    keys_per_poll: usize,
+    ignores_selection: bool,
+    refuses_text_write: bool,
+    no_selected_text: bool,
+    autocorrect: Option<(&'static str, &'static str)>,
     /// Like Discord: AXValue has line breaks that selections do not count.
     hides_newlines: bool,
+    popup_polls: usize,
+    activations: usize,
 }
 
 impl App {
@@ -71,6 +80,10 @@ impl App {
         if self.focus_moved {
             return; // The keys go to another field, such as a password field.
         }
+        let text = match self.autocorrect {
+            Some((from, to)) if from == text => to,
+            _ => text,
+        };
         let (start, end) = self.selection;
         let range = self.index(start)..self.index(end);
         self.text.splice(range, text.encode_utf16());
@@ -79,7 +92,11 @@ impl App {
     }
 
     fn handle_keys(&mut self) {
-        for text in std::mem::take(&mut self.keys) {
+        for text in self
+            .keys
+            .drain(..self.keys_per_poll.min(self.keys.len()))
+            .collect::<Vec<_>>()
+        {
             self.insert(&text);
         }
     }
@@ -98,6 +115,11 @@ impl App {
         }
     }
 
+    fn shown_selection(&self) -> (usize, usize) {
+        self.late_selection
+            .map_or(self.selection, |[shown, _]| shown)
+    }
+
     fn writes(&self) -> usize {
         self.ops.iter().filter(|op| **op == Op::Write).count()
     }
@@ -114,6 +136,7 @@ impl Fake {
     fn with(text: &str, setup: impl FnOnce(&mut App)) -> Self {
         let mut app = App {
             text: text.encode_utf16().collect(),
+            keys_per_poll: usize::MAX,
             ..App::default()
         };
         setup(&mut app);
@@ -152,7 +175,14 @@ impl Editor for Fake {
             false => Ok(()),
         }
     }
-    fn focus_ready(&self, _activate: bool) -> TextResult<bool> {
+    fn focus_ready(&self, activate: bool) -> TextResult<bool> {
+        let mut app = self.0.borrow_mut();
+        app.activations += usize::from(activate);
+        if app.popup_polls > 0 {
+            app.popup_polls -= 1;
+            return Ok(false);
+        }
+        drop(app);
         self.check_focus().map(|()| true)
     }
     fn limit_wait(&self) -> TextResult<impl Sized + '_> {
@@ -162,24 +192,38 @@ impl Editor for Fake {
         Ok(self.op(Op::Read).text())
     }
     fn replace_text(&self, text: &str) -> TextResult<()> {
-        self.op(Op::Write).text = text.encode_utf16().collect();
+        let mut app = self.op(Op::Write);
+        if app.refuses_text_write {
+            return Err("not writable".into());
+        }
+        app.text = text.encode_utf16().collect();
         Ok(())
     }
     fn selected_range(&self) -> TextResult<CFRange> {
-        let (start, end) = self.op(Op::Range).selection;
+        let mut app = self.op(Op::Range);
+        let selection = app.selection;
+        if let Some(late) = &mut app.late_selection {
+            *late = [late[1], selection];
+        }
+        let (start, end) = app.shown_selection();
         Ok(CFRange {
             location: start as isize,
             length: (end - start) as isize,
         })
     }
     fn set_selected_range(&self, range: CFRange) -> TextResult<()> {
-        let start = range.location as usize;
-        self.op(Op::Select).selection = (start, start + range.length as usize);
+        let mut app = self.op(Op::Select);
+        if !app.ignores_selection {
+            let start = range.location as usize;
+            app.selection = (start, start + range.length as usize);
+        }
         Ok(())
     }
     fn selected_text(&self) -> TextResult<Option<String>> {
         let app = self.op(Op::SelectedText);
-        Ok(app.slice(app.selection))
+        Ok(app
+            .slice(app.shown_selection())
+            .filter(|_| !app.no_selected_text))
     }
     fn string_for_range(&self, range: CFRange) -> Option<String> {
         let start = range.location as usize;
@@ -203,6 +247,7 @@ enum Path {
     Discord,
 }
 
+const TYPED: [Path; 2] = [Path::Native, Path::Discord];
 const ALL: [Path; 3] = [Path::Replace, Path::Native, Path::Discord];
 
 fn click(app: &Fake, path: Path, snapshot: &str, edits: Vec<TextEdit>) {
@@ -365,6 +410,96 @@ fn the_last_calls_before_a_write_check_text_selection_focus_and_keyboard() {
 }
 
 #[test]
+fn slow_typing_is_awaited_and_never_repeated() {
+    for path in TYPED {
+        let app = Fake::with(TEXT, |app| app.keys_per_poll = 1);
+        write(&app, path, &two_fixes()).unwrap();
+        assert_eq!(app.text(), FIXED);
+        // "receive and then keep all of" needs two key events.
+        assert_eq!(app.0.borrow().writes(), 3);
+    }
+}
+
+#[test]
+fn a_selection_that_shows_late_is_awaited() {
+    for path in TYPED {
+        let app = Fake::with(TEXT, |app| app.late_selection = Some([(0, 0); 2]));
+        write(&app, path, &two_fixes()).unwrap();
+        assert_eq!(app.text(), FIXED);
+    }
+}
+
+#[test]
+fn unanswered_typing_times_out_without_a_retry_or_the_next_fix() {
+    for path in TYPED {
+        let app = Fake::with(TEXT, |app| app.keys_per_poll = 0);
+        assert!(write(&app, path, &two_fixes()).is_err());
+        assert_eq!(app.text(), TEXT);
+        assert_eq!(app.0.borrow().writes(), 2);
+    }
+}
+
+#[test]
+fn an_app_that_alters_the_typed_text_stops_the_remaining_fixes() {
+    let fixes = edits(TEXT, &[("teh", "the"), ("recieve", "receive")]);
+    for path in TYPED {
+        let app = Fake::with(TEXT, |app| app.autocorrect = Some(("receive", "Receive")));
+        assert!(write(&app, path, &fixes).is_err());
+        assert_eq!(app.text(), "😃 teh cat 你好 Receive it");
+    }
+}
+
+#[test]
+fn clicking_twice_writes_once() {
+    let fixes = edits(TEXT, &[("teh", "the the")]);
+    for path in ALL {
+        let app = Fake::new(TEXT);
+        click(&app, path, TEXT, fixes.clone());
+        click(&app, path, TEXT, fixes.clone());
+        finish(&app).unwrap();
+        // A click on a popup that is still open after the write has an old snapshot.
+        click(&app, path, TEXT, fixes.clone());
+        assert!(finish(&app).is_err());
+        assert_eq!(app.text(), apply_edit(TEXT, &fixes[0]));
+        assert_eq!(app.0.borrow().writes(), 1);
+    }
+}
+
+#[test]
+fn a_second_click_before_the_typed_text_shows_is_refused() {
+    let fixes = edits(TEXT, &[("teh", "the the")]);
+    for path in TYPED {
+        let app = Fake::with(TEXT, |app| app.keys_per_poll = 0);
+        click(&app, path, TEXT, fixes.clone());
+        while app.0.borrow().writes() == 0 {
+            poll_write(true).unwrap();
+        }
+        click(&app, path, TEXT, fixes.clone());
+        app.0.borrow_mut().keys_per_poll = 1;
+        finish(&app).unwrap();
+        assert_eq!(app.text(), apply_edit(TEXT, &fixes[0]));
+        assert_eq!(app.0.borrow().writes(), 1);
+    }
+}
+
+#[test]
+fn editors_with_partial_support_keep_their_text() {
+    type Setup = fn(&mut App);
+    let setups: [(Path, Setup); 3] = [
+        (Path::Replace, |app| app.refuses_text_write = true),
+        (Path::Native, |app| app.ignores_selection = true),
+        (Path::Native, |app| app.no_selected_text = true),
+    ];
+    for (path, setup) in setups {
+        let app = Fake::with(TEXT, setup);
+        assert!(write(&app, path, &two_fixes()).is_err());
+        assert_eq!(app.text(), TEXT);
+        assert_eq!(app.0.borrow().selection, (0, 0));
+        assert!(app.0.borrow().keys.is_empty());
+    }
+}
+
+#[test]
 fn discord_maps_layout_newlines_and_refuses_an_edit_across_them() {
     let text = "hi\n😃\nteh cat";
     let app = Fake::with(text, |app| app.hides_newlines = true);
@@ -376,6 +511,20 @@ fn discord_maps_layout_newlines_and_refuses_an_edit_across_them() {
         let app = Fake::with(text, |app| app.hides_newlines = true);
         assert!(write(&app, path, &edits(text, &[(old, "x")])).is_err());
         assert_eq!(app.text(), text);
+    }
+}
+
+#[test]
+fn waits_for_the_popup_to_give_the_focus_back() {
+    for path in ALL {
+        let app = Fake::with(TEXT, |app| app.popup_polls = 2);
+        write(&app, path, &two_fixes()).unwrap();
+        assert_eq!(app.text(), FIXED);
+        assert_eq!(app.0.borrow().activations, 1);
+
+        let app = Fake::with(TEXT, |app| app.popup_polls = usize::MAX);
+        assert!(write(&app, path, &two_fixes()).is_err());
+        assert_eq!(app.0.borrow().writes(), 0);
     }
 }
 
