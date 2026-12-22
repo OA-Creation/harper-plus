@@ -3,6 +3,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button, Logo } from 'components';
 import { onMount } from 'svelte';
 import { Client } from '$lib/client';
+import { t } from '$lib/i18n';
 
 const SOURCE_URL = 'https://github.com/OA-Creation/harper-plus';
 const ISSUE_URL = 'https://github.com/OA-Creation/harper-plus/issues/new/choose';
@@ -25,11 +26,11 @@ async function loadCurrentVersion() {
 <section class="about">
         <div class="about-mark" aria-hidden="true"><Logo /></div>
         <h1>Harper for Mac</h1>
-        <p class="muted">Version {currentVersion || 'unknown'}</p>
+        <p class="muted">{$t('Version {version}', { version: currentVersion || $t('unknown') })}</p>
         <p>
-          An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is
-          on and you save an API key (密钥), Harper also sends sentences from the text you are editing
-          to your AI service. No accounts, no telemetry.
+          {$t(
+            'An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is on and you save an API key (密钥), Harper also sends sentences from the text you are editing to your AI service. No accounts, no telemetry.',
+          )}
         </p>
         <div class="actions-row center">
           <Button
@@ -37,12 +38,12 @@ async function loadCurrentVersion() {
             class="button"
             type="button"
             on:click={() => void openUrl('https://github.com/OA-Creation/harper-plus/releases/latest')}
-          >Release notes</Button>
-          <Button unstyled class="button" type="button" on:click={() => void openUrl(SOURCE_URL)}>Source on GitHub</Button>
-          <Button unstyled class="button" type="button" on:click={() => void openUrl(ISSUE_URL)}>Report an issue</Button>
+          >{$t('Release notes')}</Button>
+          <Button unstyled class="button" type="button" on:click={() => void openUrl(SOURCE_URL)}>{$t('Source on GitHub')}</Button>
+          <Button unstyled class="button" type="button" on:click={() => void openUrl(ISSUE_URL)}>{$t('Report an issue')}</Button>
         </div>
         <div class="about-footer">
-          Harper is free software released under the Apache 2.0 license.
+          {$t('Harper is free software released under the Apache 2.0 license.')}
           <br />
           Copyright 2026 The Harper Contributors.
         </div>

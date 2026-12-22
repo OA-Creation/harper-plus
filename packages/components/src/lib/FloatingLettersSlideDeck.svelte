@@ -373,6 +373,8 @@ export let slideProgress: number;
 export let onBack: () => void;
 export let onNext: () => void;
 export let nextDisabled = false;
+export let backLabel = 'Back';
+export let nextLabel = 'Next';
 export let showAside = false;
 
 let canvas: HTMLCanvasElement;
@@ -476,12 +478,12 @@ function handleKeydown(event: KeyboardEvent) {
 						{#if slideProgress > 0}
 							<button type="button" class="back" onclick={() => changeStep(-1)}>
 								<span class="back-arrow"><Arrow width="20" height="20" /></span>
-								<span class="back-label">Back</span>
+								<span class="back-label">{backLabel}</span>
 							</button>
 						{/if}
 						{#if slideProgress < 1}
 							<button type="button" class="next" disabled={nextDisabled} onclick={() => changeStep(1)}>
-								<span>Next</span>
+								<span>{nextLabel}</span>
 								<Arrow width="20" height="20" />
 							</button>
 						{/if}

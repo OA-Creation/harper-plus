@@ -5,6 +5,7 @@ import { platform } from '@tauri-apps/plugin-os';
 import { Checkbox, CheckIcon, SettingRow } from 'components';
 import { onMount } from 'svelte';
 import { Client, type InputSource } from '$lib/client';
+import { t, uiLanguage } from '$lib/i18n';
 
 let visible = false;
 let sources: InputSource[] = [];
@@ -20,8 +21,10 @@ onMount(() => {
 	const subscription = listen('input-sources-changed', refresh);
 	void subscription.then(refresh, refresh);
 	window.addEventListener('focus', refresh);
+	const unsubscribe = uiLanguage.subscribe(refresh);
 	return () => {
 		window.removeEventListener('focus', refresh);
+		unsubscribe();
 		void subscription.then(
 			(unlisten) => unlisten(),
 			() => {},
@@ -42,7 +45,8 @@ async function refresh() {
 		error = '';
 		loading = false;
 	} catch (reason) {
-		if (request === generation) error = `Unable to load input source (输入法) settings: ${reason}`;
+		if (request === generation)
+			error = $t('Unable to load input source (输入法) settings: {error}', { error: reason });
 	}
 }
 
@@ -56,7 +60,7 @@ async function toggle(id: string) {
 		selected = next;
 		void refresh();
 	} catch (reason) {
-		error = `Unable to save input source (输入法) settings: ${reason}`;
+		error = $t('Unable to save input source (输入法) settings: {error}', { error: reason });
 	} finally {
 		saving = false;
 	}
@@ -65,8 +69,8 @@ async function toggle(id: string) {
 
 {#if visible}
 	<div class="stanza">
-		<div class="eyebrow">Input sources (输入法)</div>
-		<p class="section-copy">Harper checks your text only when you use an input source (输入法) that you select here.</p>
+		<div class="eyebrow">{$t('Input sources (输入法)')}</div>
+		<p class="section-copy">{$t('Harper checks your text only when you use an input source (输入法) that you select here.')}</p>
 		<div class="rows">
 			{#each sources as source (source.id)}
 				<SettingRow top>
@@ -87,9 +91,9 @@ async function toggle(id: string) {
 		{#if error}
 			<p class="result-summary" role="alert">{error}</p>
 		{:else if loading}
-			<p class="result-summary">Loading input sources (输入法)…</p>
+			<p class="result-summary">{$t('Loading input sources (输入法)…')}</p>
 		{:else if !sources.some((source) => selected.includes(source.id))}
-			<p class="result-summary" role="status">Checking is paused (暂停). Select an input source (输入法) to start again.</p>
+			<p class="result-summary" role="status">{$t('Checking is paused (暂停). Select an input source (输入法) to start again.')}</p>
 		{/if}
 	</div>
 	<div class="divider"></div>

@@ -2,6 +2,7 @@
 import { SearchIcon } from 'components';
 import { onMount } from 'svelte';
 import { type AppSearchResult, Client } from '$lib/client';
+import { t } from '$lib/i18n';
 import AppIcon from './AppIcon.svelte';
 
 export let bundleId = '';
@@ -79,7 +80,7 @@ function submit() {
   class="modal-backdrop"
   role="button"
   tabindex="0"
-  aria-label="Close application picker"
+  aria-label={$t('Close application picker')}
   on:click={close}
   on:keydown={(event) => {
     if (event.key === "Escape" || event.key === "Enter" || event.key === " ") {
@@ -91,7 +92,7 @@ function submit() {
     class="modal"
     role="dialog"
     tabindex="-1"
-    aria-label="Choose an application"
+    aria-label={$t('Choose an application')}
     on:click|stopPropagation={() => {}}
     on:keydown|stopPropagation={(event) => {
       if (event.key === "Escape") {
@@ -100,14 +101,14 @@ function submit() {
     }}
   >
     <div class="modal-head">
-      <strong>Add application</strong>
-      <span>Enter the app bundle ID Harper should watch.</span>
+      <strong>{$t('Add application')}</strong>
+      <span>{$t('Enter the app bundle ID Harper should watch.')}</span>
     </div>
     <div class="modal-search">
       <SearchIcon className="settings-icon" />
       <input
         type="text"
-        placeholder="Search for an app..."
+        placeholder={$t('Search for an app...')}
         value={bundleId}
         disabled={isSaving}
         on:input={handleInput}
@@ -120,7 +121,7 @@ function submit() {
     </div>
     <div class="modal-list">
       {#if isSearching}
-        <div class="empty">Searching...</div>
+        <div class="empty">{$t('Searching...')}</div>
       {:else if searchResults.length > 0}
         {#each searchResults as result}
           <div
@@ -143,17 +144,17 @@ function submit() {
         {/each}
       {:else if trimmedBundleId}
         {#if isDuplicate}
-          <div class="empty">That application is already configured.</div>
+          <div class="empty">{$t('That application is already configured.')}</div>
         {:else}
-          <div class="empty">No matching apps found. Try typing the bundle ID directly (e.g., com.apple.TextEdit)</div>
+          <div class="empty">{$t('No matching apps found. Try typing the bundle ID directly (e.g., com.apple.TextEdit)')}</div>
         {/if}
       {:else}
-        <div class="empty">Search for an app by name, or enter the bundle ID directly.</div>
+        <div class="empty">{$t('Search for an app by name, or enter the bundle ID directly.')}</div>
       {/if}
     </div>
     <div class="modal-actions">
-      <button class="button" type="button" on:click={close}>Cancel</button>
-      <button class="button primary" type="button" disabled={!canAdd} on:click={submit}>Add</button>
+      <button class="button" type="button" on:click={close}>{$t('Cancel')}</button>
+      <button class="button primary" type="button" disabled={!canAdd} on:click={submit}>{$t('Add')}</button>
     </div>
   </div>
 </div>

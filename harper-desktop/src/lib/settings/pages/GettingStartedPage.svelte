@@ -10,6 +10,7 @@ import {
 	type Integration,
 	type OnboardingState,
 } from '$lib/client';
+import { t } from '$lib/i18n';
 import AppIcon from '../components/AppIcon.svelte';
 
 /** Slide identities determine setup gates; only the welcome and test drive need no action. */
@@ -112,7 +113,7 @@ async function loadIntegrations() {
 	try {
 		integrations = await Client.getIntegrations();
 	} catch (error) {
-		integrationsError = `Unable to load integrations: ${error}`;
+		integrationsError = $t('Unable to load integrations: {error}', { error });
 	} finally {
 		isLoadingIntegrations = false;
 	}
@@ -131,7 +132,7 @@ async function enableTextEditForSetup() {
 		}
 		await loadIntegrations();
 	} catch (error) {
-		integrationsError = `Unable to enable TextEdit: ${error}`;
+		integrationsError = $t('Unable to enable TextEdit: {error}', { error });
 	} finally {
 		isEnablingTextEdit = false;
 	}
@@ -145,7 +146,7 @@ async function launchTextEditForTestDrive() {
 	try {
 		await Client.launchApp('com.apple.TextEdit');
 	} catch (error) {
-		testDriveError = `Unable to launch TextEdit: ${error}`;
+		testDriveError = $t('Unable to launch TextEdit: {error}', { error });
 	} finally {
 		isLaunchingTextEdit = false;
 	}
@@ -164,7 +165,9 @@ async function changeStep(direction: -1 | 1) {
 		await Client.setOnboardingState(nextSlide.id);
 		step = nextStep;
 	} catch (error) {
-		onboardingError = `Unable to save onboarding progress: ${error}. Please try again.`;
+		onboardingError = $t('Unable to save onboarding progress: {error}. Please try again.', {
+			error,
+		});
 	} finally {
 		isSavingStep = false;
 	}
@@ -187,7 +190,7 @@ async function completeOnboarding() {
 		await Client.setOnboardingState('complete');
 		onComplete();
 	} catch (error) {
-		onboardingError = `Unable to complete onboarding: ${error}`;
+		onboardingError = $t('Unable to complete onboarding: {error}', { error });
 	} finally {
 		isCompletingOnboarding = false;
 	}
@@ -202,7 +205,10 @@ async function restartHarper() {
 		await Client.setOnboardingState(slides[step].id);
 		await Client.restartHarper();
 	} catch (error) {
-		restartError = `Unable to restart Harper: ${error}. If needed, quit Harper and open the installed application again.`;
+		restartError = $t(
+			'Unable to restart Harper: {error}. If needed, quit Harper and open the installed application again.',
+			{ error },
+		);
 		isRestarting = false;
 	}
 }
@@ -213,7 +219,7 @@ async function openAccessibilitySettings() {
 			'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Accessibility',
 		);
 	} catch (error) {
-		setupError = `Unable to open System Settings: ${error}`;
+		setupError = $t('Unable to open System Settings: {error}', { error });
 	}
 }
 
@@ -234,10 +240,12 @@ async function prepareService() {
 			(!isMacOS || accessibilityStatus === 'Granted') &&
 			!(await Client.startHighlighterService())
 		) {
-			throw new Error('The Harper service did not start. Please try again.');
+			throw new Error($t('The Harper service did not start. Please try again.'));
 		}
 	} catch (error) {
-		setupError = `Unable to ${isMacOS ? 'set up Accessibility' : 'start Harper'}: ${error}`;
+		setupError = isMacOS
+			? $t('Unable to set up Accessibility: {error}', { error })
+			: $t('Unable to start Harper: {error}', { error });
 	} finally {
 		isPreparingService = false;
 	}
@@ -246,8 +254,10 @@ async function prepareService() {
 
 <div class="onboarding-shell">
   <FloatingLettersSlideDeck
-    title={slides[step].title}
-    lede={slides[step].lede}
+    title={$t(slides[step].title)}
+    lede={$t(slides[step].lede)}
+    backLabel={$t('Back')}
+    nextLabel={$t('Next')}
     slideProgress={step / (slides.length - 1)}
     {nextDisabled}
     onBack={() => void changeStep(-1)}
@@ -256,40 +266,40 @@ async function prepareService() {
     {#if slides[step].id === 'welcome' && !isMacOS}
       {#if isPreparingService}
         <div class="onboarding-actions">
-          <p role="status">Starting Harper...</p>
+          <p role="status">{$t('Starting Harper...')}</p>
         </div>
       {:else if setupError}
         <div class="onboarding-actions">
           <p role="alert">{setupError}</p>
-          <Button on:click={() => prepareService()}>Retry Starting Harper</Button>
+          <Button on:click={() => prepareService()}>{$t('Retry Starting Harper')}</Button>
         </div>
       {/if}
     {:else if slides[step].id === 'accessibility'}
       <div class="onboarding-actions">
         <ol class="permission-steps">
-          <li>Open System Settings (or use the button below).</li>
-          <li>Go to <strong>Privacy &amp; Security → Device Control and Data Access</strong> and enable Harper.</li>
-          <li>Come back here to continue.</li>
+          <li>{$t('Open System Settings (or use the button below).')}</li>
+          <li>{$t('Go to')} <strong>{$t('Privacy & Security → Device Control and Data Access')}</strong> {$t('and enable Harper.')}</li>
+          <li>{$t('Come back here to continue.')}</li>
         </ol>
-        <Button color="white" on:click={openAccessibilitySettings}>Open System Settings</Button>
+        <Button color="white" on:click={openAccessibilitySettings}>{$t('Open System Settings')}</Button>
         <span role="status" class="inline-flex items-center justify-center gap-1.5">
           {#if accessibilityStatus === 'Granted'}
             <CheckIcon className="size-5 shrink-0 text-green-700 dark:text-green-400" />
-            Permission granted
+            {$t('Permission granted')}
           {:else if accessibilityStatus === 'NotGranted'}
-            Waiting for permission…
+            {$t('Waiting for permission…')}
           {:else if accessibilityStatus === 'Unsupported'}
-            Permission check unavailable
+            {$t('Permission check unavailable')}
           {:else}
-            Checking permission…
+            {$t('Checking permission…')}
           {/if}
         </span>
         <details class="permission-help">
-          <summary>Having trouble?</summary>
-          <p>If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove Harper from the permission list and add it again.</p>
+          <summary>{$t('Having trouble?')}</summary>
+          <p>{$t('If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove Harper from the permission list and add it again.')}</p>
           {#if accessibilityStatus === 'NotGranted'}
             <button type="button" class="restart-link" disabled={isRestarting} on:click={restartHarper}>
-              {isRestarting ? 'Restarting Harper…' : 'Restart Harper'}
+              {isRestarting ? $t('Restarting Harper…') : $t('Restart Harper')}
             </button>
           {/if}
         </details>
@@ -304,17 +314,17 @@ async function prepareService() {
       <div class="onboarding-actions">
         <p role="status">
           {#if isLoadingIntegrations}
-            Loading integration state...
+            {$t('Loading integration state...')}
           {:else if isEnablingTextEdit}
-            Enabling TextEdit...
+            {$t('Enabling TextEdit...')}
           {:else if integrationReady}
-            TextEdit enabled. Harper will check your writing in this app.
+            {$t('TextEdit enabled. Harper will check your writing in this app.')}
           {/if}
         </p>
         {#if integrationsError}
           <p role="alert">{integrationsError}</p>
           <Button color="white" disabled={isLoadingIntegrations || isEnablingTextEdit} on:click={loadIntegrations}>
-            Retry Loading Integrations
+            {$t('Retry Loading Integrations')}
           </Button>
         {/if}
         <div class="onboarding-app">
@@ -322,7 +332,7 @@ async function prepareService() {
             disabled={!accessibilityReady || isLoadingIntegrations || isEnablingTextEdit || isTextEditEnabled || !!integrationsError}
             on:click={enableTextEditForSetup}
           >
-            {isEnablingTextEdit ? 'Enabling...' : isTextEditEnabled ? 'Enabled' : 'Enable TextEdit'}
+            {isEnablingTextEdit ? $t('Enabling...') : isTextEditEnabled ? $t('Enabled') : $t('Enable TextEdit')}
           </Button>
           <AppIcon bundleId="com.apple.TextEdit" name="TextEdit" />
           <strong>TextEdit</strong>
@@ -334,13 +344,13 @@ async function prepareService() {
           <p role="alert">{testDriveError}</p>
         {/if}
         <Button disabled={isLaunchingTextEdit} on:click={launchTextEditForTestDrive}>
-          {isLaunchingTextEdit ? 'Launching...' : 'Launch TextEdit'}
+          {isLaunchingTextEdit ? $t('Launching...') : $t('Launch TextEdit')}
         </Button>
       </div>
     {:else if slides[step].id === 'ready'}
       <div class="onboarding-actions">
         <Button disabled={isCompletingOnboarding || !accessibilityReady || !integrationReady} on:click={completeOnboarding}>
-          {isCompletingOnboarding ? 'Finishing...' : 'Let’s go'}
+          {isCompletingOnboarding ? $t('Finishing...') : $t('Let’s go')}
         </Button>
       </div>
     {/if}
