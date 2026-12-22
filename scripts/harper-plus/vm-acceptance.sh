@@ -123,9 +123,11 @@ def boot():
 def install():
     guest(f'mkdir -p {config} && cd {config} && touch dictionary.txt && cat > config.json',
           json.dumps(legacy).encode())
-    # A still screen never answers a VNC screenshot request; a ticking clock keeps it changing.
+    # VNC screenshots time out on a black or still screen. These run only in the guest.
     guest("defaults write com.apple.menuextra.clock ShowSeconds -bool true && "
-          "{ killall ControlCenter || true; }")
+          "defaults -currentHost write com.apple.screensaver idleTime 0 && "
+          "{ killall ControlCenter SystemUIServer || true; "
+          "nohup caffeinate -dimsu </dev/null >/dev/null 2>&1 & }")
     with sp.Popen(["tar", "-C", str(app.parent), "-cf", "-", app.name],
                   stdout=sp.PIPE) as archive:
         sp.run(ssh + [target, "mkdir -p ~/Applications && tar -xf - -C ~/Applications"],
