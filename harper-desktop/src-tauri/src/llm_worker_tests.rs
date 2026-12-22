@@ -208,7 +208,13 @@ fn merges_only_non_overlapping_ai_lints() {
 #[test]
 fn disabled_ai_input_source_and_app_do_not_send_requests() {
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut worker = worker(FIX, Duration::ZERO, calls.clone(), Arc::default(), Arc::default());
+    let mut worker = worker(
+        FIX,
+        Duration::ZERO,
+        calls.clone(),
+        Arc::default(),
+        Arc::default(),
+    );
     assert!(tick(&mut worker, "Yesterday we go to the office.", false).is_empty());
     tick_with(
         &mut worker,
