@@ -1,14 +1,12 @@
 //! The pure logic of the "Fix all" action of the suggestion popup.
 //!
-//! "Fix all" fixes every visible error of one text field:
-//! - For each LLM sentence with a visible error, all LLM fixes of that sentence are applied,
-//!   also the fixes that the display merge hides because a Harper lint
-//!   overlaps them.
-//! - A visible lint that no LLM fix covers is applied only when it has exactly one suggestion.
-//! - When the AI check is off or not available, only the Harper lints with exactly one
-//!   suggestion are applied.
-//! - When a fix overlaps another fix, the LLM fix wins. Between two other lints, the lint with
-//!   the lower priority value wins, then the earlier one.
+//! "Fix all" fixes the visible errors of one text field:
+//! - Only lints that the popup offers are applied, and only when they have exactly one
+//!   suggestion. The display merge hides an LLM lint that overlaps a Harper lint. Such an LLM
+//!   lint is never applied, also when the Harper lint has several suggestions or none.
+//! - When the AI check is off or not available, only Harper lints are applied.
+//! - When a fix conflicts with another fix, the Harper fix wins over the LLM fix. Otherwise the
+//!   lint with the lower priority value wins, then the earlier one.
 //!
 //! The chosen fixes are combined into one edit per line, so that one Undo in most apps reverts
 //! a line. An edit never contains a line break: the keyboard write path types the replacement,
@@ -43,12 +41,8 @@ pub struct LlmSentence {
 pub enum LlmState {
     /// The AI check is off, or the model is not available.
     Unavailable,
-    /// The sentences of the text (see [`crate::sentences`]) and all LLM lints of the
-    /// checked sentences, before the display merge.
-    Available {
-        sentences: Vec<LlmSentence>,
-        lints: Vec<Lint>,
-    },
+    /// The sentences of the text (see [`crate::sentences`]).
+    Available { sentences: Vec<LlmSentence> },
 }
 
 /// Replaces the characters in `span` with `text`.
@@ -56,6 +50,15 @@ pub enum LlmState {
 pub struct TextEdit {
     pub span: Span<char>,
     pub text: String,
+}
+
+/// A chosen edit and the message of the lint that it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub edit: TextEdit,
+    pub reason: String,
+    /// The spans of the lints that this fix settles: its own, and those that lost to it.
+    pub settles: Vec<Span<char>>,
 }
 
 /// The edit of one line: the range from the first to the last fix of the line, with all its
@@ -72,49 +75,34 @@ pub enum Choice {
     /// These sentences have a visible error and the LLM has not checked them yet.
     Wait(Vec<String>),
     /// The fixes to apply, sorted by position, without overlaps.
-    Ready(Vec<TextEdit>),
+    Ready(Vec<Fix>),
 }
 
 /// Chooses the fixes for the visible lints of `text`. See the module documentation.
 ///
 /// A visible error outside every LLM sentence (for example a short sentence or a code block)
-/// follows the rule for lints that no LLM fix covers. A fix whose replaced text or new text has
-/// a line break is not applied.
+/// is not waited for. A fix whose replaced text or new text has a line break is not applied.
 pub fn choose_fixes(text: &str, visible: &[VisibleLint], llm: &LlmState) -> Choice {
     let candidates: Vec<Candidate> = match llm {
         LlmState::Unavailable => visible
             .iter()
             .filter(|visible| visible.rule_name != LLM_ORIGIN_TAG)
-            .filter_map(|visible| Candidate::single_suggestion(&visible.lint, false))
+            .filter_map(Candidate::single_suggestion)
             .collect(),
-        LlmState::Available { sentences, lints } => {
-            let with_error: Vec<&LlmSentence> = sentences
-                .iter()
-                .filter(|sentence| {
-                    visible
-                        .iter()
-                        .any(|visible| touches(sentence.span, visible.lint.span))
-                })
-                .collect();
-
-            let missing = unchecked_texts(with_error.iter().copied());
+        LlmState::Available { sentences } => {
+            let missing = unchecked_texts(sentences.iter().filter(|sentence| {
+                visible
+                    .iter()
+                    .any(|visible| touches(sentence.span, visible.lint.span))
+            }));
             if !missing.is_empty() {
                 return Choice::Wait(missing);
             }
 
-            let llm_fixes = lints
+            visible
                 .iter()
-                .filter(|lint| {
-                    with_error
-                        .iter()
-                        .any(|sentence| contains(sentence.span, lint.span))
-                })
-                .filter_map(|lint| Candidate::single_suggestion(lint, true));
-            let other_fixes = visible
-                .iter()
-                .filter_map(|visible| Candidate::single_suggestion(&visible.lint, false));
-
-            llm_fixes.chain(other_fixes).collect()
+                .filter_map(Candidate::single_suggestion)
+                .collect()
         }
     };
 
@@ -361,35 +349,49 @@ fn ends_sentence(chars: &[char], index: usize) -> bool {
 struct Candidate {
     /// The span of the lint. An `InsertAfter` edit is empty at its end, but it fixes this text.
     lint_span: Span<char>,
-    edit: TextEdit,
-    /// `false` for LLM fixes, so they sort first. Then the lint priority, then the position.
+    fix: Fix,
+    /// `false` for Harper fixes, so they sort first. Then the lint priority, then the position.
     rank: (bool, u8, usize, usize),
 }
 
 impl Candidate {
     /// The fix of a lint with exactly one suggestion.
-    fn single_suggestion(lint: &Lint, is_llm: bool) -> Option<Self> {
+    fn single_suggestion(visible: &VisibleLint) -> Option<Self> {
+        let lint = &visible.lint;
         let [suggestion] = lint.suggestions.as_slice() else {
             return None;
         };
         let edit = suggestion_edit(lint.span, suggestion);
-        let rank = (!is_llm, lint.priority, edit.span.start, edit.span.end);
+        let is_llm = visible.rule_name == LLM_ORIGIN_TAG;
+        let rank = (is_llm, lint.priority, edit.span.start, edit.span.end);
 
         Some(Self {
             lint_span: lint.span,
-            edit,
+            fix: Fix {
+                edit,
+                reason: lint.message.clone(),
+                settles: vec![lint.span],
+            },
             rank,
         })
     }
 
-    /// Whether the two candidates fix the same text: their lints overlap or their edits change the same text.
-    fn conflicts_with(&self, other: &Self) -> bool {
-        self.lint_span.overlaps_with(other.lint_span) || conflicts(self.edit.span, other.edit.span)
+    /// Whether the two candidates fix the same text: their lints overlap, their edits change the
+    /// same text, or both fill the same gap between two words.
+    fn conflicts_with(&self, other: &Self, chars: &[char]) -> bool {
+        self.lint_span.overlaps_with(other.lint_span)
+            || conflicts(self.fix.edit.span, other.fix.edit.span)
+            || repeats_words(chars, &self.fix.edit, &other.fix.edit)
+            || match (self.rank.0, other.rank.0) {
+                (false, true) => fill_same_gap(chars, &self.fix.edit, &other.fix.edit),
+                (true, false) => fill_same_gap(chars, &other.fix.edit, &self.fix.edit),
+                _ => false,
+            }
     }
 }
 
 /// The edit that `suggestion` makes on the lint at `span`.
-pub fn suggestion_edit(span: Span<char>, suggestion: &Suggestion) -> TextEdit {
+fn suggestion_edit(span: Span<char>, suggestion: &Suggestion) -> TextEdit {
     match suggestion {
         Suggestion::ReplaceWith(text) => TextEdit {
             span,
@@ -406,27 +408,30 @@ pub fn suggestion_edit(span: Span<char>, suggestion: &Suggestion) -> TextEdit {
     }
 }
 
-/// Keeps the best candidate of each group of overlapping candidates and returns the kept edits
-/// sorted by position. Identical edits (for example a visible LLM lint and the same lint from
-/// the LLM list) overlap, so they are applied once.
-fn resolve_overlaps(text: &str, mut candidates: Vec<Candidate>) -> Vec<TextEdit> {
+/// Keeps the best candidate of each group of overlapping candidates and returns the kept fixes
+/// sorted by position. Identical edits overlap, so they are applied once.
+fn resolve_overlaps(text: &str, mut candidates: Vec<Candidate>) -> Vec<Fix> {
     let chars: Vec<char> = text.chars().collect();
     candidates.sort_by_key(|candidate| candidate.rank);
 
-    let mut kept: Vec<TextEdit> = candidates
+    let mut kept: Vec<Fix> = candidates
         .into_iter()
-        .filter(|candidate| is_safe(&chars, &candidate.edit))
+        .filter(|candidate| is_safe(&chars, &candidate.fix.edit))
         .fold(Vec::new(), |mut kept: Vec<Candidate>, candidate| {
-            if !kept.iter().any(|other| other.conflicts_with(&candidate)) {
-                kept.push(candidate);
+            match kept
+                .iter_mut()
+                .find(|other| other.conflicts_with(&candidate, &chars))
+            {
+                Some(winner) => winner.fix.settles.push(candidate.lint_span),
+                None => kept.push(candidate),
             }
             kept
         })
         .into_iter()
-        .map(|candidate| candidate.edit)
+        .map(|candidate| candidate.fix)
         .collect();
 
-    kept.sort_by_key(|edit| (edit.span.start, edit.span.end));
+    kept.sort_by_key(|fix| (fix.edit.span.start, fix.edit.span.end));
     kept
 }
 
@@ -461,6 +466,81 @@ fn conflicts(a: Span<char>, b: Span<char>) -> bool {
     }
 }
 
+/// Whether two edits with only whitespace between them write the same words twice. A Harper lint
+/// inserts a missing word after the word before it, but an LLM lint puts it on the word after it
+/// (see [`crate::diff::anchor_insertion`]): "want" + " to" and "go" -> "to go".
+fn repeats_words(chars: &[char], a: &TextEdit, b: &TextEdit) -> bool {
+    let (first, second) = if (a.span.start, a.span.end) <= (b.span.start, b.span.end) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    if !only_whitespace_between(chars, first, second) {
+        return false;
+    }
+
+    let words =
+        |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_lowercase).collect() };
+    let repeats = |first: &[String], second: &[String], count: usize| {
+        first.len() >= count && second.len() >= count && first.ends_with(&second[..count])
+    };
+    let (first_new, second_new) = (words(&first.text), words(&second.text));
+    let (first_old, second_old) = (
+        words(&replaced_text(chars, first)),
+        words(&replaced_text(chars, second)),
+    );
+
+    (1..=first_new.len()).any(|count| {
+        repeats(&first_new, &second_new, count) && !repeats(&first_old, &second_old, count)
+    })
+}
+
+/// Whether the `local` edit inserts text next to the `llm` edit, and the LLM edit also adds words
+/// or puts punctuation there. "how" + " to" and "fix" -> "you fix" would give "how to you fix".
+/// A local comma and an LLM edit that only changes or adds words are different fixes.
+fn fill_same_gap(chars: &[char], local: &TextEdit, llm: &TextEdit) -> bool {
+    let after = only_whitespace_between(chars, local, llm);
+    if !after && !only_whitespace_between(chars, llm, local) {
+        return false;
+    }
+    let (local_old, llm_old) = (replaced_text(chars, local), replaced_text(chars, llm));
+    let inserted = if after {
+        local.text.strip_prefix(&local_old)
+    } else {
+        local.text.strip_suffix(&local_old)
+    };
+    let edge = |text: &str| {
+        let mut chars = text.trim().chars();
+        if after {
+            chars.next()
+        } else {
+            chars.next_back()
+        }
+    };
+    let new_edge = edge(&llm.text);
+    let word_count = |text: &str| {
+        let has_letter = |word: &&str| word.contains(char::is_alphanumeric);
+        text.split_whitespace().filter(has_letter).count()
+    };
+
+    inserted.is_some_and(|inserted| {
+        word_count(inserted) > 0 && word_count(&llm.text) > word_count(&llm_old)
+            || new_edge != edge(&llm_old) && new_edge.is_some_and(|edge| !edge.is_alphanumeric())
+    })
+}
+
+/// The text that `edit` replaces.
+fn replaced_text(chars: &[char], edit: &TextEdit) -> String {
+    chars[edit.span.start..edit.span.end].iter().collect()
+}
+
+/// Whether `first` ends before `second` starts, with nothing but whitespace between them.
+fn only_whitespace_between(chars: &[char], first: &TextEdit, second: &TextEdit) -> bool {
+    chars
+        .get(first.span.end..second.span.start)
+        .is_some_and(|gap| gap.iter().all(|c| c.is_whitespace()))
+}
+
 /// Whether a visible lint at `lint` is part of the sentence at `sentence`.
 fn touches(sentence: Span<char>, lint: Span<char>) -> bool {
     if lint.is_empty() {
@@ -468,11 +548,6 @@ fn touches(sentence: Span<char>, lint: Span<char>) -> bool {
     } else {
         lint.start < sentence.end && sentence.start < lint.end
     }
-}
-
-/// Whether the sentence at `sentence` contains the whole lint at `lint`.
-fn contains(sentence: Span<char>, lint: Span<char>) -> bool {
-    sentence.start <= lint.start && lint.end <= sentence.end
 }
 
 /// Line separators that editors expose in AXValue.
@@ -549,7 +624,7 @@ mod tests {
 
     fn ready(choice: Choice) -> Vec<TextEdit> {
         match choice {
-            Choice::Ready(edits) => edits,
+            Choice::Ready(fixes) => fixes.into_iter().map(|fix| fix.edit).collect(),
             Choice::Wait(missing) => panic!("waits for {missing:?}"),
         }
     }
@@ -569,24 +644,21 @@ mod tests {
     const TEXT: &str = "Yesterday I goed to the stor.";
 
     #[test]
-    fn hidden_llm_spelling_fix_replaces_harper_lint() {
-        // Harper suggests several words for "stor"; the LLM fix is hidden behind Harper's lint.
-        let visible = [harper(
-            span_of(TEXT, "stor", 0),
-            vec![replace("store"), replace("star"), replace("story")],
-        )];
-        let llm_state = LlmState::Available {
-            sentences: whole(TEXT, true),
-            lints: vec![
-                llm(span_of(TEXT, "goed", 0), "went"),
-                llm(span_of(TEXT, "stor", 0), "store"),
-            ],
-        };
+    fn harper_lint_without_a_single_fix_is_left_to_the_user() {
+        for suggestions in [vec![], vec![replace("store"), replace("star")]] {
+            let visible = [
+                harper(span_of(TEXT, "stor", 0), suggestions),
+                visible_llm(span_of(TEXT, "goed", 0), "went"),
+            ];
+            let llm_state = LlmState::Available {
+                sentences: whole(TEXT, true),
+            };
 
-        assert_eq!(
-            fixed(TEXT, &visible, &llm_state),
-            "Yesterday I went to the store."
-        );
+            assert_eq!(
+                fixed(TEXT, &visible, &llm_state),
+                "Yesterday I went to the stor."
+            );
+        }
     }
 
     #[test]
@@ -607,22 +679,104 @@ mod tests {
     }
 
     #[test]
-    fn harper_and_llm_overlap_gives_one_edit_with_llm_text() {
-        let goed = span_of(TEXT, "goed", 0);
-        let visible = [harper(goed, vec![replace("goes")])];
+    fn harper_fix_wins_a_conflict_with_an_llm_fix() {
+        // The lints do not overlap, so both are visible, but they insert at the same place.
+        let text = "However we left.";
+        let comma = |rule_name: &str, span, reason: &str| VisibleLint {
+            rule_name: rule_name.to_owned(),
+            lint: Lint {
+                message: reason.to_owned(),
+                ..lint(span, vec![Suggestion::InsertAfter(vec![','])])
+            },
+        };
+        let visible = [
+            comma(LLM_ORIGIN_TAG, Span::new(7, 7), "AI reason"),
+            comma("Comma", Span::new(0, 7), "Harper reason"),
+        ];
         let llm_state = LlmState::Available {
-            sentences: whole(TEXT, true),
-            lints: vec![llm(Span::new(goed.start - 2, goed.end), "I went")],
+            sentences: whole(text, true),
         };
 
-        let edits = ready(choose_fixes(TEXT, &visible, &llm_state));
-
         assert_eq!(
-            edits,
-            vec![TextEdit {
-                span: Span::new(goed.start - 2, goed.end),
-                text: "I went".to_owned(),
-            }]
+            choose_fixes(text, &visible, &llm_state),
+            Choice::Ready(vec![Fix {
+                edit: edit(Span::new(7, 7), ","),
+                reason: "Harper reason".to_owned(),
+                settles: vec![Span::new(0, 7), Span::new(7, 7)],
+            }])
+        );
+    }
+
+    /// The text after a Harper lint on `before` inserts `inserted` and an LLM lint replaces
+    /// `after` with `replacement`.
+    fn fixed_around_a_gap(
+        text: &str,
+        (before, inserted): (&str, &str),
+        (after, replacement): (&str, &str),
+    ) -> String {
+        let visible = [
+            harper(
+                span_of(text, before, 0),
+                vec![Suggestion::InsertAfter(inserted.chars().collect())],
+            ),
+            visible_llm(span_of(text, after, 0), replacement),
+        ];
+        let llm_state = LlmState::Available {
+            sentences: whole(text, true),
+        };
+        fixed(text, &visible, &llm_state)
+    }
+
+    #[test]
+    fn a_missing_word_is_inserted_once() {
+        for replacement in ["to go", "to going", "you to go", ", go"] {
+            assert_eq!(
+                fixed_around_a_gap("I want go home.", ("want", " to"), ("go", replacement)),
+                "I want to go home.",
+                "{replacement}"
+            );
+        }
+        for replacement in ["to fix", "you fix", "I can fix"] {
+            assert_eq!(
+                fixed_around_a_gap("I know how fix it.", ("how", " to"), ("fix", replacement)),
+                "I know how to fix it.",
+                "{replacement}"
+            );
+        }
+        // The LLM lint starts where the Harper lint ends.
+        assert_eq!(
+            fixed_around_a_gap("I want go home.", ("want", " to"), (" go", " you go")),
+            "I want to go home."
+        );
+    }
+
+    #[test]
+    fn a_local_word_before_its_lint_wins_over_an_llm_word_after_the_word_before() {
+        let text = "I want go home.";
+        let visible = [
+            harper(span_of(text, "go", 0), vec![replace("to go")]),
+            visible_llm(span_of(text, "want", 0), "want you"),
+        ];
+        let llm_state = LlmState::Available {
+            sentences: whole(text, true),
+        };
+
+        assert_eq!(fixed(text, &visible, &llm_state), "I want to go home.");
+    }
+
+    #[test]
+    fn different_fixes_on_both_sides_of_a_space_are_both_applied() {
+        assert_eq!(
+            fixed_around_a_gap("However wee left.", ("However", ","), ("wee", "we")),
+            "However, we left."
+        );
+        assert_eq!(
+            fixed_around_a_gap("However you left.", ("However", ","), ("you", "then you")),
+            "However, then you left."
+        );
+        assert_eq!(
+            fixed_around_a_gap("I want go home.", ("want", " to"), ("go", "drive")),
+            "I want to drive home."
         );
     }
 
@@ -643,7 +797,6 @@ mod tests {
                     checked: false,
                 },
             ],
-            lints: Vec::new(),
         };
 
         assert_eq!(
