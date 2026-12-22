@@ -73,9 +73,8 @@ impl<E: Editor> Drop for Selection<E> {
         if self.restore
             && self.original != self.requested
             && let Ok(_timeout) = self.target.limit_wait()
-            && self.target.selected_range().ok() == Some(self.requested)
             && self.target.check_focus().is_ok()
-            && self.target.keyboard_unchanged()
+            && self.target.selected_range().ok() == Some(self.requested)
         {
             let _ = self.target.set_selected_range(self.original);
         }
