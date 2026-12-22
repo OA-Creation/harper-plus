@@ -70,8 +70,12 @@ pub struct RenderState {
 
     /// When `render` last ran, used to move the sidebar at a speed that follows real time.
     last_render: Option<Instant>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     write_warning_until: Option<Instant>,
+
+    /// A write warning that no window has drawn yet, for example because the overlay is hidden.
+    #[cfg(any(target_os = "macos", test))]
+    write_warning_pending: bool,
 
     /// Cache for markdown-rendered lint messages so popup redraws do not repeatedly rebuild markdown
     /// resources from scratch.
@@ -114,8 +118,10 @@ impl RenderState {
             fix_all_opened: (Instant::now(), 0),
             current_sidebar_position: FIRST_ROW_OFFSET,
             last_render: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", test))]
             write_warning_until: None,
+            #[cfg(any(target_os = "macos", test))]
+            write_warning_pending: false,
             markdown_cache: CommonMarkCache::default(),
             ignore_lint,
             add_to_dictionary,
@@ -301,9 +307,9 @@ impl RenderState {
         self.close_popup();
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", test))]
     pub fn warn_about_write(&mut self) {
-        self.write_warning_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+        self.write_warning_pending = true;
     }
 
     /// Draws highlights and the active popup from the same state used by hit-testing so visible
@@ -316,7 +322,12 @@ impl RenderState {
     /// Only the popup's owning window advances the sidebar animation and requests further frames.
     /// Once it reaches its target, an unchanged popup needs no ongoing repaint.
     pub fn render(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
-        #[cfg(target_os = "macos")]
+        // The warning lasts from the first frame that shows it.
+        #[cfg(any(target_os = "macos", test))]
+        if std::mem::take(&mut self.write_warning_pending) {
+            self.write_warning_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+        }
+        #[cfg(any(target_os = "macos", test))]
         if let Some(until) = self.write_warning_until
             && until > Instant::now()
         {
@@ -714,6 +725,23 @@ mod tests {
         state.set_lints(vec![changed]);
 
         assert!(state.fix_all.is_none());
+    }
+
+    #[test]
+    fn a_write_warning_waits_for_a_frame_that_shows_it() {
+        let context = egui::Context::default();
+        let mut state = state(Vec::new());
+
+        state.warn_about_write();
+        assert!(state.write_warning_until.is_none());
+        paint_frame(&mut state, &context, 0, Vec::new());
+
+        assert!(!state.write_warning_pending);
+        assert!(
+            state
+                .write_warning_until
+                .is_some_and(|until| until > Instant::now())
+        );
     }
 
     #[test]

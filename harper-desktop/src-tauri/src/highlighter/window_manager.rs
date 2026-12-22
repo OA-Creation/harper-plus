@@ -364,6 +364,8 @@ impl WindowManagerApp {
             window.set_cursor_hittest(false)?;
         }
         self.cursor_hittest_enabled = false;
+        // Draws a warning about a write that hiding the overlay cancelled.
+        self.request_redraws();
         Ok(())
     }
 

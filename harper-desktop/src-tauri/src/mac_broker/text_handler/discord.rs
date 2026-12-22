@@ -31,7 +31,7 @@ impl TextHandler for DiscordTextHandler {
             suggestion,
             None,
             |range| discord_range(target, snapshot, span, suggestion, range),
-            |_, _| Ok(()),
+            |_, _| Ok(true),
         )
     }
 
