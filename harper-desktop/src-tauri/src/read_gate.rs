@@ -5,9 +5,9 @@ const PASSWORD_FIELD: &str = "AXSecureTextField";
 
 /// Permission to read text during one pass over an editor. Once closed, it stays closed.
 ///
-/// macOS may report a new input source only after the event loop has run, so `allowed` alone can
-/// miss a switch in the middle of a pass. The key count comes from the window server and is always
-/// current. Any key press may be a switch, so it ends the pass; the next one asks again.
+/// A new input source takes a moment to reach `allowed`. The key count comes from the window server
+/// and is always current. Any key press may be a switch, so it ends the pass; the next one asks
+/// again.
 pub struct ReadGate<'a> {
     allowed: &'a dyn Fn() -> bool,
     keys: &'a dyn Fn() -> u32,

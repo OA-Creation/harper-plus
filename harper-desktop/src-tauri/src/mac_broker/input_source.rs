@@ -1,4 +1,7 @@
-//! Text Input Sources must be queried on the macOS main thread.
+//! Text Input Sources must be queried on the macOS main thread, and a process sees a switch only
+//! after its event loop has run. Reading another app keeps the highlighter from running its loop,
+//! so a small watcher process, which does nothing else, reports each switch as it happens.
+use crate::latest_source::LatestSource;
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFType, CFTypeRef, TCFType},
@@ -6,8 +9,18 @@ use core_foundation::{
     dictionary::{CFDictionary, CFDictionaryRef},
     string::{CFString, CFStringRef},
 };
+use core_foundation_sys::runloop::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
 use objc2::MainThreadMarker;
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    io::{self, BufReader, Read, Write},
+    process::{Command, Stdio},
+    sync::Once,
+    thread,
+    time::Duration,
+};
+
+static LATEST: LatestSource = LatestSource::new();
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -77,7 +90,67 @@ pub fn enabled_sources(_: MainThreadMarker) -> Vec<InputSource> {
         .collect()
 }
 
-pub fn current_id(_: MainThreadMarker) -> Option<String> {
+/// The current source, if this process and the watcher agree on it. Needs `start_watcher`.
+pub fn current_id(main_thread: MainThreadMarker) -> Option<String> {
+    LATEST.confirm(local_id(main_thread))
+}
+
+/// Keeps a watcher process running. While there is none, `current_id` returns nothing.
+pub fn start_watcher() {
+    static START: Once = Once::new();
+    START.call_once(|| {
+        thread::spawn(|| {
+            loop {
+                if let Err(error) = follow_watcher() {
+                    eprintln!("input source watcher failed: {error}");
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
+        });
+    });
+}
+
+fn follow_watcher() -> io::Result<()> {
+    // The watcher ends when its input closes, so it cannot outlive this process.
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("input-source-watcher")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    if let Some(output) = child.stdout.take() {
+        LATEST.follow(BufReader::new(output));
+    }
+    let _ = child.kill();
+    child.wait().map(|_| ())
+}
+
+/// Runs as the watcher process: prints the current source, and then each new one.
+pub fn run_watcher() {
+    let main_thread = MainThreadMarker::new().expect("the watcher runs on the main thread");
+    thread::spawn(|| {
+        let _ = io::stdin().read_to_end(&mut Vec::new());
+        std::process::exit(0);
+    });
+    // Makes the notification wake the loop below, which then compares the sources.
+    let _observer = super::notifications::observe_selected_source(|| {});
+    let mut reported = None;
+    loop {
+        let id = local_id(main_thread).unwrap_or_default();
+        if reported.as_ref() != Some(&id) {
+            let mut output = io::stdout().lock();
+            if writeln!(output, "{id}")
+                .and_then(|()| output.flush())
+                .is_err()
+            {
+                return;
+            }
+            reported = Some(id);
+        }
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 1.0, 1) };
+    }
+}
+
+fn local_id(_: MainThreadMarker) -> Option<String> {
     let source = unsafe { TISCopyCurrentKeyboardInputSource() };
     if source.is_null() {
         return None;
