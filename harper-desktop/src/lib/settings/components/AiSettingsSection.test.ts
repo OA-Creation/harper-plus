@@ -12,6 +12,7 @@ const LOCAL = 'http://127.0.0.1:8080';
 let saved: AiSettings;
 let keys: Map<string, string>;
 let failing: Set<string>;
+let finishCheck: { resolve: (result: string) => void; reject: (reason: Error) => void };
 let section: ReturnType<typeof mount> | undefined;
 
 const account = (service: { provider: string; service_address: string }) =>
@@ -43,6 +44,13 @@ beforeEach(async () => {
 					throw new Error('service mismatch');
 				keys.set(account(saved), args.apiKey as string);
 				return;
+			case 'delete_ai_api_key':
+				keys.delete(account(saved));
+				return;
+			case 'check_ai_model':
+				return new Promise((resolve, reject) => {
+					finishCheck = { resolve, reject };
+				});
 			default:
 				throw new Error(`unexpected command ${command}`);
 		}
@@ -197,4 +205,59 @@ test('allows no edits when the settings cannot be loaded', async () => {
 	expect(
 		(document.querySelector('[aria-label="Enable AI checking"]') as HTMLButtonElement).disabled,
 	).toBe(true);
+});
+
+const changesDuringCheck: [string, () => Promise<void>][] = [
+	['an unsaved edit', () => edit('ai-service-address', LOCAL)],
+	[
+		'a saved service change',
+		async () => {
+			await edit('ai-service-address', LOCAL);
+			await click('Save service settings');
+		},
+	],
+	[
+		'a new key',
+		async () => {
+			await edit('ai-api-key', 'another-fake-key');
+			await click('Save key');
+		},
+	],
+	['a deleted key', () => click('删除')],
+];
+
+test.each(
+	changesDuringCheck.flatMap(([name, change]) => [
+		{ name, change, outcome: 'success' },
+		{ name, change, outcome: 'failure' },
+	]),
+)('drops a late model check $outcome after $name', async ({ change, outcome }) => {
+	keys.set(OFFICIAL, 'fake-key');
+	await reopen();
+	await click('Check model');
+	await change();
+	const before = document.body.textContent;
+	if (outcome === 'success') finishCheck.resolve('offered');
+	else finishCheck.reject(new Error('late failure'));
+	await settle();
+	expect(document.body.textContent).toBe(before);
+	expect(before).not.toContain('Checking…');
+});
+
+test('shows a model check result until the service is edited', async () => {
+	keys.set(OFFICIAL, 'fake-key');
+	await reopen();
+	await click('Check model');
+	finishCheck.resolve('offered');
+	await settle();
+	expect(document.body.textContent).toContain('The service lists this model.');
+	expect(button('Check model').disabled).toBe(false);
+
+	await click('Check model');
+	finishCheck.reject(new Error('refused'));
+	await settle();
+	expect(document.body.textContent).toContain('Unable to check model');
+
+	await edit('ai-model', 'example-model');
+	expect(document.body.textContent).not.toContain('Unable to check model');
 });
