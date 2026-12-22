@@ -9,6 +9,9 @@ import sys
 import tarfile
 import tempfile
 
+LICENSES = ("LICENSE", "NOTICE", "harper-ai-client/LICENSE-Lantern",
+            "harper-llm/THIRD_PARTY_NOTICES.md")
+
 
 def verify(folder, version):
     config = json.loads((Path(__file__).resolve().parents[2]
@@ -35,6 +38,10 @@ def verify(folder, version):
         if (info["CFBundleIdentifier"] != config["identifier"]
                 or info["CFBundleShortVersionString"] != version):
             sys.exit("Unexpected app identity or version in signed archive")
+        names = package.getnames()
+        for name in LICENSES:
+            if f"Harper.app/Contents/Resources/licenses/{name}" not in names:
+                sys.exit(f"License file missing from signed archive: {name}")
 
 
 if __name__ == "__main__":
