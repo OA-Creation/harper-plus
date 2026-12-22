@@ -1,27 +1,29 @@
 ---
-title: 安装 Harper Plus 和退回官方版
-description: 从官方 Harper 换成 Harper Plus 的步骤，设置和权限怎么处理，以及怎么退回。
+title: 安装 Harper Plus for Mac 和退回官方版
+description: 从官方 Harper 换成 Harper Plus for Mac 的步骤，设置和权限怎么处理，以及怎么退回。
 ---
 
 # 安装和回退
 
-这些步骤按代码和发版脚本写成，又在虚拟机里照着走过一遍。还没有在真实电脑上走过。
+下文把 Harper Plus for Mac 简称 Harper Plus。
+
+这些步骤按代码和发版脚本写成，改名前在虚拟机里照着走过一遍。改名后的步骤还没有走过，也没有在真实电脑上走过。
 
 ## 换过来之后什么会变
 
 | 项目 | 结果 |
 | --- | --- |
-| 应用 | 名字仍是 `Harper`，会替换掉 `/Applications/Harper.app`。两个版本不要同时运行 |
+| 应用 | 名字是 `Harper Plus for Mac`，不会替换官方的 `/Applications/Harper.app`，要自己移走官方版。两个版本不要同时运行 |
 | 设置和词典 | 沿用。两个版本用同一个文件夹 `~/Library/Application Support/harper-desktop/`。方言、延迟、应用列表都在里面 |
 | 新增的设置 | 生效输入法默认只勾 ABC。AI 检查默认开，没填密钥不发送 |
 | 辅助功能权限 | **要重新给。** 应用标识从 `com.elijahpotter.harper-desktop` 换成了 `com.klaragraff.harper`，签名也不同 |
-| 开机启动 | 应用放在原位置时，原来的开机启动项应当继续有效（未实测） |
+| 开机启动 | **要重新开。** 开机启动项按应用名字保存。换之前先在官方版里关掉，换好后在 Harper Plus 里打开（未实测） |
 | AI 密钥 | 官方版没有。Harper Plus 存在钥匙串的 `com.klaragraff.harper.ai` |
 | 更新 | 改从本仓库的 GitHub Releases 接收，原来的“自动检查更新”开关沿用 |
 
 ## 安装
 
-1. 从菜单栏的 Harper 图标选 Quit，退出官方版。
+1. 官方版开着 `Launch Harper at startup` 的话，先关掉。再从菜单栏的 Harper 图标选 Quit，退出官方版。
 2. 备份官方应用和设置。在“终端”里运行：
 
    ```sh
@@ -31,9 +33,9 @@ description: 从官方 Harper 换成 Harper Plus 的步骤，设置和权限怎�
 
    确认这两样都生成了再继续。以前备份过的话，先改掉旧备份的名字。
 3. 从[本仓库的 Releases 页](https://github.com/OA-Creation/harper-plus/releases/latest)下载 `Harper.app.tar.gz`，双击解压。首版不提供 DMG。
-4. 把解压出的 `Harper.app` 拖进“应用程序”，选择替换。不要改名，不要换位置。
-5. 打开 Harper。发版脚本会对安装包签名并做苹果公证。系统问是否打开从网上下载的应用时，选打开。如果提示应用已损坏或无法验证开发者，停下来，不要绕过。
-6. 给辅助功能权限。打开系统设置 → 隐私与安全性（Privacy & Security），进下面这一页：macOS 27 上叫 Device Control and Data Access，更早的版本叫“辅助功能”（Accessibility）。用 `+` 添加 `/Applications/Harper.app` 并打开开关。列表里原来的 `Harper` 是官方版的，打开它对新版没有用；想退回官方版就先留着。分不清时，可以用 `-` 删掉旧的再添加。几秒后仍不检查，就退出 Harper 再打开。
+4. 把官方的 `/Applications/Harper.app` 移到废纸篓，再把解压出的 `Harper Plus for Mac.app` 拖进“应用程序”。不要改名，不要换位置。
+5. 打开 Harper Plus for Mac。发版脚本会对安装包签名并做苹果公证。系统问是否打开从网上下载的应用时，选打开。如果提示应用已损坏或无法验证开发者，停下来，不要绕过。
+6. 给辅助功能权限。打开系统设置 → 隐私与安全性（Privacy & Security），进下面这一页：macOS 27 上叫 Device Control and Data Access，更早的版本叫“辅助功能”（Accessibility）。用 `+` 添加 `/Applications/Harper Plus for Mac.app` 并打开开关。列表里原来的 `Harper` 是官方版的，打开它对新版没有用；想退回官方版就先留着。几秒后仍不检查，就退出 Harper 再打开。
 7. 打开 Harper 的设置，核对：
    - `General` 页：方言（`English dialect`）和原来一样。延迟（`Debounce delay`）在这一页最底下，也和原来一样。
    - `General` 页的 `Input sources (输入法)`：勾上你打英文用的那个。
@@ -47,7 +49,7 @@ Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dic
 ## 退回官方版
 
 1. 以后不再用 AI 的话，先在 Harper Plus 的 `General` 页 `AI checking` 里点 `Delete key` 删掉密钥。每个服务地址的密钥分开存。
-2. 退出 Harper，把 `/Applications/Harper.app` 移到废纸篓。
+2. 开着 `Launch Harper at startup` 的话，先关掉。退出 Harper Plus，把 `/Applications/Harper Plus for Mac.app` 移到废纸篓。
 3. 解开 `~/Harper-official-backup.zip`，把里面的 `Harper.app` 放回“应用程序”。
 4. 设置可以二选一：
    - **保留现在的设置**：什么都不用做。按代码看，官方版能读 Harper Plus 存的设置，会忽略多出来的项，下次保存时丢掉它们。
@@ -56,7 +58,7 @@ Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dic
      ```sh
      cp ~/harper-desktop-backup/config.json ~/harper-desktop-backup/dictionary.txt ~/Library/"Application Support"/harper-desktop/
      ```
-5. 打开官方版。如果不检查文字，到第 6 步说的权限页里用 `-` 删掉 `Harper`，再用 `+` 重新添加。
+5. 打开官方版，需要的话重新打开开机启动。如果不检查文字，到第 6 步说的权限页里用 `-` 删掉 `Harper`，再用 `+` 重新添加。
 
 以后重新换到 Harper Plus，请重新做一次第 2 步备份，因为 `pre-Plus` 里还是第一次的内容。
 

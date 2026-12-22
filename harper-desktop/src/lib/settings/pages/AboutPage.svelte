@@ -25,7 +25,7 @@ async function loadCurrentVersion() {
 
 <section class="about">
         <div class="about-mark" aria-hidden="true"><Logo /></div>
-        <h1>Harper for Mac</h1>
+        <h1>Harper Plus for Mac</h1>
         <p class="muted">{$t('Version {version}', { version: currentVersion || $t('unknown') })}</p>
         <p>
           {$t(

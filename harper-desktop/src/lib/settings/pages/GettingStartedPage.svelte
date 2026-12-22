@@ -278,7 +278,7 @@ async function prepareService() {
       <div class="onboarding-actions">
         <ol class="permission-steps">
           <li>{$t('Open System Settings (or use the button below).')}</li>
-          <li>{$t('Go to')} <strong>{$t('Privacy & Security → Device Control and Data Access')}</strong> {$t('and enable Harper.')}</li>
+          <li>{$t('Go to')} <strong>{$t('Privacy & Security → Device Control and Data Access')}</strong> {$t('and enable Harper Plus for Mac.')}</li>
           <li>{$t('Come back here to continue.')}</li>
         </ol>
         <Button color="white" on:click={openAccessibilitySettings}>{$t('Open System Settings')}</Button>
@@ -296,7 +296,7 @@ async function prepareService() {
         </span>
         <details class="permission-help">
           <summary>{$t('Having trouble?')}</summary>
-          <p>{$t('If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove Harper from the permission list and add it again.')}</p>
+          <p>{$t('If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove Harper Plus for Mac from the permission list and add it again.')}</p>
           {#if accessibilityStatus === 'NotGranted'}
             <button type="button" class="restart-link" disabled={isRestarting} on:click={restartHarper}>
               {isRestarting ? $t('Restarting Harper…') : $t('Restart Harper')}

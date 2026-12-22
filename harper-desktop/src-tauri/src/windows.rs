@@ -82,7 +82,7 @@ pub fn show_editor_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     }
 
     let window = WebviewWindowBuilder::new(app, "editor", WebviewUrl::App("index.html".into()))
-        .title("Harper")
+        .title("Harper Plus for Mac")
         .inner_size(800.0, 600.0)
         .visible(false)
         .build()?;
@@ -99,7 +99,7 @@ pub fn show_settings_window(app: &tauri::AppHandle) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         // Let the Weirpacks page receive browser File objects for dropped archives.
         .disable_drag_drop_handler()
-        .title("Harper Settings")
+        .title("Harper Plus for Mac Settings")
         .inner_size(1040.0, 800.0)
         .min_inner_size(780.0, 520.0)
         .center()

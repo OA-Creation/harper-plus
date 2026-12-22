@@ -26,11 +26,11 @@ class Verify(unittest.TestCase):
         data = plistlib.dumps({"CFBundleIdentifier": "com.klaragraff.harper",
                                "CFBundleShortVersionString": "3.4.1000"})
         with tarfile.open(self.archive, "w:gz") as package:
-            info = tarfile.TarInfo("Harper.app/Contents/Info.plist")
+            info = tarfile.TarInfo(f"{gate.APP}/Contents/Info.plist")
             info.size = len(data)
             package.addfile(info, io.BytesIO(data))
             for name in gate.LICENSES:
-                package.addfile(tarfile.TarInfo(f"Harper.app/Contents/Resources/licenses/{name}"))
+                package.addfile(tarfile.TarInfo(f"{gate.APP}/Contents/Resources/licenses/{name}"))
         signature = base64.b64encode(b"fixture").decode()
         (self.folder / "Harper.app.tar.gz.sig").write_text(signature)
         self.platform = {"signature": signature, "url": (
