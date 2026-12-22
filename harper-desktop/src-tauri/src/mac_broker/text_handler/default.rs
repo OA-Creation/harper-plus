@@ -5,6 +5,7 @@ use super::{TextHandler, TextResult, TextTarget};
 use accessibility::attribute::AXUIElementAttributes;
 use core_foundation::{base::TCFType, string::CFString};
 use harper_core::{Span, linting::Suggestion};
+use harper_llm::fix_all::{TextEdit, apply_edit};
 
 /// Reads and replaces AXValue for editors without a registered handler.
 pub struct DefaultTextHandler;
@@ -22,8 +23,30 @@ impl TextHandler for DefaultTextHandler {
         utf16_range(snapshot, span.start..span.end).ok_or("invalid suggestion span")?;
         let mut chars = snapshot.chars().collect();
         suggestion.apply(span, &mut chars);
-        let updated = chars.into_iter().collect::<String>();
-        let value = CFString::new(&updated).as_CFType();
+        self.replace_value(target, snapshot, &chars.into_iter().collect::<String>())
+    }
+    fn write_fixes(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edits: Vec<TextEdit>,
+    ) -> TextResult<()> {
+        // One write, so that the editor never holds only some of the fixes.
+        let updated = edits
+            .iter()
+            .rev()
+            .try_fold(snapshot.to_owned(), |text, edit| {
+                utf16_range(&text, edit.span.start..edit.span.end)
+                    .ok_or("invalid suggestion span")?;
+                Ok::<_, &str>(apply_edit(&text, edit))
+            })?;
+        self.replace_value(target, snapshot, &updated)
+    }
+}
+
+impl DefaultTextHandler {
+    fn replace_value(&self, target: &TextTarget, snapshot: &str, updated: &str) -> TextResult<()> {
+        let value = CFString::new(updated).as_CFType();
         target.guard.check()?;
         check_focus(target)?;
         target.guard.check()?;

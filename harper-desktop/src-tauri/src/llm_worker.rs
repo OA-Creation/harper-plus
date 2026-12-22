@@ -13,7 +13,11 @@ use harper_core::{
     linting::Lint,
     spell::{Dictionary, MutableDictionary},
 };
-use harper_llm::{LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport};
+use harper_llm::{
+    LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport,
+    fix_all::{LlmSentence, LlmState},
+    sentences,
+};
 use tokio::{
     runtime::{Builder, Runtime},
     sync::Mutex,
@@ -50,6 +54,8 @@ struct CheckerInputs {
 struct Checked {
     document: Document,
     lints: Vec<Lint>,
+    /// Sentences whose answer is still on its way.
+    pending: Vec<String>,
 }
 
 /// A running or finished check. Dropping it aborts the request and discards its results.
@@ -82,6 +88,8 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     // A check holds this lock during its request. Only one check exists at a time, and aborting
     // it releases the lock, so nothing else waits for the network.
     checker: Option<Arc<Mutex<LlmChecker<T>>>>,
+    /// Splits sentences the way the checker does.
+    config: LlmConfig,
     current: Option<CurrentText>,
     /// Texts whose request failed since the last success. Survives `cancel`, so that switching
     /// apps during an outage does not send them again.
@@ -100,6 +108,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             make_transport: Box::new(make_transport),
             inputs: None,
             checker: None,
+            config: LlmConfig::default(),
             current: None,
             failed_texts: FailedTexts::default(),
         }
@@ -157,6 +166,37 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         lints
     }
 
+    /// What the AI check knows about `text`, for "Fix all". A failed request leaves its sentences
+    /// without AI fixes, so that they are not waited for.
+    pub fn fix_state(&mut self, text: &str, ignored: &IgnoredLints) -> LlmState {
+        let Some(current) = self.current.as_mut().filter(|current| current.text == text) else {
+            return LlmState::Unavailable;
+        };
+        if let Some(check) = &current.check
+            && let Some(checked) = check.results.try_iter().last()
+        {
+            current.latest = Some(checked);
+        }
+        let document = Document::new_markdown_default_curated(text);
+        let mut lints = Vec::new();
+        if let Some(checked) = &current.latest {
+            lints = checked.lints.clone();
+            ignored.remove_ignored(&mut lints, &checked.document);
+        }
+        let sentences = sentences(&document, &self.config)
+            .into_iter()
+            .map(|sentence| LlmSentence {
+                checked: current
+                    .latest
+                    .as_ref()
+                    .is_some_and(|checked| !checked.pending.contains(&sentence.text)),
+                span: sentence.span,
+                text: sentence.text,
+            })
+            .collect();
+        LlmState::Available { sentences, lints }
+    }
+
     /// Aborts any request and discards its results. Cached sentences are kept.
     pub fn cancel(&mut self) {
         self.current = None;
@@ -178,29 +218,27 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             dialect: request.dialect,
             dictionary: request.dictionary.clone(),
         });
-        self.checker = (self.make_transport)(request.settings)
-            .map(|transport| make_checker(transport, request));
+        self.config = checker_config(request);
+        self.checker = (self.make_transport)(request.settings).map(|transport| {
+            Arc::new(Mutex::new(LlmChecker::new(
+                transport,
+                self.config.clone(),
+                request.dialect,
+            )))
+        });
     }
 }
 
-fn make_checker<T: LlmTransport>(
-    transport: T,
-    request: &LlmCheckRequest<'_>,
-) -> Arc<Mutex<LlmChecker<T>>> {
+fn checker_config(request: &LlmCheckRequest<'_>) -> LlmConfig {
     let user_words: BTreeSet<String> = request
         .dictionary
         .words_iter()
         .map(|word| word.iter().flat_map(|c| c.to_lowercase()).collect())
         .collect();
-    let config = LlmConfig {
+    LlmConfig {
         user_words: Arc::new(user_words),
         ..LlmConfig::default()
-    };
-    Arc::new(Mutex::new(LlmChecker::new(
-        transport,
-        config,
-        request.dialect,
-    )))
+    }
 }
 
 fn start_check<T: LlmTransport + 'static>(
@@ -215,12 +253,18 @@ fn start_check<T: LlmTransport + 'static>(
         let document = Document::new_markdown_default_curated(&text);
         let mut checker = checker.lock().await;
         let lookup = checker.lookup(&document);
+        let failed_before = lock(&failed_texts).contains(&text);
+        let request = !lookup.missing.is_empty() && !failed_before;
         let _ = sender.send(Checked {
             document: document.clone(),
             lints: lookup.lints,
+            pending: if request {
+                lookup.missing.clone()
+            } else {
+                Vec::new()
+            },
         });
-        let failed_before = lock(&failed_texts).contains(&text);
-        if lookup.missing.is_empty() || failed_before {
+        if !request {
             return;
         }
 
@@ -237,7 +281,11 @@ fn start_check<T: LlmTransport + 'static>(
             }
         }
         let lints = checker.lookup(&document).lints;
-        let _ = sender.send(Checked { document, lints });
+        let _ = sender.send(Checked {
+            document,
+            lints,
+            pending: Vec::new(),
+        });
     });
     Check { task, results }
 }

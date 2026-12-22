@@ -17,6 +17,7 @@ use core_graphics::{
     event_source::{CGEventSource, CGEventSourceStateID},
 };
 use harper_core::{Span, linting::Suggestion};
+use harper_llm::fix_all::TextEdit;
 use std::time::{Duration, Instant};
 
 pub struct ChromiumTextHandler;
@@ -33,7 +34,73 @@ impl TextHandler for ChromiumTextHandler {
         span: Span<char>,
         suggestion: &Suggestion,
     ) -> TextResult<()> {
-        apply_native_edit(target, snapshot, span, suggestion, Ok)
+        apply_native_edit(target, snapshot, span, suggestion, None, Ok, |_, _| {
+            Ok(true)
+        })
+    }
+
+    fn write_fixes(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edits: Vec<TextEdit>,
+    ) -> TextResult<()> {
+        apply_native_edits(target, snapshot, edits, None, |_, _, _, _, range| Ok(range))
+    }
+}
+
+/// Maps the selection of one edit: the target, the snapshot, the span, the suggestion and the range.
+pub type MapRange = fn(&TextTarget, &str, Span<char>, &Suggestion, CFRange) -> TextResult<CFRange>;
+
+/// Types the edits one at a time, the last one first so that the offsets of the others stay valid.
+/// Each edit passes the same checks as a single suggestion, and the next one starts only after the
+/// editor shows the previous one, with the caret where that typing left it. Only the changed text is typed, which keeps the formatting of the
+/// text between the edits.
+pub fn apply_native_edits(
+    target: &TextTarget,
+    snapshot: &str,
+    mut edits: Vec<TextEdit>,
+    caret: Option<CFRange>,
+    map_range: MapRange,
+) -> TextResult<()> {
+    // Refuse text that cannot be typed before the first edit, not between two.
+    for edit in &edits {
+        typing_chunks(&edit.text)?;
+    }
+    let Some(edit) = edits.pop() else {
+        return Ok(());
+    };
+    let suggestion = edit_suggestion(&edit);
+    let next_target = target.clone();
+    let mut edits = Some(edits);
+    apply_native_edit(
+        target,
+        snapshot,
+        edit.span,
+        &suggestion,
+        caret,
+        |range| map_range(target, snapshot, edit.span, &suggestion, range),
+        move |updated, caret| {
+            if edits.as_ref().is_none_or(Vec::is_empty) {
+                return Ok(true);
+            }
+            // An editor can show the new text before it moves the caret.
+            if range_of(&next_target)? != caret {
+                return Ok(false);
+            }
+            let rest = edits.take().unwrap_or_default();
+            apply_native_edits(&next_target, updated, rest, Some(caret), map_range)?;
+            Ok(true)
+        },
+    )
+}
+
+fn edit_suggestion(edit: &TextEdit) -> Suggestion {
+    let text = edit.text.chars().collect();
+    if edit.span.is_empty() {
+        Suggestion::InsertAfter(text)
+    } else {
+        Suggestion::ReplaceWith(text)
     }
 }
 
@@ -118,12 +185,17 @@ fn verify_selection(
 }
 
 /// Only Discord needs to map layout newlines to selectable text.
+///
+/// `caret` is the selection that must still be there, and `then` gets the text and the caret that
+/// the edit leaves. It returns `false` to be called again.
 pub fn apply_native_edit(
     target: &TextTarget,
     snapshot: &str,
     span: Span<char>,
     suggestion: &Suggestion,
+    caret: Option<CFRange>,
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
+    mut then: impl FnMut(&str, CFRange) -> TextResult<bool> + 'static,
 ) -> TextResult<()> {
     target.guard.check()?;
     check_focus(target)?;
@@ -132,6 +204,7 @@ pub fn apply_native_edit(
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
     let range = map_range(range)?;
     if range.length == 0 && text.is_empty() {
+        then(snapshot, range_of(target)?)?;
         return Ok(());
     }
     // Prepare every event before touching the user's selection.
@@ -145,6 +218,10 @@ pub fn apply_native_edit(
         requested: range,
         restore: false,
     };
+    // Compare the selection that is restored and awaited below, so that no move goes unseen.
+    if caret.is_some_and(|caret| caret != selected.original) {
+        return Err("selection changed between edits".into());
+    }
     let start = if matches!(suggestion, Suggestion::InsertAfter(_)) {
         span.end
     } else {
@@ -175,6 +252,11 @@ pub fn apply_native_edit(
     target.guard.check()?;
     selected.restore = true;
     set_range(target, range)?;
+    let caret_after = CFRange {
+        location: range.location + text.encode_utf16().count() as isize,
+        length: 0,
+    };
+    let mut then = Some(then);
     super::pending::schedule(deadline, move || {
         let target = &selected.target;
         let _timeout = limit_wait(&target.element)?;
@@ -202,12 +284,16 @@ pub fn apply_native_edit(
         let updated = updated.clone();
         let snapshot = snapshot.clone();
         let replacement = replacement.clone();
+        let mut then = then.take().ok_or("edit already posted")?;
         super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
             let _timeout = limit_wait(&target.element)?;
             check_focus(&target)?;
             target.guard.check()?;
             let actual = DefaultTextHandler.read_text(&target)?;
-            confirm_edit(&snapshot, &updated, replacement.clone(), &actual)
+            if !confirm_edit(&snapshot, &updated, replacement.clone(), &actual)? {
+                return Ok(false);
+            }
+            then(&updated, caret_after)
         })?;
         Ok(true)
     })

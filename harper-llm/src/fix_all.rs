@@ -430,7 +430,8 @@ fn resolve_overlaps(text: &str, mut candidates: Vec<Candidate>) -> Vec<TextEdit>
     kept
 }
 
-/// Whether the edit fits in the text and has no line break in its range or its new text.
+/// Whether the edit changes something, fits in the text, has no line break in its range and no
+/// line break or other control character in its new text.
 fn is_safe(chars: &[char], edit: &TextEdit) -> bool {
     edit.span.start <= edit.span.end
         && edit.span.end <= chars.len()
@@ -438,7 +439,14 @@ fn is_safe(chars: &[char], edit: &TextEdit) -> bool {
             .iter()
             .copied()
             .any(is_line_break)
-        && !edit.text.chars().any(is_line_break)
+        && !edit
+            .text
+            .chars()
+            .any(|c| c.is_control() || is_line_break(c))
+        && !edit
+            .text
+            .chars()
+            .eq(chars[edit.span.start..edit.span.end].iter().copied())
 }
 
 /// Whether two edits change the same text. An empty span is an insertion: it conflicts with an
@@ -475,6 +483,20 @@ fn is_line_break(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unsafe_or_empty_changes_are_not_edits() {
+        let chars: Vec<char> = "the cat".chars().collect();
+        let edit = |text: &str| TextEdit {
+            span: Span::new(0, 3),
+            text: text.to_owned(),
+        };
+
+        for text in ["the", "a\tb", "a\u{85}", "a\n"] {
+            assert!(!is_safe(&chars, &edit(text)), "{text:?}");
+        }
+        assert!(is_safe(&chars, &edit("The")));
+    }
 
     /// The span of the `nth` occurrence (from 0) of `word` in `text`, in characters.
     fn span_of(text: &str, word: &str, nth: usize) -> Span<char> {

@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod debug_broker;
+pub mod fix_all;
 mod llm_worker;
 mod tray;
 mod windows;
@@ -21,6 +22,7 @@ use harper_core::{
     linting::{Lint, LintGroup},
     spell::MergedDictionary,
 };
+use harper_llm::fix_all::VisibleLint;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::stderr;
@@ -241,6 +243,7 @@ pub fn popup_debug() {
     let highlighter = Highlighter::new(
         DebugBroker,
         |_, _| BTreeMap::new(),
+        |_, _| fix_all::FixAllPlan::Wait,
         || {},
         |_, _| {},
         |_| {},
@@ -424,6 +427,14 @@ pub fn run_highlighter(has_parent: bool) {
 
         organized_lints
     };
+    let fix_llm_worker = llm_worker.clone();
+    let fix_ignored_lints = ignored_lints.clone();
+    let plan_fix_all = move |text: &str, visible: &[VisibleLint]| {
+        let llm = fix_llm_worker
+            .borrow_mut()
+            .fix_state(text, &fix_ignored_lints.borrow());
+        fix_all::plan(text, visible, &llm)
+    };
     let cancel_checks = move || llm_worker.borrow_mut().cancel();
 
     let ignore_lint = move |lint: &Lint, document: &Document| {
@@ -528,6 +539,7 @@ pub fn run_highlighter(has_parent: bool) {
     if let Err(error) = Highlighter::new(
         broker,
         lint_text,
+        plan_fix_all,
         cancel_checks,
         ignore_lint,
         add_to_dictionary,

@@ -44,11 +44,11 @@ const POPUP_BORDER: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xd7, 0xde);
 const POPUP_SHADOW: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(140, 149, 159, 77);
 const DIVIDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xea, 0xee, 0xf2);
 const HOVER_BACKGROUND: egui::Color32 = egui::Color32::from_black_alpha(11);
-const TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x23, 0x28);
-const MUTED_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x57, 0x60, 0x6a);
+pub const TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x23, 0x28);
+pub const MUTED_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x57, 0x60, 0x6a);
 const SUBTLE_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8b, 0x94, 0x9e);
-const DISMISS_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xe5, 0xe5, 0xe5);
-const BUTTON_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xef, 0xef, 0xef);
+pub const DISMISS_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xe5, 0xe5, 0xe5);
+pub const BUTTON_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xef, 0xef, 0xef);
 const BUTTON_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0x00, 0x00);
 
 /// Measured heading and wrapped body shared by tip painting and popup hit-testing.
@@ -114,6 +114,8 @@ impl TipLayout {
 pub enum LintCardAction {
     Close,
     OpenSettings,
+    /// Preview the fixes of every error in the editor.
+    FixAll,
     /// The pointer is on the suggestion row at this index. The flyout card aligns with that row.
     ///
     /// When the lint has no suggestions, index `0` is the "No replacements" row.
@@ -125,14 +127,14 @@ pub enum LintCardAction {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Glyph {
+pub enum Glyph {
     Sliders,
     BookDown,
 }
 
 /// The visible content of a [`flyout_button`].
 #[derive(Debug, Clone, Copy)]
-enum ButtonContent<'a> {
+pub enum ButtonContent<'a> {
     Text(&'a str),
     Glyph(Glyph),
 }
@@ -156,6 +158,7 @@ pub fn render_lint_card(
     from_ai: bool,
     source_text: &str,
     shown_suggestion: Option<usize>,
+    can_fix_all: bool,
     tip: Option<&TipLayout>,
     markdown_cache: &mut CommonMarkCache,
 ) -> (Option<LintCardAction>, PopupLayout) {
@@ -169,6 +172,7 @@ pub fn render_lint_card(
             lint,
             &problem_text,
             shown_suggestion.unwrap_or(0),
+            can_fix_all,
             tip,
             &mut action,
         );
@@ -201,7 +205,7 @@ pub fn render_lint_card(
 ///
 /// `rect` is the card's maximum bounds. The card shrinks to fit shorter content, but its available
 /// space is reset each frame so a previous short card cannot constrain a longer message.
-fn show_card<R>(
+pub fn show_card<R>(
     ctx: &egui::Context,
     name: &'static str,
     id_salt: impl Hash,
@@ -263,6 +267,7 @@ fn render_suggestion_list(
     lint: &Lint,
     problem_text: &str,
     selected: usize,
+    can_fix_all: bool,
     tip: Option<&TipLayout>,
     action: &mut Option<LintCardAction>,
 ) {
@@ -297,11 +302,37 @@ fn render_suggestion_list(
         }
     }
 
+    if can_fix_all && fix_all_row(ui).clicked() {
+        *action = Some(LintCardAction::FixAll);
+    }
+
     render_list_footer(ui, action);
     if let Some(tip) = tip {
         render_tip_drawer(ui, tip);
     }
     ui.add_space(LIST_PADDING_Y);
+}
+
+/// Renders the row that opens the "Fix all" preview.
+fn fix_all_row(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(LIST_WIDTH, ROW_HEIGHT), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, HOVER_BACKGROUND);
+    }
+    let label = single_line_galley(ui, "Fix all…", 13.0, LIST_WIDTH - 20.0);
+    paint_text(
+        ui.painter(),
+        rect.left() + 10.0,
+        rect.center().y,
+        label,
+        TEXT_COLOR,
+    );
+
+    hover_text(
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        "Preview the fixes for this text before applying them",
+    )
 }
 
 /// Draws a passive note using the same measured text and height as the popup's hit-test bounds.
@@ -654,7 +685,7 @@ fn disable_rule_row(ui: &mut egui::Ui) -> egui::Response {
 /// Renders a compact button in the style of the Chrome extension's `.harper-btn`.
 ///
 /// The fill darkens on hover, like the CSS `brightness(0.92)` filter.
-fn flyout_button(
+pub fn flyout_button(
     ui: &mut egui::Ui,
     content: ButtonContent,
     fill: egui::Color32,
@@ -914,7 +945,8 @@ pub fn popup_layout_for_lint(
         viewport,
         egui::vec2(
             LIST_CARD_WIDTH,
-            list_card_height(row_count(lint), tip_height),
+            // The "Fix all" row is shown with other errors, which this lint cannot tell.
+            list_card_height(row_count(lint) + 1, tip_height),
         ),
         egui::vec2(FLYOUT_CARD_WIDTH, CARD_HEIGHT),
         sidebar_position,
