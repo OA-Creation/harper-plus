@@ -81,6 +81,9 @@ where
             Request::GetAutoEnableNewApps => Response::GetAutoEnableNewApps {
                 enabled: self.config.lock().await.auto_enable_new_apps,
             },
+            Request::GetUiLanguage => Response::GetUiLanguage {
+                language: self.config.lock().await.ui_language,
+            },
             Request::ResolveIntegration { bundle_id } => {
                 let mut config = self.config.lock().await;
                 let previous_len = config.integrations.len();
