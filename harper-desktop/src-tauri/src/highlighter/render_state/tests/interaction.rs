@@ -1,0 +1,297 @@
+//! Marks and the popup as a user meets them: painted shapes, pointer positions, and clicks.
+
+use super::*;
+use std::cell::RefCell;
+
+use harper_llm::fix_all::{LlmSentence, LlmState, TextEdit};
+
+/// Runs one frame of the window `SCREENS[window]` at a display scale.
+fn frame(
+    state: &mut RenderState,
+    context: &egui::Context,
+    window: usize,
+    scale: f32,
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            SCREENS[window].size(),
+        )),
+        events,
+        ..Default::default()
+    };
+    input
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(scale);
+    context
+        .run_ui(input, |ui| state.render(ui, &SCREENS, window))
+        .shapes
+}
+
+/// One overlay window on the built-in display.
+struct Overlay {
+    state: RenderState,
+    context: egui::Context,
+}
+
+impl Overlay {
+    fn new(state: RenderState) -> Self {
+        Self {
+            state,
+            context: super::super::super::fonts::context(),
+        }
+    }
+
+    /// The painted texts and their bounds, after the layout has settled.
+    fn texts(&mut self) -> Vec<(String, egui::Rect)> {
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts.clear();
+            for shape in self.frame(Vec::new()) {
+                collect_texts(&shape.shape, &mut texts);
+            }
+        }
+        texts
+            .iter()
+            .map(|text| (text.galley.text().to_owned(), text.visual_bounding_rect()))
+            .collect()
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>) -> Vec<egui::epaint::ClippedShape> {
+        frame(&mut self.state, &self.context, 0, 1.0, events)
+    }
+
+    fn shows(&mut self, text: &str) -> bool {
+        self.texts().iter().any(|(painted, _)| painted == text)
+    }
+
+    fn find(&mut self, text: &str) -> egui::Rect {
+        let texts = self.texts();
+        let Some((_, rect)) = texts.iter().find(|(painted, _)| painted == text) else {
+            panic!("{text:?} is not in {texts:?}");
+        };
+        *rect
+    }
+
+    fn click(&mut self, text: &str) {
+        let pos = self.find(text).center();
+        assert_eq!(self.state.hit_target_at_pos(pos), HitTarget::Popup);
+        for pressed in [true, false] {
+            self.frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
+    }
+}
+
+fn lint_in(rect: Rect) -> ActionableLint {
+    let mut lint = lint_at(0.0);
+    lint.rect = rect;
+    lint
+}
+
+#[test]
+fn marks_are_painted_where_they_can_be_clicked_at_every_scale() {
+    let rects = [
+        Rect::new(100.25, 100.5, 40.0, 17.5),
+        Rect::new(60.0, 118.0, 25.0, 17.5),
+        Rect::new(-2900.0, -300.0, 30.0, 12.0),
+    ];
+    for scale in [1.0, 1.5, 2.0] {
+        for (window, screen) in SCREENS.iter().enumerate() {
+            let mut state = state(rects.map(lint_in).into());
+            let context = egui::Context::default();
+            let painted: Vec<egui::Rect> = frame(&mut state, &context, window, scale, Vec::new())
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) => Some(rect.rect.translate(screen.min.to_vec2())),
+                    _ => None,
+                })
+                .collect();
+
+            assert_eq!(context.pixels_per_point(), scale);
+            for (index, rect) in rects.iter().map(rect_bounds).enumerate() {
+                let mut underline = rect;
+                underline.min.y = rect.max.y - 2.0;
+                for expected in [rect, underline] {
+                    assert!(
+                        painted.iter().any(|painted| {
+                            (painted.min - expected.min).length() < 0.01
+                                && (painted.max - expected.max).length() < 0.01
+                        }),
+                        "{expected:?} is not in {painted:?}"
+                    );
+                }
+                for pos in [rect.min, rect.center(), rect.max] {
+                    assert_eq!(state.hit_target_at_pos(pos), HitTarget::Lint(index));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_click_picks_the_mark_under_the_pointer() {
+    // The bounds of an error that wraps cover both of its lines. The last mark is one line below.
+    let state = state(vec![
+        lint_in(Rect::new(50.0, 100.0, 400.0, 40.0)),
+        lint_in(Rect::new(100.0, 120.0, 40.0, 20.0)),
+        lint_in(Rect::new(100.0, 140.0, 40.0, 20.0)),
+    ]);
+
+    for (x, y, expected) in [
+        (300.0, 130.0, HitTarget::Lint(0)),
+        (110.0, 130.0, HitTarget::Lint(1)),
+        (110.0, 139.0, HitTarget::Lint(1)),
+        (110.0, 141.0, HitTarget::Lint(2)),
+        (110.0, 161.5, HitTarget::Lint(2)),
+        (110.0, 163.0, HitTarget::None),
+    ] {
+        assert_eq!(state.hit_target_at_pos(egui::pos2(x, y)), expected);
+    }
+}
+
+#[test]
+fn the_popup_stays_on_the_screen_of_its_mark_and_covers_marks_below() {
+    for (window, screen) in SCREENS.iter().enumerate() {
+        let inner = screen.shrink2(egui::vec2(20.0, 10.0));
+        for corner in [
+            inner.left_top(),
+            inner.right_top(),
+            inner.left_bottom(),
+            inner.right_bottom(),
+        ] {
+            let mark = egui::Rect::from_center_size(corner, egui::vec2(40.0, 20.0));
+            let at = |rect: egui::Rect| {
+                lint_in(Rect::new(rect.min.x.into(), rect.min.y.into(), 40.0, 20.0))
+            };
+            let mut state = state(vec![at(mark)]);
+            state.open_popup(Some(0), || None);
+            let contexts = [egui::Context::default(), egui::Context::default()];
+            for _ in 0..4 {
+                for (index, context) in contexts.iter().enumerate() {
+                    frame(&mut state, context, index, 2.0, Vec::new());
+                }
+            }
+
+            let popup = state.popup_layout().expect("the popup is drawn");
+            for card in [popup.list, popup.flyout] {
+                assert!(screen.contains_rect(card), "{card:?} leaves {screen:?}");
+                assert!(!card.intersects(mark), "{card:?} hides {mark:?}");
+            }
+            assert_eq!(popup_window(&SCREENS, &state.lints()[0].rect), Some(window));
+
+            let covered = egui::Rect::from_center_size(popup.list.center(), mark.size());
+            state.last_lints.as_mut().unwrap().push(at(covered));
+            assert_eq!(state.hit_target_at_pos(covered.center()), HitTarget::Popup);
+            state.close_popup();
+            assert_eq!(
+                state.hit_target_at_pos(covered.center()),
+                HitTarget::Lint(1)
+            );
+        }
+    }
+}
+
+#[test]
+fn the_close_button_closes_the_popup_and_frees_its_area() {
+    let mut overlay = Overlay::new(state(vec![lint_at(100.0)]));
+    overlay.state.open_popup(Some(0), || None);
+    let pos = overlay.find("×").center();
+
+    overlay.click("×");
+
+    assert!(!overlay.shows("×"));
+    assert_eq!(overlay.state.hit_target_at_pos(pos), HitTarget::None);
+    assert_eq!(
+        overlay.state.hit_target_at_pos(egui::pos2(110.0, 110.0)),
+        HitTarget::Lint(0)
+    );
+}
+
+const TEXT: &str = "你好 👩‍💻 teh dog runz.";
+const REASON: &str = "The verb does not agree (一致) with \"dog\" \
+                      (主谓一致：主语是单数，动词也要用单数形式).";
+
+/// Two errors in `TEXT` with one fix each, and the edits that "Fix all" writes.
+fn fixable(plan: fn(&str, &[VisibleLint]) -> FixAllPlan) -> (Overlay, Rc<RefCell<Vec<TextEdit>>>) {
+    let written = Rc::new(RefCell::new(Vec::new()));
+    let lints = [
+        ("teh", "the", "ExampleRule"),
+        ("runz", "runs", LLM_ORIGIN_TAG),
+    ]
+    .map(|(old, new, rule_name)| {
+        let start = TEXT[..TEXT.find(old).unwrap()].chars().count();
+        let mut lint = lint_at(100.0 + 10.0 * start as f64);
+        lint.rule_name = rule_name.to_owned();
+        lint.source_text = TEXT.to_owned();
+        lint.lint.span = Span::new(start, start + old.len());
+        lint.lint.suggestions = vec![Suggestion::ReplaceWith(new.chars().collect())];
+        lint.lint.message = REASON.to_owned();
+        let written = written.clone();
+        lint.with_fix_all(move |edits| written.borrow_mut().extend(edits))
+    });
+    let mut state = state(lints.into());
+    state.plan_fix_all = Box::new(plan);
+    state.open_popup(Some(0), || None);
+    (Overlay::new(state), written)
+}
+
+fn ready(text: &str, visible: &[VisibleLint]) -> FixAllPlan {
+    let sentence = LlmSentence {
+        span: Span::new(0, text.chars().count()),
+        text: text.to_owned(),
+        checked: true,
+    };
+    let llm = LlmState::Available {
+        sentences: vec![sentence],
+    };
+    crate::fix_all::plan(text, visible, &llm)
+}
+
+#[test]
+fn fix_all_previews_mixed_text_and_writes_it_only_after_a_later_apply() {
+    let (mut overlay, written) = fixable(ready);
+
+    overlay.click("Fix all…");
+    assert!(overlay.shows("Fix all: 2 changes"));
+    assert!(overlay.shows("你好 👩‍💻 tehthe dog runzruns."));
+    assert!(overlay.shows(&format!("“runz” → “runs”: {REASON}")));
+
+    // Keep the preview new, however slow this test runs.
+    overlay.state.fix_all_opened.0 = Instant::now() + Duration::from_secs(60);
+    overlay.click("Apply");
+    assert!(written.borrow().is_empty());
+    assert!(overlay.shows("Apply"));
+
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    overlay.click("Apply");
+    let fixed = written.borrow().iter().rev().fold(TEXT.to_owned(), |t, e| {
+        harper_llm::fix_all::apply_edit(&t, e)
+    });
+    assert_eq!(fixed, "你好 👩‍💻 the dog runs.");
+    assert!(!overlay.shows("Apply"));
+    assert!(overlay.state.popup_layout().is_none());
+}
+
+#[test]
+fn fix_all_waits_for_the_ai_check_without_offering_apply() {
+    let (mut overlay, written) = fixable(|_, _| FixAllPlan::Wait);
+
+    overlay.click("Fix all…");
+    assert!(overlay.shows("The AI check is still running"));
+    assert!(!overlay.shows("Apply"));
+    overlay.click("Cancel");
+
+    assert!(!overlay.shows("Cancel"));
+    assert!(written.borrow().is_empty());
+}
