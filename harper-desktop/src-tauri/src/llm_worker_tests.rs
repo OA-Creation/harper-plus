@@ -88,6 +88,7 @@ fn worker(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn tick_with<T: LlmTransport + 'static>(
     worker: &mut LlmWorker<T>,
     app_id: &str,
