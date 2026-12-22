@@ -34,7 +34,7 @@ impl TextHandler for ChromiumTextHandler {
         span: Span<char>,
         suggestion: &Suggestion,
     ) -> TextResult<()> {
-        apply_native_edit(target, snapshot, span, suggestion, Ok, |_| Ok(()))
+        apply_native_edit(target, snapshot, span, suggestion, None, Ok, |_, _| Ok(()))
     }
 
     fn write_fixes(
@@ -43,7 +43,7 @@ impl TextHandler for ChromiumTextHandler {
         snapshot: &str,
         edits: Vec<TextEdit>,
     ) -> TextResult<()> {
-        apply_native_edits(target, snapshot, edits, |_, _, _, _, range| Ok(range))
+        apply_native_edits(target, snapshot, edits, None, |_, _, _, _, range| Ok(range))
     }
 }
 
@@ -52,12 +52,13 @@ pub type MapRange = fn(&TextTarget, &str, Span<char>, &Suggestion, CFRange) -> T
 
 /// Types the edits one at a time, the last one first so that the offsets of the others stay valid.
 /// Each edit passes the same checks as a single suggestion, and the next one starts only after the
-/// editor shows the previous one. Only the changed text is typed, which keeps the formatting of the
+/// editor shows the previous one, with the caret where that typing left it. Only the changed text is typed, which keeps the formatting of the
 /// text between the edits.
 pub fn apply_native_edits(
     target: &TextTarget,
     snapshot: &str,
     mut edits: Vec<TextEdit>,
+    caret: Option<CFRange>,
     map_range: MapRange,
 ) -> TextResult<()> {
     // Refuse text that cannot be typed before the first edit, not between two.
@@ -74,8 +75,11 @@ pub fn apply_native_edits(
         snapshot,
         edit.span,
         &suggestion,
+        caret,
         |range| map_range(target, snapshot, edit.span, &suggestion, range),
-        move |updated| apply_native_edits(&next_target, updated, edits, map_range),
+        move |updated, caret| {
+            apply_native_edits(&next_target, updated, edits, Some(caret), map_range)
+        },
     )
 }
 
@@ -169,22 +173,31 @@ fn verify_selection(
 }
 
 /// Only Discord needs to map layout newlines to selectable text.
+///
+/// `caret` is the selection that must still be there, and `then` gets the text and the caret that
+/// the edit leaves.
 pub fn apply_native_edit(
     target: &TextTarget,
     snapshot: &str,
     span: Span<char>,
     suggestion: &Suggestion,
+    caret: Option<CFRange>,
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
-    then: impl FnOnce(&str) -> TextResult<()> + 'static,
+    then: impl FnOnce(&str, CFRange) -> TextResult<()> + 'static,
 ) -> TextResult<()> {
     target.guard.check()?;
     check_focus(target)?;
     target.guard.check()?;
+    if let Some(caret) = caret
+        && range_of(target)? != caret
+    {
+        return Err("selection changed between edits".into());
+    }
     let current = DefaultTextHandler.read_text(target)?;
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
     let range = map_range(range)?;
     if range.length == 0 && text.is_empty() {
-        return then(snapshot);
+        return then(snapshot, range_of(target)?);
     }
     // Prepare every event before touching the user's selection.
     let events = typing_chunks(&text)?
@@ -227,6 +240,10 @@ pub fn apply_native_edit(
     target.guard.check()?;
     selected.restore = true;
     set_range(target, range)?;
+    let caret_after = CFRange {
+        location: range.location + text.encode_utf16().count() as isize,
+        length: 0,
+    };
     let mut then = Some(then);
     super::pending::schedule(deadline, move || {
         let target = &selected.target;
@@ -263,7 +280,7 @@ pub fn apply_native_edit(
             let actual = DefaultTextHandler.read_text(&target)?;
             let confirmed = confirm_edit(&snapshot, &updated, replacement.clone(), &actual)?;
             if confirmed && let Some(then) = then.take() {
-                then(&updated)?;
+                then(&updated, caret_after)?;
             }
             Ok(confirmed)
         })?;

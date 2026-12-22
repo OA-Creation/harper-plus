@@ -33,49 +33,58 @@ pub fn render_fix_all_card(
     anchor: &Rect,
     viewport: egui::Rect,
     plan: &FixAllPlan,
+    preview: u64,
 ) -> (Option<FixAllAction>, egui::Rect) {
     let size = egui::vec2(CARD_WIDTH, CARD_HEIGHT);
     let layout = popup_layout(anchor, viewport, size, egui::Vec2::ZERO, 0.0);
     let ready = matches!(plan, FixAllPlan::Ready { edits, .. } if !edits.is_empty());
 
-    let card = show_card(ui.ctx(), "harper-fix-all-card", (), layout.list, |ui| {
-        let mut action = None;
-        ui.add_space(MARGIN);
-        egui::ScrollArea::vertical()
-            .max_height(layout.list.height() - BUTTONS_HEIGHT - 2.0 * MARGIN)
-            .show(ui, |ui| {
-                indented(ui, |ui| render_plan(ui, plan));
-            });
-        ui.add_space(MARGIN);
-        indented(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if ready
-                    && flyout_button(
+    // Each preview starts at the top, not where an earlier one was scrolled to.
+    let card = show_card(
+        ui.ctx(),
+        "harper-fix-all-card",
+        preview,
+        layout.list,
+        |ui| {
+            let mut action = None;
+            ui.add_space(MARGIN);
+            egui::ScrollArea::vertical()
+                .id_salt(preview)
+                .max_height(layout.list.height() - BUTTONS_HEIGHT - 2.0 * MARGIN)
+                .show(ui, |ui| {
+                    indented(ui, |ui| render_plan(ui, plan));
+                });
+            ui.add_space(MARGIN);
+            indented(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ready
+                        && flyout_button(
+                            ui,
+                            ButtonContent::Text("Apply"),
+                            DISMISS_BACKGROUND,
+                            "Write these changes",
+                        )
+                        .clicked()
+                    {
+                        action = Some(FixAllAction::Apply);
+                    }
+                    if flyout_button(
                         ui,
-                        ButtonContent::Text("Apply"),
-                        DISMISS_BACKGROUND,
-                        "Write these changes",
+                        ButtonContent::Text("Cancel"),
+                        BUTTON_BACKGROUND,
+                        "Change nothing",
                     )
                     .clicked()
-                {
-                    action = Some(FixAllAction::Apply);
-                }
-                if flyout_button(
-                    ui,
-                    ButtonContent::Text("Cancel"),
-                    BUTTON_BACKGROUND,
-                    "Change nothing",
-                )
-                .clicked()
-                {
-                    action = Some(FixAllAction::Cancel);
-                }
+                    {
+                        action = Some(FixAllAction::Cancel);
+                    }
+                });
             });
-        });
-        ui.add_space(MARGIN);
-        action
-    });
+            ui.add_space(MARGIN);
+            action
+        },
+    );
 
     (card.inner, card.response.rect)
 }

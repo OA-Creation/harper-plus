@@ -63,8 +63,10 @@ pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState) -> FixAllPlan {
     let left = visible
         .iter()
         .filter(|visible| {
+            let lint = visible.lint.span;
             !edits.iter().any(|edit| {
-                edit.span.start <= visible.lint.span.end && visible.lint.span.start <= edit.span.end
+                edit.span.overlaps_with(lint)
+                    || edit.span.is_empty() && (lint.start..=lint.end).contains(&edit.span.start)
             })
         })
         .count();

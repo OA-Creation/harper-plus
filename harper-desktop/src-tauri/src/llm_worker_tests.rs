@@ -365,3 +365,20 @@ fn fix_all_waits_for_a_running_check_but_not_for_a_failed_one() {
     worker.cancel();
     assert_eq!(checked(&mut worker), None);
 }
+
+#[test]
+fn fix_all_does_not_wait_for_a_failed_request() {
+    let transport = FakeTransport::default();
+    transport.fails.store(true, Ordering::SeqCst);
+    let mut worker = transport.worker();
+    let text = "We was late for the train.";
+
+    finish(&mut worker, text);
+
+    let LlmState::Available { sentences, lints } = worker.fix_state(text, &IgnoredLints::new())
+    else {
+        panic!("expected the AI state");
+    };
+    assert!(sentences[0].checked);
+    assert!(lints.is_empty());
+}

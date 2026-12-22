@@ -26,6 +26,8 @@ use crate::{
     rect::{ActionableLint, Rect},
 };
 
+const APPLY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// A lint marker, popup, or empty overlay region found during cursor hit-testing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
@@ -60,6 +62,8 @@ pub struct RenderState {
 
     /// The "Fix all" preview, which replaces the suggestion cards of the open popup.
     fix_all: Option<FixAllPlan>,
+    /// When the preview opened, and how many have opened.
+    fix_all_opened: (Instant, u64),
 
     /// The flyout card's drawn offset from the list card's top, in points.
     current_sidebar_position: f32,
@@ -107,6 +111,7 @@ impl RenderState {
             current_tip: None,
             rendered_popup: None,
             fix_all: None,
+            fix_all_opened: (Instant::now(), 0),
             current_sidebar_position: FIRST_ROW_OFFSET,
             last_render: None,
             #[cfg(target_os = "macos")]
@@ -279,6 +284,7 @@ impl RenderState {
             })
             .collect();
         self.fix_all = Some((self.plan_fix_all)(&text, &visible));
+        self.fix_all_opened = (Instant::now(), self.fix_all_opened.1 + 1);
         self.invalidate_popup_bounds();
     }
 
@@ -317,7 +323,7 @@ impl RenderState {
             egui::Area::new("write-warning".into()).interactable(false)
                 .anchor(egui::Align2::CENTER_TOP,[0.0,48.0]).show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label("Harper couldn’t confirm this edit. Check your text before trying again.");
+                        ui.label("Harper couldn’t confirm an edit and stopped. Earlier changes may be applied. Check your text.");
                     });
                 });
             ui.ctx()
@@ -345,6 +351,7 @@ impl RenderState {
                     &to_window_space(&positioned_lint.rect, window_rect),
                     egui::Rect::from_min_size(egui::Pos2::ZERO, window_rect.size()),
                     plan,
+                    self.fix_all_opened.1,
                 );
                 let rendered = rendered.translate(window_rect.min.to_vec2());
                 self.rendered_popup = Some(PopupLayout {
@@ -352,7 +359,11 @@ impl RenderState {
                     flyout: rendered,
                 });
                 match action {
-                    Some(FixAllAction::Apply) => self.apply_fix_all(index),
+                    // The second click of a double click on "Fix all" is not a confirmation.
+                    Some(FixAllAction::Apply) if self.fix_all_opened.0.elapsed() >= APPLY_DELAY => {
+                        self.apply_fix_all(index)
+                    }
+                    Some(FixAllAction::Apply) => {}
                     Some(FixAllAction::Cancel) => self.close_popup(),
                     None => {}
                 }

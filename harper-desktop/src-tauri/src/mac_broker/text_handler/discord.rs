@@ -29,8 +29,9 @@ impl TextHandler for DiscordTextHandler {
             snapshot,
             span,
             suggestion,
+            None,
             |range| discord_range(target, snapshot, span, suggestion, range),
-            |_| Ok(()),
+            |_, _| Ok(()),
         )
     }
 
@@ -40,7 +41,7 @@ impl TextHandler for DiscordTextHandler {
         snapshot: &str,
         edits: Vec<TextEdit>,
     ) -> TextResult<()> {
-        apply_native_edits(target, snapshot, edits, discord_range)
+        apply_native_edits(target, snapshot, edits, None, discord_range)
     }
 }
 
