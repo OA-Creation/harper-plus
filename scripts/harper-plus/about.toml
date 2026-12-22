@@ -1,0 +1,18 @@
+# Licenses accepted in the Harper Desktop bundle. `cargo about` fails on any other.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MPL-2.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Our own crates. Their notices are bundled separately, see tauri.conf.json.
+private = { ignore = true }

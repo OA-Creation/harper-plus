@@ -10,7 +10,7 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 CONFIG = "harper-desktop/src-tauri/tauri.conf.json"
-TOOLS = ("codesign", "ditto", "gh", "mac-ci-turn", "minisign", "plutil", "pnpm", "spctl",
+TOOLS = ("cargo-about", "codesign", "ditto", "gh", "mac-ci-turn", "minisign", "plutil", "pnpm", "spctl",
          "stat", "xcrun")
 VERSION = "3.4.1000"
 TAG = f"plus-v{VERSION}"
