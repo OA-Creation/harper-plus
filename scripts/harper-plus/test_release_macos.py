@@ -128,10 +128,13 @@ class Release(unittest.TestCase):
         (self.root / "assets/latest.json").write_text('{"version": "3.4.1", "platforms": {}}')
         self.assert_not_already_published("mismatch")
 
-    def test_tag_without_a_public_release_stops(self):
+    def test_tag_that_does_not_match_a_public_release_stops(self):
         self.git("push", "-q", "origin", f"HEAD:refs/tags/{TAG}")
-        self.set(releases={TAG: {"isDraft": True}})
-        self.assert_not_already_published("its release is not public")
+        public = {"isDraft": False, "isPrerelease": False, "targetCommitish": self.head()}
+        for change in ({"isDraft": True}, {"isPrerelease": True}, {"targetCommitish": "0" * 40}):
+            with self.subTest(change):
+                self.set(releases={TAG: public | change})
+                self.assert_not_already_published("is not a public release")
 
     def assert_not_already_published(self, message):
         code, output, calls = self.publish()

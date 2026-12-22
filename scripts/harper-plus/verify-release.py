@@ -10,7 +10,8 @@ import tarfile
 import tempfile
 
 LICENSES = ("LICENSE", "NOTICE", "harper-ai-client/LICENSE-Lantern",
-            "harper-llm/THIRD_PARTY_NOTICES.md")
+            "harper-context-ranker/data/NOTICE", "harper-llm/THIRD_PARTY_NOTICES.md",
+            "AtkinsonHyperlegible-OFL.txt")
 
 
 def verify(folder, version):

@@ -69,8 +69,7 @@ class Verify(unittest.TestCase):
         resources = json.loads((folder / "tauri.conf.json").read_text())["bundle"]["resources"]
         for source in resources:
             self.assertTrue((folder / source).is_file(), source)
-        for name in gate.LICENSES:
-            self.assertEqual(resources[f"../../{name}"], f"licenses/{name}")
+        self.assertCountEqual(resources.values(), [f"licenses/{name}" for name in gate.LICENSES])
 
     def test_manifest_mismatch(self):
         for field in ("url", "signature"):

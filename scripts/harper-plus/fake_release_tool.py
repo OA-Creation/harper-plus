@@ -51,7 +51,7 @@ def github():
         show(releases[tag])
     elif command == "create":
         assert tag not in releases
-        releases[tag] = {"tagName": tag, "isDraft": True, "databaseId": 1,
+        releases[tag] = {"tagName": tag, "isDraft": True, "isPrerelease": False, "databaseId": 1,
                          "targetCommitish": option("--target")}
     elif command == "edit":
         if "--target" in args:

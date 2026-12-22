@@ -41,8 +41,9 @@ if [[ $mode == --publish ]]; then
     # GitHub creates the tag when the draft goes public, even if the reply never reached us.
     released=$(git ls-remote --tags --refs origin "refs/tags/$tag" | cut -f1)
     if [[ -n $released ]]; then
-        draft=$(gh release view "$tag" -R OA-Creation/harper-plus --json isDraft --jq .isDraft)
-        [[ $draft == false ]] || fail "$tag exists but its release is not public"
+        state=$(gh release view "$tag" -R OA-Creation/harper-plus --json isDraft,isPrerelease,targetCommitish \
+            --jq '[.isDraft,.isPrerelease,.targetCommitish] | join(" ")')
+        [[ $state == "false false $released" ]] || fail "$tag exists but is not a public release of $released"
         download_release
         echo "$version is already published from $released. Nothing to do."
         exit 0
