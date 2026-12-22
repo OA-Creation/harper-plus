@@ -417,9 +417,7 @@ impl OsBroker for MacBroker {
             changed
         };
         let input_policy = self.input_policy.as_ref();
-        let input_source_allowed = || {
-            input_policy.is_some_and(|policy| policy.valid() && policy())
-        };
+        let input_source_allowed = || input_policy.is_some_and(|policy| policy.valid() && policy());
         let collector = RectCollector::new(
             &focused,
             lint_text,
