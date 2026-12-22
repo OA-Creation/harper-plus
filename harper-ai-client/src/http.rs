@@ -6,7 +6,9 @@ use super::*;
 mod limits;
 #[cfg(test)]
 mod mock;
+mod models;
 pub use limits::{ModelCheck, Usage};
+pub use models::{LEVEL_OFF, LEVEL_ON, ModelInfo};
 use reqwest::{Client, RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{
@@ -79,6 +81,7 @@ pub struct AiClient {
     model: String,
     keys: Arc<dyn KeyStore>,
     timeout: Duration,
+    key_optional: bool,
 }
 
 fn http_client() -> Result<&'static Client, Failure> {
@@ -126,6 +129,17 @@ impl Service {
     }
 }
 
+impl Service {
+    /// A path outside the API's own, such as the native API of a local model server.
+    fn at_root(&self, path: &str) -> String {
+        let host = self.base.find("://").map_or(0, |i| i + 3);
+        let end = self.base[host..]
+            .find('/')
+            .map_or(self.base.len(), |i| host + i);
+        format!("{}/{path}", &self.base[..end])
+    }
+}
+
 impl AiClient {
     pub fn new(service: Service, model: impl Into<String>, keys: Arc<dyn KeyStore>) -> Self {
         Self {
@@ -133,7 +147,14 @@ impl AiClient {
             model: model.into(),
             keys,
             timeout: Duration::from_secs(30),
+            key_optional: false,
         }
+    }
+
+    /// Lets requests to a service on this computer go without a key when none is saved.
+    pub fn key_optional(mut self) -> Self {
+        self.key_optional = self.service.is_local();
+        self
     }
 
     fn error(&self, kind: Failure) -> Error {
@@ -170,8 +191,12 @@ impl AiClient {
             .await
             .ok()
             .and_then(Result::ok)
-            .flatten()
             .ok_or(Failure::Credentials)?;
+        let key = match key {
+            Some(key) => key,
+            None if self.key_optional => return Ok(request),
+            None => return Err(Failure::Credentials),
+        };
         Ok(match self.service.provider {
             Provider::Anthropic => {
                 let mut value =

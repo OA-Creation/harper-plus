@@ -3,7 +3,9 @@
 use url::{Host, Url};
 mod http;
 mod pausing;
-pub use http::{AiClient, Error, Failure, ModelCheck, Transport, Usage};
+pub use http::{
+    AiClient, Error, Failure, LEVEL_OFF, LEVEL_ON, ModelCheck, ModelInfo, Transport, Usage,
+};
 pub use pausing::PausingKeyStore;
 
 pub const KEYCHAIN_SERVICE: &str = "com.klaragraff.harper.ai";
@@ -28,12 +30,7 @@ impl Service {
     /// Plain HTTP is reserved for local model servers.
     pub fn new(provider: Provider, address: &str) -> Result<Self, InvalidAddress> {
         let url = Url::parse(address.trim()).map_err(|_| InvalidAddress)?;
-        let local = match url.host() {
-            Some(Host::Ipv4(ip)) => ip.is_loopback(),
-            Some(Host::Ipv6(ip)) => ip.is_loopback(),
-            Some(Host::Domain("localhost")) => true,
-            _ => false,
-        };
+        let local = is_loopback(&url);
         if !(url.scheme() == "https" || (local && url.scheme() == "http"))
             || !url.username().is_empty()
             || url.password().is_some()
@@ -48,6 +45,11 @@ impl Service {
         })
     }
 
+    /// Whether the service runs on this computer.
+    pub fn is_local(&self) -> bool {
+        Url::parse(&self.base).is_ok_and(|url| is_loopback(&url))
+    }
+
     pub fn account(&self) -> String {
         let protocol = match self.provider {
             Provider::Anthropic => "anthropic",
@@ -58,6 +60,15 @@ impl Service {
 
     pub fn configured(&self, store: &dyn KeyStore) -> Result<bool, StoreError> {
         Ok(store.read(self)?.is_some())
+    }
+}
+
+fn is_loopback(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain(domain)) => domain == "localhost",
+        None => false,
     }
 }
 

@@ -91,7 +91,7 @@ impl AiClient {
     }
 
     // Serialize requests per provider and model. A cancelled future releases the lock.
-    async fn limited(&self, request: RequestBuilder) -> Result<Value, Failure> {
+    pub async fn limited(&self, request: RequestBuilder) -> Result<Value, Failure> {
         let bucket = self.bucket();
         let mut state = bucket.lock().await;
         if state
@@ -147,7 +147,7 @@ impl AiClient {
     }
 }
 
-fn undated(name: &str) -> &str {
+pub fn undated(name: &str) -> &str {
     fn digits(text: &str) -> bool {
         !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
     }
