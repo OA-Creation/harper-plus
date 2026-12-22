@@ -1,0 +1,9 @@
+.buildkite/commands/build-desktop.sh
+.buildkite/pipeline.yml
+.buildkite/shared-pipeline-vars
+.bundle
+.ruby-version
+.xcode-version
+Gemfile
+Gemfile.lock
+fastlane
