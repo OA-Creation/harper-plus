@@ -1,13 +1,13 @@
 ---
-title: Harper Plus 3.4.1000 发版说明（草稿）
+title: Harper Plus 3.4.1000 发版说明
 description: 首版和官方 Harper 相比多了什么，有哪些已知风险，哪些还没测过。
 ---
 
-# Harper Plus 3.4.1000（草稿，还没发布）
+# Harper Plus 3.4.1000
 
 Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版，和官方没有关系。它检查英文拼写和语法。只支持 Apple Silicon 的 Mac。
 
-从官方版换过来，请先看[安装和回退](./install.md)。
+从官方版换过来，请先看[安装和回退](https://github.com/OA-Creation/harper-plus/blob/master/docs/harper-plus/install.md)。
 
 ## 比官方版多了什么
 
@@ -29,7 +29,6 @@ Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非
 - 超过 16000 字节的文字不发给 AI。
 - 默认只勾 ABC。如果你打英文用的是别的键盘布局（例如 U.S.），要在设置里勾上，否则不会检查。
 - 切换输入法后，Harper 约 0.02–0.4 秒后才知道（虚拟机实测：快捷键约 0.02–0.03 秒，点菜单约 0.4 秒）。这段时间它还按原来的输入法处理。
-- 设置里的 Release notes、Source on GitHub、Report an issue 按钮和菜单里的 Report Issue，打开的还是官方 Harper 的页面。不要从那里下载，那样会装回官方版。
 
 ## 还没测过
 

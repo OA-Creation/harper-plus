@@ -31,6 +31,8 @@ jobs:
       contents: read # To check out the repository.
     name: just ${{ matrix.task }}
     strategy:
+      # One failed task must not cancel the others, or all of them need a re-run.
+      fail-fast: false
       matrix:
         task:
           [

@@ -14,7 +14,7 @@ scripts/harper-plus/macos-check.sh master   # 合并后，在 Mac 上运行
 - 脚本把 PR 最新提交合进当前 master，在 `~/.cache/harper-plus-macos-check` 的独立工作区里检查，不动当前工作区。测试使用空的临时主目录，不读真实的 Harper 配置。
 - 结果以 `macOS (local)` 状态记在被检查的提交上，显示在 PR 的检查列表里。PR 有新提交就要重跑。文件内容和 Rust 版本都与上次通过时相同则直接记为通过，所以合并后的 master 通常不用重新编译。
 - `Local macOS Check` 工作流给还没有结果的提交标上“等待”。
-- 仓库没有分支保护，所以一律用 `merge-pr.sh` 合并，不点网页上的合并按钮。它要求最新提交的本机 macOS 检查和 GitHub 检查全部通过，否则拒绝合并。每个 PR 必跑的 GitHub 检查按名字列在脚本里，缺一项也拒绝；增删或改名这些检查时同步改列表。
+- 仓库没有分支保护，所以一律用 `merge-pr.sh` 合并，不点网页上的合并按钮。它要求最新提交的本机 macOS 检查和 GitHub 检查全部通过，否则拒绝合并。每个 PR 必跑的 GitHub 检查按名字列在 `require-checks.sh` 里（发版脚本也用它），缺一项也拒绝；增删或改名这些检查时同步改列表。
 - 脚本拒绝运行来自 fork 的 PR。不要在本仓库安装自托管 runner：仓库公开，外人的 PR 可能借此在 Mac 上执行代码。
 
 ## Harper Desktop 虚拟机验收
@@ -88,9 +88,11 @@ python3 scripts/harper-plus/next-version.py
 scripts/harper-plus/release-macos.sh --dry-run 3.4.1000
 ```
 
-使用本机 Developer ID 签名，更新私钥保存在 `~/.config/harper-plus/updater.key`，权限为 600。配套的 `.pub` 必须与 Tauri 配置一致。dry-run 不公证、不发布，但会用签名证书给应用签名、联网取时间戳，并用更新私钥给更新包签名。钥匙串可能弹窗询问能否使用证书，没人点就会一直等。Gatekeeper 可能提示 `Unnotarized Developer ID`。更新包、签名和清单位于 `target/harper-plus/plus-v3.4.1000/`。
+使用本机 Developer ID 签名，更新私钥保存在 `~/.config/harper-plus/updater.key`，权限为 600。配套的 `.pub` 必须与 Tauri 配置一致。dry-run 不公证、不发布，但会用签名证书给应用签名、联网取时间戳，并用更新私钥给更新包签名。钥匙串可能弹窗询问能否使用证书，没人点就会一直等。它还会只读查一次公证配置。Gatekeeper 可能提示 `Unnotarized Developer ID`。更新包、签名和清单位于 `target/harper-plus/plus-v3.4.1000/`。
 
-正式发布时，在干净的最新 master 上将 `--dry-run` 改为 `--publish`，并使用计算出的版本号。脚本通过 `moments-notary` 提交公证、装订票据并验证 Gatekeeper，再为最终包签名，向本仓库上传草稿并发布为最新版本。只支持 `darwin-aarch64`。
+正式发布前，先对最新 master 跑 `macos-check.sh master`，并等 GitHub 检查全部通过。脚本在编译前核对这两项、签名证书和公证配置，缺一项就停下，没有跳过开关。
+
+正式发布时，在干净的最新 master 上将 `--dry-run` 改为 `--publish`，并使用计算出的版本号。发版说明取自 `docs/harper-plus/release-notes-<版本>.md`（去掉文件头和标题），里面还写着“草稿”或有相对链接就停下。没有这个文件时用 GitHub 自动生成的说明。脚本通过 `moments-notary` 提交公证、装订票据并验证 Gatekeeper，再为最终包签名，向本仓库上传草稿并发布为最新版本。只支持 `darwin-aarch64`。
 
 发版机须安装 `minisign` 和 `cargo-about`（`cargo install --locked cargo-about --features cli`，用 0.9.3 验证过）。打包时 `third-party-licenses.py` 按锁文件生成全部 Rust 和 npm 依赖的许可汇总，放进应用。遇到 `about.toml` 或脚本里没列的许可就停下，确认可用后再加。脚本用应用内置公钥验证清单签名和压缩包，核对包内版本、标识、更新 URL 与平台。发布前回下载草稿的三份资产，逐字节比较并重新验签。任一步失败保留草稿，停止发布。用同一版本号重跑：没发布就接着用草稿，已经发布（例如发布后断网）就下载核验后正常结束。
 
