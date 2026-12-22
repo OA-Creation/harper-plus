@@ -9,7 +9,7 @@ use harper_core::Dialect;
 use crate::LlmConfig;
 use crate::diff::{Hunk, anchor_insertion, apply_hunks, to_hunks, tokenize};
 use crate::guards::{Rejection, guard_fix, says_no_error};
-use crate::mask::{Masked, mask, unmask};
+use crate::mask::{Masked, mask, protected_ranges, unmask};
 use crate::prompt::{keep_words_note, system_prompt, user_prompt};
 use crate::response::{Change, Fix, parse_fixes};
 
@@ -150,6 +150,9 @@ pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64)
         })
         .collect();
     let fixes = explained_fixes(original, hunks, &changes, &fix.kind, fix.why.trim());
+    if edits_protected(original, &fixes) {
+        return Outcome::Rejected(Rejection::Placeholders);
+    }
 
     if fixes
         .iter()
@@ -161,6 +164,27 @@ pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64)
     } else {
         Outcome::Fixed(fixes)
     }
+}
+
+/// True when a fix changes protected text. The diff sees the restored text, so it can match a
+/// word inside protected text with the same word outside it. A fix may still touch protected
+/// text to insert something directly before or after it (see [`anchor_insertion`]).
+fn edits_protected(original: &str, fixes: &[SentenceFix]) -> bool {
+    let chars: Vec<char> = original.chars().collect();
+    let to_chars = |byte: usize| original[..byte].chars().count();
+
+    protected_ranges(original).into_iter().any(|range| {
+        let (start, end) = (to_chars(range.start), to_chars(range.end));
+        fixes
+            .iter()
+            .filter(|fix| fix.start < end && fix.end > start)
+            .any(|fix| {
+                let old: String = chars[fix.start..fix.end].iter().collect();
+                let inserts_before = fix.start <= start && fix.replacement.ends_with(&old);
+                let inserts_after = fix.end >= end && fix.replacement.starts_with(&old);
+                !inserts_before && !inserts_after
+            })
+    })
 }
 
 /// The text after `fixes` (with offsets into `text`).
@@ -217,7 +241,7 @@ pub fn combine(
         .unwrap_or_default();
     let fixes = explained_fixes(original, hunks, &changes, kind, "");
 
-    if fixes.iter().any(|f| f.why.is_empty()) {
+    if fixes.iter().any(|f| f.why.is_empty()) || edits_protected(original, &fixes) {
         return None;
     }
     Some(if fixes.is_empty() {
@@ -606,5 +630,47 @@ mod tests {
             interpret(&prepared, &config, &body).unwrap(),
             vec![Outcome::Echo, Outcome::Rejected(Rejection::SaysNoError)]
         );
+    }
+
+    #[test]
+    fn fixes_never_edit_protected_text() {
+        let evaluated = |original: &str, fixed: &str| {
+            let masked = mask(original);
+            let fix = Fix {
+                id: 1,
+                text: fixed.into(),
+                changes: vec![Change {
+                    old: original.into(),
+                    new: fixed.into(),
+                    kind: "grammar".into(),
+                    why: "Reason.".into(),
+                }],
+                kind: "grammar".into(),
+                why: "Reason.".into(),
+            };
+            evaluate(original, &masked, &fix, 1.0)
+        };
+
+        assert_eq!(
+            evaluated("we `we` we go.", "we we ⟦0⟧ go."),
+            Outcome::Rejected(Rejection::Placeholders)
+        );
+        for (original, fixed, expected) in [
+            (
+                "He go to www.example.org/go <pre>go</pre> now.",
+                "He goes to ⟦0⟧ ⟦1⟧ now.",
+                "He goes to www.example.org/go <pre>go</pre> now.",
+            ),
+            (
+                "example.org site is down today.",
+                "The ⟦0⟧ site is down today.",
+                "The example.org site is down today.",
+            ),
+        ] {
+            let Outcome::Fixed(fixes) = evaluated(original, fixed) else {
+                panic!("{original}");
+            };
+            assert_eq!(apply_fixes(original, &fixes), expected);
+        }
     }
 }
