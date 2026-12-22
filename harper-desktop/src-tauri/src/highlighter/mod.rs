@@ -7,6 +7,7 @@ mod window_manager;
 use std::collections::BTreeMap;
 
 pub use error::Error;
+pub use fonts::draws_chinese;
 use window_manager::{WindowManager, WindowManagerCallbacks};
 
 use harper_core::{Document, linting::Lint};

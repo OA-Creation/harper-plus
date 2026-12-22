@@ -1,0 +1,174 @@
+//! The Chinese text of the popup, the "Fix all" preview and the menu bar menu. The English text
+//! stays where it is used and is also the key here.
+
+use crate::ui_language::UiLanguage;
+use std::cell::Cell;
+
+thread_local! {
+    static CURRENT: Cell<UiLanguage> = const { Cell::new(UiLanguage::English) };
+}
+
+/// Sets the language of [`tr`] and [`tr_with`] on this thread, which must be the one that draws.
+pub fn set_language(language: UiLanguage) {
+    CURRENT.set(language);
+}
+
+/// Translates a text of the interface. Text without a translation stays in English.
+pub fn tr(text: &str) -> &str {
+    tr_in(CURRENT.get(), text)
+}
+
+pub fn tr_in(language: UiLanguage, text: &str) -> &str {
+    match language {
+        UiLanguage::English => text,
+        UiLanguage::Chinese => chinese(text).unwrap_or(text),
+    }
+}
+
+/// Translates a text and replaces each `{name}` with its value.
+pub fn tr_with(text: &str, values: &[(&str, &str)]) -> String {
+    let mut rest = tr(text);
+    let mut filled = String::new();
+    while let Some(start) = rest.find('{') {
+        filled.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let value = values
+            .iter()
+            .find_map(|(name, value)| Some((*value, rest.strip_prefix(&format!("{{{name}}}"))?)));
+        let (value, after) = value.unwrap_or_else(|| rest.split_at(1));
+        filled.push_str(value);
+        rest = after;
+    }
+    filled + rest
+}
+
+fn chinese(text: &str) -> Option<&'static str> {
+    Some(match text {
+        // Menu bar
+        "Toggle Service" => "开始或暂停检查",
+        "Open Editor" => "打开编辑器",
+        "Settings" => "设置",
+        "Report Issue" => "反馈问题",
+        "Quit" => "退出",
+
+        // Popup
+        "Tip" => "小提示",
+        "No replacements" => "没有建议的改法",
+        "No replacements for \"{word}\"" => "“{word}”没有建议的改法",
+        "Fix all…" => "全部修复…",
+        "See all the fixes before Harper makes them" => "修改前先看全部改动",
+        "Go to Harper settings" => "打开 Harper 设置",
+        "Click to go to Harper settings" => "点击打开 Harper 设置",
+        "Close" => "关闭",
+        "Dismiss" => "忽略",
+        "Ignore this lint" => "不再提示这一处",
+        "Add word to user dictionary" => "把这个词加入个人词典",
+        "Disable this rule" => "停用这条规则",
+        "Disable the rule that produced this lint" => "以后不再用这条规则检查",
+        "Replace" => "替换",
+        "Insert After" => "在后面插入",
+        "Remove" => "删除",
+        "Click to replace \"{old}\" with \"{new}\"" => "点击把“{old}”改成“{new}”",
+        "Click to insert \"{new}\" after \"{old}\"" => "点击在“{old}”后面插入“{new}”",
+        "Click to remove \"{old}\"" => "点击删除“{old}”",
+        "Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text." => {
+            "Harper 无法确认修改是否成功，已经停下。部分修改可能已经写入，请检查你的文字。"
+        }
+
+        // "Fix all" preview
+        "Apply" => "应用修改",
+        "Make these changes" => "按预览修改",
+        "Cancel" => "取消",
+        "Change nothing" => "不做任何修改",
+        "The AI check is still running" => "AI 检查还没完成",
+        "Close this and try again in a moment." => "请先关闭，稍后再试。",
+        "Nothing to fix automatically" => "没有可以自动修复的错误",
+        "Fix all: 1 change" => "全部修复：1 处修改",
+        "Fix all: {count} changes" => "全部修复：{count} 处修改",
+        "Not included: {count} with no fix or more than one fix. Check them one by one." => {
+            "另有 {count} 处没有改法，或有多种改法，没有包括在内。请逐个查看。"
+        }
+        "nothing" => "（无）",
+
+        // Kinds of errors
+        "Agreement" => "一致",
+        "BoundaryError" => "分词",
+        "Capitalization" => "大小写",
+        "Eggcorn" => "音近误用",
+        "Enhancement" => "润色",
+        "Formatting" => "格式",
+        "Grammar" => "语法",
+        "Malapropism" => "近音词误用",
+        "Miscellaneous" => "其他",
+        "Nonstandard" => "不标准用法",
+        "Punctuation" => "标点",
+        "Readability" => "可读性",
+        "Redundancy" => "多余",
+        "Regionalism" => "地区用法",
+        "Repetition" => "重复",
+        "Spelling" => "拼写",
+        "Style" => "文风",
+        "Typo" => "笔误",
+        "Usage" => "用法",
+        "Word Choice" => "用词",
+        "Word Order" => "词序",
+
+        // Tips
+        "Add names and technical terms in Settings → Dictionary." => {
+            "人名和专业词可以在设置 → 词典里添加。"
+        }
+        "Use Dismiss to ignore a suggestion without disabling its rule." => {
+            "点“忽略”只会跳过这一处，不会停用规则。"
+        }
+        "Disable an unwanted rule from the suggestion popup. Re-enable it in Settings → Rules." => {
+            "不需要的规则可以在弹窗里停用，以后在设置 → 规则里重新启用。"
+        }
+        "Choose your English dialect in Settings → General." => "在设置 → 通用里选择英语类型。",
+        "Want fewer interruptions? Try a 300 ms checking delay in Settings → General." => {
+            "想少被打断，可以在设置 → 通用里把等待时间设为 300 毫秒。"
+        }
+        "Choose which apps Harper checks in Settings → Integrations." => {
+            "在设置 → 应用里选择 Harper 检查哪些应用。"
+        }
+        "Use the settings button in this popup to open Harper’s preferences." => {
+            "点弹窗里的设置按钮，可以打开 Harper 设置。"
+        }
+        "Harper’s own rules run on your device. If AI checking is on and you saved an API key, your sentences also go to your AI service." => {
+            "Harper 自带的规则在你的设备上运行。打开 AI 检查并保存 API 密钥后，句子还会发给你选的 AI 服务。"
+        }
+        "Read a sentence aloud to catch awkward phrasing." => {
+            "把句子读出来，更容易发现不通顺的地方。"
+        }
+        "Use consistent terminology so readers can follow your ideas." => {
+            "同一个概念用同一个词，读者更容易看懂。"
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lint_kind_color::LINT_KINDS;
+
+    #[test]
+    fn every_error_kind_has_a_chinese_name() {
+        for kind in LINT_KINDS {
+            assert!(chinese(&kind.to_string()).is_some(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn values_are_filled_in_once_in_both_languages() {
+        let text = "Click to replace \"{old}\" with \"{new}\"";
+        let values = [("old", "{new} {"), ("new", "their")];
+        set_language(UiLanguage::English);
+        assert_eq!(
+            tr_with(text, &values),
+            "Click to replace \"{new} {\" with \"their\""
+        );
+        set_language(UiLanguage::Chinese);
+        assert_eq!(tr_with(text, &values), "点击把“{new} {”改成“their”");
+        assert_eq!(tr("New upstream text"), "New upstream text");
+    }
+}

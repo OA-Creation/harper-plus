@@ -67,6 +67,14 @@ fn chinese_font() -> Option<FontData> {
     BYTES.as_deref().map(FontData::from_static)
 }
 
+/// Whether the overlay has a font for Chinese text. Without one, its own text stays in English.
+pub fn draws_chinese() -> bool {
+    #[cfg(target_os = "macos")]
+    return chinese_font().is_some();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Creates an independent overlay context using San Francisco on macOS and Atkinson elsewhere.
 ///
 /// Both default families use the platform face, including text styled as monospace in markdown.

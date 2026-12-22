@@ -22,8 +22,8 @@ export const zh: Record<string, string> = {
 
 	// Display language
 	'Display language (界面语言)': '界面语言（Display language）',
-	'The language of the settings window. It does not change how Harper checks your text.':
-		'设置窗口使用的语言，不影响 Harper 怎样检查文字。',
+	'The language of settings, popups and the menu bar menu. It does not change how Harper checks your text.':
+		'设置窗口、弹窗和菜单栏菜单使用的语言，不影响 Harper 怎样检查文字。',
 	'Show Harper in:': '显示语言：',
 	'Unable to save the display language: {error}': '无法保存界面语言：{error}',
 

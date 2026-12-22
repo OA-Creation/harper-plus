@@ -560,15 +560,19 @@ async fn get_ui_language(config: State<'_, Arc<Mutex<Config>>>) -> Result<UiLang
 }
 
 #[tauri::command]
-async fn set_ui_language(
+async fn set_ui_language<R: Runtime>(
     ui_language: UiLanguage,
     config: State<'_, Arc<Mutex<Config>>>,
+    app: tauri::AppHandle<R>,
 ) -> Result<(), String> {
     let mut config = config.lock().await;
     let previous = std::mem::replace(&mut config.ui_language, ui_language);
     if let Err(error) = config.save_to_system().await {
         config.ui_language = previous;
         return Err(error.to_string());
+    }
+    if let Err(error) = crate::tray::set_tray_language(&app, ui_language) {
+        tracing::error!("Could not change the language of the menu: {error}");
     }
     Ok(())
 }

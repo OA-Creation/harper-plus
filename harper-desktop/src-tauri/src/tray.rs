@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -8,19 +9,38 @@ use tracing::error;
 use tauri::menu::{Menu, MenuBuilder};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::runtime::Runtime as AsyncRuntime;
+use tokio::sync::Mutex;
 
+use crate::config::Config;
 use crate::highlighter_service::HighlighterService;
+use crate::ui_language::UiLanguage;
+use crate::ui_text::tr_in;
 use crate::windows::{open_issue_report, show_editor_window, show_settings_window};
 
+const TRAY_ID: &str = "main";
+
 /// Defines the layout of the tray menu.
-fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M) -> tauri::Result<Menu<R>> {
+fn tray_menu<R: Runtime, M: Manager<R>>(
+    manager: &M,
+    language: UiLanguage,
+) -> tauri::Result<Menu<R>> {
     MenuBuilder::new(manager)
-        .text("toggle-service", "Toggle Service")
-        .text("open-editor", "Open Editor")
-        .text("settings", "Settings")
-        .text("report-issue", "Report Issue")
-        .text("quit", "Quit")
+        .text("toggle-service", tr_in(language, "Toggle Service"))
+        .text("open-editor", tr_in(language, "Open Editor"))
+        .text("settings", tr_in(language, "Settings"))
+        .text("report-issue", tr_in(language, "Report Issue"))
+        .text("quit", tr_in(language, "Quit"))
         .build()
+}
+
+pub fn set_tray_language<R: Runtime>(
+    app: &AppHandle<R>,
+    language: UiLanguage,
+) -> tauri::Result<()> {
+    match app.tray_by_id(TRAY_ID) {
+        Some(tray) => tray.set_menu(Some(tray_menu(app, language)?)),
+        None => Ok(()),
+    }
 }
 
 pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
@@ -28,11 +48,13 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
     let async_runtime: State<AsyncRuntime> = app.state();
 
     let initial_is_running = highlighter_service.is_running();
+    let config: State<Arc<Mutex<Config>>> = app.state();
+    let language = config.blocking_lock().ui_language;
 
-    let tray_icon = TrayIconBuilder::new()
+    let tray_icon = TrayIconBuilder::with_id(TRAY_ID)
         .icon(menu_bar_icon(initial_is_running)?)
         .icon_as_template(cfg!(target_os = "macos"))
-        .menu(&tray_menu(app)?)
+        .menu(&tray_menu(app, language)?)
         .on_menu_event(move |app, event| {
             let event_id = event.id().0.as_str();
 

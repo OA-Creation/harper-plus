@@ -11,6 +11,7 @@ use super::render_lint_card::{
 use crate::{
     fix_all::{FixAllPlan, PlannedChange},
     rect::Rect,
+    ui_text::{tr, tr_with},
 };
 
 const CARD_WIDTH: f32 = 340.0;
@@ -61,9 +62,9 @@ pub fn render_fix_all_card(
                     if ready
                         && flyout_button(
                             ui,
-                            ButtonContent::Text("Apply"),
+                            ButtonContent::Text(tr("Apply")),
                             DISMISS_BACKGROUND,
-                            "Make these changes",
+                            tr("Make these changes"),
                         )
                         .clicked()
                     {
@@ -71,9 +72,9 @@ pub fn render_fix_all_card(
                     }
                     if flyout_button(
                         ui,
-                        ButtonContent::Text("Cancel"),
+                        ButtonContent::Text(tr("Cancel")),
                         BUTTON_BACKGROUND,
-                        "Change nothing",
+                        tr("Change nothing"),
                     )
                     .clicked()
                     {
@@ -107,15 +108,18 @@ fn render_plan(ui: &mut egui::Ui, plan: &FixAllPlan) {
         ..
     } = plan
     else {
-        title(ui, "The AI check is still running");
-        note(ui, "Close this and try again in a moment.");
+        title(ui, tr("The AI check is still running"));
+        note(ui, tr("Close this and try again in a moment."));
         return;
     };
 
     match changes.len() {
-        0 => title(ui, "Nothing to fix automatically"),
-        1 => title(ui, "Fix all: 1 change"),
-        count => title(ui, &format!("Fix all: {count} changes")),
+        0 => title(ui, tr("Nothing to fix automatically")),
+        1 => title(ui, tr("Fix all: 1 change")),
+        count => title(
+            ui,
+            &tr_with("Fix all: {count} changes", &[("count", &count.to_string())]),
+        ),
     }
     for sentence in sentences {
         ui.add_space(8.0);
@@ -133,8 +137,9 @@ fn render_plan(ui: &mut egui::Ui, plan: &FixAllPlan) {
         ui.add_space(8.0);
         note(
             ui,
-            &format!(
-                "Not included: {left} with no fix or more than one fix. Check them one by one."
+            &tr_with(
+                "Not included: {count} with no fix or more than one fix. Check them one by one.",
+                &[("count", &left.to_string())],
             ),
         );
     }
@@ -153,7 +158,7 @@ fn note(ui: &mut egui::Ui, text: &str) {
 fn change_text(change: &PlannedChange) -> String {
     let quoted = |text: &str| {
         if text.is_empty() {
-            "nothing".to_owned()
+            tr("nothing").to_owned()
         } else {
             format!("“{text}”")
         }
