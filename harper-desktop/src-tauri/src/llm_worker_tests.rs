@@ -442,28 +442,41 @@ fn a_switch_or_new_settings_before_sending_stop_the_request() {
 }
 
 #[test]
-fn a_switch_during_a_check_stops_its_next_request_and_allows_a_new_check() {
+fn a_switch_during_a_check_stops_its_other_batches_until_a_new_check() {
     let transport = FakeTransport {
         delay: Duration::from_millis(50),
         ..FakeTransport::default()
     };
     let mut worker = transport.worker();
-    prepare(&mut worker, YESTERDAY);
-    // The switch comes during the first request. Its fix would cause a second one.
+    let batch_size = LlmConfig::default().batch_size;
+    let others = (0..batch_size * 2).map(|i| format!("They walk to house number {i} today."));
+    let text = std::iter::once(YESTERDAY.to_owned())
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join(" ");
+    prepare(&mut worker, &text);
+    // Three batches, and the switch comes during the second one.
     let requests = transport.prompts.clone();
-    worker.send(move || requests.lock().unwrap().is_empty());
+    worker.send(move || requests.lock().unwrap().len() < 2);
     wait_until("the check ends", || {
         let check = worker.current.as_ref().unwrap().check.as_ref();
         check.unwrap().task.is_finished()
     });
-    assert_eq!(transport.requests(), 1);
+    assert_eq!(transport.requests(), 2);
 
-    // It is not a failure, and the text waits again before the new check.
-    assert!(poll(&mut worker, YESTERDAY).is_empty());
+    // It is not a failure, the first answer is kept, and the text waits before the new check.
+    assert_eq!(poll(&mut worker, &text).len(), 1);
     assert!(lock(&worker.failed_texts).is_empty());
     assert!(worker.current.as_ref().unwrap().check.is_none());
-    assert_eq!(transport.requests(), 1);
+    assert_eq!(transport.requests(), 2);
 
-    assert_eq!(finish(&mut worker, YESTERDAY).len(), 1);
-    assert!(transport.requests() > 1);
+    // Only the two unanswered batches are sent.
+    assert_eq!(finish(&mut worker, &text).len(), 1);
+    let prompts = transport.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 4);
+    assert!(
+        !prompts[2..]
+            .iter()
+            .any(|(_, user)| user.contains(YESTERDAY))
+    );
 }
