@@ -327,6 +327,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     fn collect_results(&mut self) {
         while let Ok(result) = self.results_rx.try_recv() {
             if let Some(state) = self.states.get_mut(&result.key)
+                && state.seen_this_pass
                 && result.generation == state.generation
                 && result.input_source_version == state.input_source_version
                 && result.text == state.text
@@ -370,8 +371,8 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             });
 
             if !lookup.missing.is_empty() {
-                // One request attempt per unchanged text prevents poll-driven retries.
-                // A later text change or context refresh is eligible for a fresh check.
+                // Do not repeatedly send unchanged text after a failure. A text or checker
+                // context change can make it eligible for another request.
                 let _ = checker.check_missing(lookup.missing).await;
             }
             let lints = checker.lookup(&document).lints;
