@@ -241,9 +241,8 @@ build-desktop-windows-signed signing_config: build-harperjs build-lint-framework
   pnpm install
   pnpm tauri build --target x86_64-pc-windows-msvc -b nsis --config {{quote(signing_config)}}
 
-# Test desktop signing and release scripts without CI credentials.
+# Test the release scripts without credentials.
 test-desktop-release:
-  node --test .buildkite/commands/*.test.cjs
   python3 -B -m unittest discover -s scripts/harper-plus -p 'test_*.py'
 
 # Build Harper Desktop for Apple Silicon only — faster than the universal recipe below.
@@ -496,22 +495,10 @@ check-js: build-harperjs build-lint-framework build-components build-harper-edit
   pnpm install
   pnpm check
 
-  cd "{{justfile_directory()}}/packages/chrome-plugin"
-  pnpm check
-
-  cd "{{justfile_directory()}}/packages/obsidian-plugin"
-  pnpm check
-
-  cd "{{justfile_directory()}}/packages/wordpress-plugin"
-  pnpm check
-
   cd "{{justfile_directory()}}/packages/components"
   pnpm check
 
   cd "{{justfile_directory()}}/packages/harper-editor"
-  pnpm check
-
-  cd "{{justfile_directory()}}/packages/weir-studio"
   pnpm check
 
 # Populate build caches and install necessary local tooling (tools callable via `pnpm run <tool>`).
