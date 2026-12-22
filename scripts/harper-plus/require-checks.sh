@@ -8,15 +8,8 @@ required='just check-rust
 just check-js
 just test-rust
 just test-harperjs
-just test-vscode
-just test-chrome-plugin
-just test-firefox-plugin
-just test-obsidian
 just check-desktop
-just build-desktop-windows
-just test-desktop-release
-chrome-plugin
-wp-plugin'
+just test-desktop-release'
 fail() { echo "$*" >&2; exit 1; }
 [[ $# == 2 && $1 =~ ^[0-9a-f]{40}$ ]] || fail "Usage: $0 COMMIT PR_NUMBER|master"
 

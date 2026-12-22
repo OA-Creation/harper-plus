@@ -2,7 +2,7 @@
 
 ## 本机 macOS 检查和合并
 
-日常不用 GitHub 的 macOS 机器。PR 和合并后的 master 都在维护者的 Mac 上跑 `just test-desktop-macos`（格式、Clippy、编译和桌面端测试），Linux 和 Windows 检查仍在 GitHub 上跑。harper-ls、harper-cli 和 VS Code 扩展的 macOS 打包只在推送 `v*`、`plus-v*` 标签时跑。
+日常不用 GitHub 的 macOS 机器。PR 和合并后的 master 都在维护者的 Mac 上跑 `just test-desktop-macos`（格式、Clippy、编译和桌面端测试），其他检查在 GitHub 的 Linux 机器上跑。
 
 ```sh
 scripts/harper-plus/macos-check.sh 123      # PR 编号，在 Mac 上运行
