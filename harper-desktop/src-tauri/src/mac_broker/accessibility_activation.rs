@@ -16,7 +16,6 @@ use std::{
 
 use super::accessibility_text::{
     cf_type_to_string, classify_element, element_rect_for_text_range_with_fallback,
-    probe_element_rect_for_text_range,
 };
 use crate::read_gate::{Node, ReadGate};
 
@@ -204,6 +203,12 @@ pub fn verify_accessibility_activation(
     probe.result()
 }
 
+/// The character whose bounds show whether the text has usable geometry. Rich text editors may not
+/// report bounds for a leading line break or an emoji drawn as an image.
+fn probe_index(text: &str) -> Option<usize> {
+    text.chars().position(char::is_alphanumeric)
+}
+
 /// Tree visitor used to verify that the activated app exposes usable text bounds.
 struct AccessibilityActivationProbe<'a> {
     gate: &'a ReadGate<'a>,
@@ -246,20 +251,17 @@ impl TreeVisitor for AccessibilityActivationProbe<'_> {
             self.found_supported_text_element.set(true);
 
             let string = cf_type_to_string(&value).unwrap_or_default();
-            let bounds_usable = if string.is_empty() {
-                false
-            } else {
-                probe_element_rect_for_text_range(element, 0, 1).has_usable_text_metrics()
-                    || element_rect_for_text_range_with_fallback(
-                        element,
-                        &string,
-                        0,
-                        1,
-                        self.gate,
-                        &OnceCell::new(),
-                    )
-                    .is_some()
-            };
+            let bounds_usable = probe_index(&string).is_some_and(|index| {
+                element_rect_for_text_range_with_fallback(
+                    element,
+                    &string,
+                    index,
+                    1,
+                    self.gate,
+                    &OnceCell::new(),
+                )
+                .is_some()
+            });
 
             if bounds_usable {
                 self.found_text_range_bounds.set(true);
@@ -276,6 +278,16 @@ impl TreeVisitor for AccessibilityActivationProbe<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_skips_to_the_first_letter_or_digit() {
+        assert_eq!(probe_index("Hello"), Some(0));
+        assert_eq!(probe_index("\n\nHello"), Some(2));
+        assert_eq!(probe_index("\u{1f980} 3 crabs"), Some(2));
+        for text in ["", " \n\t", "\u{1f980}"] {
+            assert_eq!(probe_index(text), None);
+        }
+    }
 
     #[test]
     fn chromium_activation_uses_chromium_settle_duration() {

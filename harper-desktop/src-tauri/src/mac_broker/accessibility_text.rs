@@ -32,13 +32,6 @@ pub enum TextRangeBoundsProbe {
     AxError(i32),
 }
 
-impl TextRangeBoundsProbe {
-    /// Returns true only when the probe produced non-zero text geometry.
-    pub fn has_usable_text_metrics(self) -> bool {
-        matches!(self, Self::Success(_))
-    }
-}
-
 /// Converts a Core Foundation value to a Rust string when it is a `CFString`.
 pub fn cf_type_to_string(value: &CFType) -> Option<String> {
     value
@@ -460,17 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn text_range_bounds_probe_requires_non_zero_geometry() {
-        let usable = TextRangeBoundsProbe::Success(Rect {
-            x: 10.0,
-            y: 20.0,
-            width: 1.0,
-            height: 12.0,
-        });
-        let unavailable = TextRangeBoundsProbe::Unavailable;
-
-        assert!(usable.has_usable_text_metrics());
-        assert!(!unavailable.has_usable_text_metrics());
+    fn text_metrics_require_non_zero_geometry() {
         assert!(rect_has_usable_text_metrics(Rect {
             x: 0.0,
             y: 0.0,
