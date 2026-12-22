@@ -551,6 +551,10 @@ test-rust:
   cargo test -q
   cd "{{justfile_directory()}}/harper-desktop/src-tauri" && cargo test -q
 
+# Lint and test the macOS-only Desktop code. Needs a Mac.
+test-desktop-macos: check-desktop-rust
+  cd "{{justfile_directory()}}/harper-desktop/src-tauri" && cargo test -q
+
 # Test everything.
 test: test-rust test-harperjs test-vscode test-obsidian test-chrome-plugin test-firefox-plugin
 

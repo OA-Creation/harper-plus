@@ -410,6 +410,8 @@ impl OsBroker for MacBroker {
             }
             changed
         };
+        let input_policy = self.input_policy.as_ref();
+        let checking_allowed = || input_policy.is_some_and(|policy| policy.valid() && policy());
         let collector = RectCollector::new(
             &focused,
             lint_text,
@@ -417,6 +419,7 @@ impl OsBroker for MacBroker {
             bundle_identifier.into(),
             self.text_handler.clone(),
             &mut changed_editor,
+            &checking_allowed,
         );
 
         TreeWalker::new().walk(&focused, &collector);
