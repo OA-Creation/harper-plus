@@ -45,6 +45,7 @@ use tokio::{
 
 #[cfg(target_os = "macos")]
 mod accessibility_watch;
+mod ai_model_commands;
 mod app_restart;
 mod args;
 pub mod color;
@@ -62,6 +63,7 @@ mod os_broker;
 #[cfg(any(target_os = "macos", test))]
 mod read_gate;
 pub mod rect;
+mod rule_chinese;
 pub mod ui_language;
 pub mod ui_text;
 
@@ -659,6 +661,7 @@ fn fetch_highlighter_config(
         Ok(Config {
             input_source_ids: client.get_input_source_ids().await?,
             ai_settings,
+            ai_choices: Default::default(),
             weirpacks: client.get_weirpacks().await?,
             dialect,
             mutable_dictionary,

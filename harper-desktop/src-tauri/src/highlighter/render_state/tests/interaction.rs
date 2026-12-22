@@ -5,6 +5,8 @@ use std::cell::RefCell;
 
 use harper_llm::fix_all::{LlmSentence, LlmState, TextEdit};
 
+use crate::rule_chinese::rule_chinese;
+
 /// Runs one frame of the window `SCREENS[window]` at a display scale.
 fn frame(
     state: &mut RenderState,
@@ -222,14 +224,21 @@ fn the_close_button_closes_the_popup_and_frees_its_area() {
 fn the_popup_of_a_local_lint_adds_the_ai_reason_when_it_arrives() {
     let answer = Rc::new(RefCell::new(None));
     let ai = answer.clone();
-    let mut state = state(vec![lint_at(100.0)]);
+    let spelling = |x| {
+        let mut lint = lint_at(x);
+        lint.rule_name = "SpellCheck".to_owned();
+        lint
+    };
+    let mut state = state(vec![spelling(100.0)]);
     state.matching_ai_lint = Box::new(move |text, lint| {
         assert_eq!((text, lint.span), ("teh word", Span::new(0, 3)));
         ai.borrow().clone()
     });
     state.open_popup(Some(0), || None);
     let mut overlay = Overlay::new(state);
+    let chinese = rule_chinese("SpellCheck").unwrap();
     assert!(overlay.shows("Example message"));
+    assert!(overlay.shows(chinese));
     assert!(!overlay.shows("AI → the"));
 
     let mut lint = lint_at(100.0).lint;
@@ -241,7 +250,7 @@ fn the_popup_of_a_local_lint_adds_the_ai_reason_when_it_arrives() {
         let mut other = lint_at(200.0);
         other.rule_name = LLM_ORIGIN_TAG.to_owned();
         other.lint.span = Span::new(4, 8);
-        vec![other, lint_at(100.0)]
+        vec![other, spelling(100.0)]
     };
     assert!(overlay.state.set_lints(lints()));
     assert!(!overlay.state.set_lints(lints()));
@@ -250,6 +259,8 @@ fn the_popup_of_a_local_lint_adds_the_ai_reason_when_it_arrives() {
     for text in ["Example message", "AI → the", &lint.message] {
         assert!(overlay.shows(text), "{text}");
     }
+    // The AI reason has its own Chinese line.
+    assert!(!overlay.shows(chinese));
     overlay.click("×");
     assert!(overlay.state.ai_lint.is_none());
 }
@@ -274,7 +285,7 @@ const REASON: &str = "The verb does not agree (一致) with \"dog\" \
 fn fixable(plan: fn(&str, &[VisibleLint]) -> FixAllPlan) -> (Overlay, Rc<RefCell<Vec<TextEdit>>>) {
     let written = Rc::new(RefCell::new(Vec::new()));
     let lints = [
-        ("teh", "the", "ExampleRule"),
+        ("teh", "the", "SpellCheck"),
         ("runz", "runs", LLM_ORIGIN_TAG),
     ]
     .map(|(old, new, rule_name)| {
@@ -314,6 +325,8 @@ fn fix_all_previews_mixed_text_and_writes_it_only_after_a_later_apply() {
     assert!(overlay.shows("Fix all: 2 changes"));
     assert!(overlay.shows("你好 👩‍💻 tehthe dog runzruns."));
     assert!(overlay.shows(&format!("“runz” → “runs”: {REASON}")));
+    let chinese = rule_chinese("SpellCheck").unwrap();
+    assert!(overlay.shows(&format!("“teh” → “the”: {REASON}\n{chinese}")));
 
     // Keep the preview new, however slow this test runs.
     overlay.state.fix_all_opened.0 = Instant::now() + Duration::from_secs(60);

@@ -147,8 +147,8 @@ pub enum ButtonContent<'a> {
 /// [`popup_layout_for_lint`]. The returned rectangles are the actual card bounds for hit-testing.
 ///
 /// `from_ai` marks a lint of the AI check: its reason comes from the AI service, and it has no
-/// Harper rule to disable. `ai_lint` is the AI lint that makes the same change as a local `lint`;
-/// its reason is shown below the local message.
+/// Harper rule to disable. `chinese` explains the rule of a local lint. `ai_lint` is the AI lint
+/// that makes the same change as a local `lint`; its reason is shown below the local message.
 ///
 /// `shown_suggestion` only selects the highlighted row. `tip` is the session's retained decision;
 /// rendering never selects or rotates tips.
@@ -158,6 +158,7 @@ pub fn render_lint_card(
     layout: PopupLayout,
     lint: &Lint,
     from_ai: bool,
+    chinese: Option<&str>,
     ai_lint: Option<&Lint>,
     source_text: &str,
     shown_suggestion: Option<usize>,
@@ -189,7 +190,15 @@ pub fn render_lint_card(
         layout.flyout,
         |ui| {
             let mut action = None;
-            render_flyout(ui, lint, from_ai, ai_lint, markdown_cache, &mut action);
+            render_flyout(
+                ui,
+                lint,
+                from_ai,
+                chinese,
+                ai_lint,
+                markdown_cache,
+                &mut action,
+            );
             action
         },
     );
@@ -532,6 +541,7 @@ fn render_flyout(
     ui: &mut egui::Ui,
     lint: &Lint,
     from_ai: bool,
+    chinese: Option<&str>,
     ai_lint: Option<&Lint>,
     markdown_cache: &mut CommonMarkCache,
     action: &mut Option<LintCardAction>,
@@ -543,9 +553,16 @@ fn render_flyout(
         .show(ui, |ui| {
             ui.set_width(FLYOUT_WIDTH - 20.0);
             if from_ai {
-                render_ai_reason(ui, &lint.message);
+                render_plain_reason(ui, &lint.message);
             } else {
                 render_lint_message(ui, markdown_cache, &lint.message, lint.lint_kind);
+                // The Chinese line of an AI reason explains more than this one.
+                if let Some(chinese) = chinese
+                    && ai_lint.is_none_or(|ai_lint| !ai_lint.message.contains('\n'))
+                {
+                    ui.add_space(3.0);
+                    render_plain_reason(ui, chinese);
+                }
             }
             if let Some(ai_lint) = ai_lint {
                 ui.add_space(8.0);
@@ -557,7 +574,7 @@ fn render_flyout(
                 let title = format!("AI → {}", title.join(", "));
                 ui.label(egui::RichText::new(title).size(12.0).color(TEXT_COLOR));
                 ui.add_space(3.0);
-                render_ai_reason(ui, &ai_lint.message);
+                render_plain_reason(ui, &ai_lint.message);
             }
         });
 
@@ -643,9 +660,9 @@ fn kind_title(lint_kind: LintKind, from_ai: bool) -> String {
     }
 }
 
-/// Renders the reason of an AI fix as plain text. The AI service writes it, so markdown in it must
-/// not turn into links or change which characters the user sees.
-fn render_ai_reason(ui: &mut egui::Ui, reason: &str) {
+/// Renders a reason as plain text. The AI service writes the one of an AI fix, so markdown in it
+/// must not turn into links or change which characters the user sees.
+fn render_plain_reason(ui: &mut egui::Ui, reason: &str) {
     ui.add(
         egui::Label::new(
             egui::RichText::new(reason)

@@ -8,7 +8,7 @@ mod limits;
 mod mock;
 mod models;
 pub use limits::{ModelCheck, Usage};
-pub use models::{LEVEL_OFF, LEVEL_ON, ModelInfo};
+pub use models::{LEVEL_OFF, LEVEL_ON, ModelInfo, is_level};
 use reqwest::{Client, RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{
@@ -82,6 +82,7 @@ pub struct AiClient {
     keys: Arc<dyn KeyStore>,
     timeout: Duration,
     key_optional: bool,
+    level: Option<String>,
 }
 
 fn http_client() -> Result<&'static Client, Failure> {
@@ -148,7 +149,17 @@ impl AiClient {
             keys,
             timeout: Duration::from_secs(60),
             key_optional: false,
+            level: None,
         }
+    }
+
+    /// Asks the model to think at this level. Without a level, the service uses its default.
+    pub fn with_level(mut self, level: Option<String>) -> Self {
+        if matches!(level.as_deref(), Some("high" | "xhigh" | "max")) {
+            self.timeout = Duration::from_secs(120);
+        }
+        self.level = level;
+        self
     }
 
     /// Lets requests to a service on this computer go without a key when none is saved.
@@ -164,8 +175,8 @@ impl AiClient {
         }
     }
 
-    fn body(&self, system: &str, user: &str) -> (&'static str, Value) {
-        match self.service.provider {
+    fn body(&self, system: &str, user: &str, level: Option<&str>) -> (&'static str, Value) {
+        let (path, mut body) = match self.service.provider {
             Provider::Anthropic => (
                 "messages",
                 json!({
@@ -181,7 +192,26 @@ impl AiClient {
                     "messages":[{"role":"system","content":system},{"role":"user","content":user}]
                 }),
             ),
+        };
+        match (self.service.provider, level) {
+            (_, None) => (),
+            (Provider::Anthropic, Some(LEVEL_OFF)) => {
+                body["thinking"] = json!({"type": "disabled"});
+            }
+            (Provider::Anthropic, Some(level)) => {
+                body["output_config"] = json!({ "effort": level });
+                // Thinking counts towards the limit.
+                body["max_tokens"] = json!(16_384);
+            }
+            // Any level turns thinking on in models that can only turn it on or off.
+            (Provider::OpenAiCompatible, Some(LEVEL_ON)) => {
+                body["reasoning_effort"] = json!("medium");
+            }
+            (Provider::OpenAiCompatible, Some(level)) => {
+                body["reasoning_effort"] = json!(level);
+            }
         }
+        (path, body)
     }
 
     async fn authorize(&self, request: RequestBuilder) -> Result<RequestBuilder, Failure> {
@@ -213,6 +243,7 @@ impl AiClient {
     async fn send(
         &self,
         request: RequestBuilder,
+        level: Option<&str>,
         state: &mut limits::State,
     ) -> Result<Value, Failure> {
         let network = |e: reqwest::Error| {
@@ -237,6 +268,18 @@ impl AiClient {
             402 | 429 => return Err(Failure::RateLimit),
             408 | 504 => return Err(Failure::Timeout),
             500.. => return Err(Failure::Server),
+            400 | 422 if let Some(level) = level => {
+                let mut answer = Vec::new();
+                while answer.len() < 64 * 1024
+                    && let Ok(Some(chunk)) = response.chunk().await
+                {
+                    answer.extend_from_slice(&chunk);
+                }
+                if models::blames_level(&answer) {
+                    state.rejected_levels.push(level.to_owned());
+                }
+                return Err(Failure::Request);
+            }
             _ => return Err(Failure::Request),
         }
         let mut bytes = Vec::new();

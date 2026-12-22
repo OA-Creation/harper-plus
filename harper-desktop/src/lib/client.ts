@@ -61,12 +61,49 @@ export interface Integration {
 
 export type AiProvider = 'anthropic' | 'open-ai-compatible';
 
-export interface AiSettings {
+export interface AiService {
 	provider: AiProvider;
 	service_address: string;
+}
+
+export interface AiChoice {
 	model: string;
+	/** How much the model thinks. Without it, the service decides. */
+	level?: string;
+}
+
+export interface AiSettings extends AiService, AiChoice {
 	enabled: boolean;
 }
+
+export interface AiModel {
+	id: string;
+	name: string | null;
+	/** Lowest first. `null` when unknown, empty when the model has none. */
+	levels: string[] | null;
+}
+
+export interface AiTestResult {
+	milliseconds: number;
+	level_rejected: boolean;
+}
+
+/** Why a call to an AI service failed. */
+export type AiFailure =
+	| 'address'
+	| 'credentials'
+	| 'permission'
+	| 'request'
+	| 'rate-limit'
+	| 'offline'
+	| 'timeout'
+	| 'response'
+	| 'server';
+
+const serviceArgs = (service: AiService) => ({
+	provider: service.provider,
+	serviceAddress: service.service_address,
+});
 
 export interface AppSearchResult {
 	name: string;
@@ -287,21 +324,39 @@ export class Client {
 		await invoke('set_ai_settings', { aiSettings: settings });
 	}
 
-	static async getAiKeyConfigured(): Promise<boolean> {
-		return await invoke<boolean>('get_ai_key_configured');
+	static async getAiKeyConfigured(service: AiService): Promise<boolean> {
+		return await invoke<boolean>('get_ai_key_configured', serviceArgs(service));
 	}
 
-	/** Rejected unless `service` is still the saved service, so a key never goes to another one. */
-	static async saveAiApiKey(apiKey: string, service: AiSettings): Promise<void> {
-		await invoke('save_ai_api_key', {
-			apiKey,
-			provider: service.provider,
-			serviceAddress: service.service_address,
+	static async saveAiApiKey(apiKey: string, service: AiService): Promise<void> {
+		await invoke('save_ai_api_key', { apiKey, ...serviceArgs(service) });
+	}
+
+	static async deleteAiApiKey(service: AiService): Promise<void> {
+		await invoke('delete_ai_api_key', serviceArgs(service));
+	}
+
+	/** The model and level last used with a service. */
+	static async getAiChoice(service: AiService): Promise<AiChoice | null> {
+		return await invoke<AiChoice | null>('get_ai_choice', serviceArgs(service));
+	}
+
+	/** Sends no text. Rejects with an `AiFailure`, like the other calls to a service. */
+	static async listAiModels(service: AiService): Promise<AiModel[]> {
+		return await invoke<AiModel[]>('list_ai_models', serviceArgs(service));
+	}
+
+	/** The levels of a model on this computer, whose model list does not name them. */
+	static async getLocalAiLevels(service: AiService, model: string): Promise<string[] | null> {
+		return await invoke<string[] | null>('get_local_ai_levels', {
+			...serviceArgs(service),
+			model,
 		});
 	}
 
-	static async deleteAiApiKey(): Promise<void> {
-		await invoke('delete_ai_api_key');
+	/** Checks one sample sentence, never the user's own text. */
+	static async testAiModel(service: AiService, choice: AiChoice): Promise<AiTestResult> {
+		return await invoke<AiTestResult>('test_ai_model', { ...serviceArgs(service), ...choice });
 	}
 
 	static async checkAiModel(): Promise<'offered' | 'unlisted'> {

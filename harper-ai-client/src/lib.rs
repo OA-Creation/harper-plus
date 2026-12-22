@@ -5,6 +5,7 @@ mod http;
 mod pausing;
 pub use http::{
     AiClient, Error, Failure, LEVEL_OFF, LEVEL_ON, ModelCheck, ModelInfo, Transport, Usage,
+    is_level,
 };
 pub use pausing::PausingKeyStore;
 

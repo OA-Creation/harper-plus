@@ -27,6 +27,7 @@ use crate::{
     fix_all::FixAllPlan,
     lint_kind_color::lint_kind_color,
     rect::{ActionableLint, Rect},
+    rule_chinese::{message_with_chinese, rule_chinese},
     ui_text::tr,
 };
 
@@ -321,9 +322,13 @@ impl RenderState {
             .lints()
             .iter()
             .filter(|item| item.source_text == text)
-            .map(|item| VisibleLint {
-                rule_name: item.rule_name.clone(),
-                lint: item.lint.clone(),
+            .map(|item| {
+                let mut lint = item.lint.clone();
+                lint.message = message_with_chinese(&item.rule_name, &lint.message);
+                VisibleLint {
+                    rule_name: item.rule_name.clone(),
+                    lint,
+                }
             })
             .collect();
         self.fix_all = Some((self.plan_fix_all)(&text, &visible));
@@ -454,6 +459,7 @@ impl RenderState {
                 layout,
                 &lint,
                 positioned_lint.rule_name == LLM_ORIGIN_TAG,
+                rule_chinese(&positioned_lint.rule_name),
                 self.ai_lint.as_ref(),
                 &source_text,
                 self.shown_suggestion,

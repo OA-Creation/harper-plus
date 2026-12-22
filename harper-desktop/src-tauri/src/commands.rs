@@ -1,7 +1,8 @@
 //! This module centralizes all the Rust commands to be made available to the JavaScript
 //! environment. Use [`application_message_handler`] to load them into the Tauri runtime.
 
-use crate::config::{AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
+use crate::ai_model_commands::*;
+use crate::config::{AiChoice, AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
 use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
@@ -12,12 +13,13 @@ use base64::{Engine as _, engine::general_purpose};
 use harper_ai_client::ModelCheck;
 #[cfg(target_os = "macos")]
 use harper_ai_client::{AiClient, ApiKey, KeyStore, Keychain};
-use harper_ai_client::{Provider as AiClientProvider, Service};
+use harper_ai_client::{Provider as AiClientProvider, Service, is_level};
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints,
     linting::FlatConfig,
     spell::{Dictionary, MutableDictionary},
 };
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use tauri::ipc::Invoke;
 use tauri::{Emitter, Manager, Runtime, State};
@@ -53,6 +55,7 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         get_integrations,
         get_ai_settings,
         set_ai_settings,
+        get_ai_choice,
         #[cfg(target_os = "macos")]
         get_ai_key_configured,
         #[cfg(target_os = "macos")]
@@ -61,6 +64,9 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         delete_ai_api_key,
         #[cfg(target_os = "macos")]
         check_ai_model,
+        list_ai_models,
+        get_local_ai_levels,
+        test_ai_model,
         get_auto_enable_new_apps,
         set_auto_enable_new_apps,
         get_ui_language,
@@ -427,27 +433,18 @@ async fn get_integrations(
 }
 
 fn ai_service(settings: &AiSettings) -> Result<Service, String> {
-    let provider = match settings.provider {
+    ai_service_at(settings.provider, &settings.service_address)
+}
+
+pub fn ai_service_at(provider: AiProvider, service_address: &str) -> Result<Service, String> {
+    let provider = match provider {
         AiProvider::Anthropic => AiClientProvider::Anthropic,
         AiProvider::OpenAiCompatible => AiClientProvider::OpenAiCompatible,
     };
-    Service::new(provider, &settings.service_address).map_err(|_| {
+    Service::new(provider, service_address).map_err(|_| {
         "Enter a correct service address. Use HTTPS, or HTTP for a service on your computer."
             .to_owned()
     })
-}
-
-/// The saved service, if it is still the one shown where the key was typed.
-#[cfg(any(target_os = "macos", test))]
-fn ai_service_for_key(
-    settings: &AiSettings,
-    provider: AiProvider,
-    service_address: &str,
-) -> Result<Service, String> {
-    if settings.provider != provider || settings.service_address != service_address {
-        return Err("The saved AI service has changed. Reopen Settings and try again.".to_owned());
-    }
-    ai_service(settings)
 }
 
 #[tauri::command]
@@ -465,22 +462,57 @@ async fn set_ai_settings(
     if ai_settings.model.is_empty() {
         return Err("Enter a model name.".to_owned());
     }
+    ai_settings.level = ai_settings.level.filter(|level| is_level(level));
     ai_service(&ai_settings)?;
 
     let mut config = config.lock().await;
+    let choices = remembered_choices(&config.ai_choices, [&config.ai_settings, &ai_settings]);
     let previous = std::mem::replace(&mut config.ai_settings, ai_settings);
+    let previous_choices = std::mem::replace(&mut config.ai_choices, choices);
     if let Err(error) = config.save_to_system().await {
         config.ai_settings = previous;
+        config.ai_choices = previous_choices;
         return Err(error.to_string());
     }
     Ok(())
 }
 
+fn remembered_choices<'a>(
+    choices: &BTreeMap<String, AiChoice>,
+    used: impl IntoIterator<Item = &'a AiSettings>,
+) -> BTreeMap<String, AiChoice> {
+    let mut choices = choices.clone();
+    for settings in used {
+        if let Ok(service) = ai_service(settings) {
+            choices.insert(service.account(), settings.into());
+        }
+    }
+    choices
+}
+
+/// The model and level last used with a service, or `None` if it was never used.
+#[tauri::command]
+async fn get_ai_choice(
+    provider: AiProvider,
+    service_address: String,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<Option<AiChoice>, String> {
+    let service = ai_service_at(provider, &service_address)?;
+    Ok(config
+        .lock()
+        .await
+        .ai_choices
+        .get(&service.account())
+        .cloned())
+}
+
 #[cfg(target_os = "macos")]
 #[tauri::command]
-async fn get_ai_key_configured(config: State<'_, Arc<Mutex<Config>>>) -> Result<bool, String> {
-    let settings = config.lock().await.ai_settings.clone();
-    ai_service(&settings)?
+async fn get_ai_key_configured(
+    provider: AiProvider,
+    service_address: String,
+) -> Result<bool, String> {
+    ai_service_at(provider, &service_address)?
         .configured(&Keychain)
         .map_err(|_| "Harper could not read the key from the keychain (钥匙串).".to_owned())
 }
@@ -491,10 +523,8 @@ async fn save_ai_api_key(
     api_key: String,
     provider: AiProvider,
     service_address: String,
-    config: State<'_, Arc<Mutex<Config>>>,
 ) -> Result<(), String> {
-    let settings = config.lock().await.ai_settings.clone();
-    let service = ai_service_for_key(&settings, provider, &service_address)?;
+    let service = ai_service_at(provider, &service_address)?;
     let key = ApiKey::new(&api_key)
         .map_err(|_| "This API key (密钥) has the wrong format. Copy it again.".to_owned())?;
     Keychain
@@ -504,9 +534,8 @@ async fn save_ai_api_key(
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
-async fn delete_ai_api_key(config: State<'_, Arc<Mutex<Config>>>) -> Result<(), String> {
-    let settings = config.lock().await.ai_settings.clone();
-    let service = ai_service(&settings)?;
+async fn delete_ai_api_key(provider: AiProvider, service_address: String) -> Result<(), String> {
+    let service = ai_service_at(provider, &service_address)?;
     Keychain
         .delete(&service)
         .map_err(|_| "Harper could not delete the key from the keychain (钥匙串).".to_owned())
@@ -770,23 +799,33 @@ fn search_apps(
 
 #[cfg(test)]
 mod tests {
-    use super::ai_service_for_key;
+    use super::{ai_service, remembered_choices};
     use crate::config::{AiProvider, AiSettings};
+    use std::collections::BTreeMap;
 
     #[test]
-    fn a_key_is_only_accepted_for_the_saved_service() {
-        let settings = AiSettings {
-            service_address: "http://127.0.0.1:8080".to_owned(),
+    fn each_service_keeps_its_own_model_and_level() {
+        let first = AiSettings {
+            level: Some("low".to_owned()),
             ..AiSettings::default()
         };
-        let account = |provider, address| {
-            ai_service_for_key(&settings, provider, address).map(|service| service.account())
+        let second = AiSettings {
+            provider: AiProvider::OpenAiCompatible,
+            service_address: "https://ai.example.com/v1".to_owned(),
+            model: "writer-model".to_owned(),
+            ..AiSettings::default()
         };
-        assert_eq!(
-            account(AiProvider::Anthropic, "http://127.0.0.1:8080").unwrap(),
-            "anthropic:http://127.0.0.1:8080"
-        );
-        assert!(account(AiProvider::Anthropic, "https://api.anthropic.com").is_err());
-        assert!(account(AiProvider::OpenAiCompatible, "http://127.0.0.1:8080").is_err());
+        let changed = AiSettings {
+            model: "other-model".to_owned(),
+            ..second.clone()
+        };
+        let account = |settings| ai_service(settings).unwrap().account();
+
+        let choices = remembered_choices(&BTreeMap::new(), [&first, &second]);
+        let choices = remembered_choices(&choices, [&second, &changed]);
+
+        assert_eq!(choices.len(), 2);
+        assert_eq!(choices[&account(&first)], (&first).into());
+        assert_eq!(choices[&account(&second)], (&changed).into());
     }
 }
