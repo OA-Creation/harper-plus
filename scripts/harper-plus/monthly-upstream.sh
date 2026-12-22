@@ -80,7 +80,17 @@ else
     git switch -c "$branch" origin/master
 fi
 git merge --no-edit origin/master || fail "Resolve master conflicts on $branch"
-git merge --no-ff --no-edit "$ref" || fail "Resolve conflicts on $branch, finish the merge and rerun the tests before opening a PR"
+git merge --no-ff --no-commit "$ref" || true
+if git rev-parse --verify --quiet MERGE_HEAD >/dev/null; then
+    # Upstream still changes files that this repository deleted, and adds new ones next to them.
+    echo "Deleting again:"
+    git rm -rf --ignore-unmatch --pathspec-from-file=scripts/harper-plus/removed-upstream-paths.txt
+    echo "New files from upstream. Add what the Mac app doesn't need to removed-upstream-paths.txt:"
+    git diff --cached --name-only --no-renames --diff-filter=A HEAD
+    [[ -z $(git ls-files --unmerged) ]] || fail "Resolve conflicts on $branch, finish the merge and rerun the tests before opening a PR"
+    git commit --no-edit
+fi
+git merge-base --is-ancestor "$ref" HEAD || fail "Could not merge $tag into $branch"
 mac-ci-turn --build just test-rust || fail "Rust tests failed on $branch"
 git push -u origin "$branch"
 gh pr create -R OA-Creation/harper-plus --head "$branch" --base master \
