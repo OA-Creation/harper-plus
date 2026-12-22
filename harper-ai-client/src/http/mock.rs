@@ -3,64 +3,98 @@ use super::*;
 use crate::tests::Memory;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     sync::oneshot,
+    task::JoinHandle,
 };
 
 const PROVIDERS: [Provider; 2] = [Provider::Anthropic, Provider::OpenAiCompatible];
+
+async fn listen(provider: Provider) -> (TcpListener, Service) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    (listener, Service::new(provider, &address).unwrap())
+}
+
+fn client(service: Service) -> AiClient {
+    let store = Arc::new(Memory::default());
+    store
+        .write(&service, &ApiKey::new("fixture").unwrap())
+        .unwrap();
+    AiClient::new(service, DEFAULT_MODEL, store)
+}
+
+async fn read_request(socket: &mut TcpStream) -> Option<String> {
+    let mut bytes = Vec::new();
+    loop {
+        if socket.read_buf(&mut bytes).await.unwrap() == 0 {
+            return None;
+        }
+        let request = String::from_utf8_lossy(&bytes);
+        if let Some((headers, payload)) = request.split_once("\r\n\r\n") {
+            let size = headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length: ")?
+                        .parse::<usize>()
+                        .ok()
+                })
+                .unwrap_or(0);
+            if payload.len() >= size {
+                return Some(String::from_utf8(bytes).unwrap());
+            }
+        }
+    }
+}
+
+async fn reply(socket: &mut TcpStream, status: u16, body: &Value) {
+    let body = body.to_string();
+    let response = format!(
+        "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = socket.write_all(response.as_bytes()).await;
+}
 
 async fn mock(
     provider: Provider,
     status: u16,
     body: Value,
 ) -> (AiClient, oneshot::Receiver<String>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let service = Service::new(
-        provider,
-        &format!("http://{}", listener.local_addr().unwrap()),
-    )
-    .unwrap();
-    let store = Arc::new(Memory::default());
-    store
-        .write(&service, &ApiKey::new("fixture").unwrap())
-        .unwrap();
+    let (listener, service) = listen(provider).await;
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await.unwrap();
-        let mut bytes = Vec::new();
-        loop {
-            if socket.read_buf(&mut bytes).await.unwrap() == 0 {
-                return;
-            }
-            let request = String::from_utf8_lossy(&bytes);
-            if let Some((headers, payload)) = request.split_once("\r\n\r\n") {
-                let size = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length: ")?
-                            .parse::<usize>()
-                            .ok()
-                    })
-                    .unwrap_or(0);
-                if payload.len() >= size {
-                    break;
-                }
-            }
-        }
-        let _ = tx.send(String::from_utf8(bytes).unwrap());
+        let Some(request) = read_request(&mut socket).await else {
+            return;
+        };
+        let _ = tx.send(request);
         if status == 0 {
             let _ = socket.read_u8().await;
             return;
         }
-        let body = body.to_string();
-        let response = format!(
-            "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = socket.write_all(response.as_bytes()).await;
+        reply(&mut socket, status, &body).await;
     });
-    (AiClient::new(service, DEFAULT_MODEL, store), rx)
+    (client(service), rx)
+}
+
+/// Answers one request after another, then returns the requests.
+async fn mock_all(
+    provider: Provider,
+    answers: Vec<(u16, Value)>,
+) -> (AiClient, JoinHandle<Vec<String>>) {
+    let (listener, service) = listen(provider).await;
+    let requests = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (status, body) in answers {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_request(&mut socket).await.unwrap());
+            reply(&mut socket, status, &body).await;
+        }
+        requests
+    });
+    (client(service), requests)
 }
 
 #[tokio::test]
@@ -237,4 +271,54 @@ async fn usage_and_backoff_are_scoped_to_service_and_model() {
         assert_eq!(ok.usage().await.input, 4);
         assert_eq!(client.usage().await, Usage::default());
     }
+}
+
+#[tokio::test]
+async fn model_lists() {
+    for (provider, path) in [
+        (Provider::Anthropic, "GET /v1/models?limit=1000 "),
+        (Provider::OpenAiCompatible, "GET /v1/models "),
+    ] {
+        let (client, rx) = mock(provider, 200, json!({"data":[{"id":"a"},{"id":"b"}]})).await;
+        let models = client.list_models().await.unwrap();
+        assert_eq!(models.len(), 2);
+        assert!(rx.await.unwrap().starts_with(path));
+        for (status, body, kind) in [
+            (200, json!({"data":[]}), Failure::Response),
+            (404, Value::Null, Failure::Request),
+            (401, Value::Null, Failure::Credentials),
+        ] {
+            let (client, _) = mock(provider, status, body).await;
+            assert_eq!(client.list_models().await.unwrap_err().kind, kind);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_local_server_can_work_without_a_key() {
+    let answers = vec![
+        (404, Value::Null),
+        (
+            200,
+            json!({"models":[{"key":DEFAULT_MODEL,"capabilities":{"reasoning":{"allowed_options":["off","on"]}}}]}),
+        ),
+    ];
+    let (mut client, requests) = mock_all(Provider::OpenAiCompatible, answers).await;
+    client.keys = Arc::new(Memory::default());
+    client.service.base.push_str("/v1");
+    let error = client.complete("s", "u").await.unwrap_err();
+    assert_eq!(error.kind, Failure::Credentials);
+    let mut client = client.key_optional();
+    assert_eq!(client.local_levels().await.unwrap(), [LEVEL_OFF, LEVEL_ON]);
+    let requests = requests.await.unwrap();
+    assert!(requests[0].starts_with("POST /api/show "));
+    assert!(requests[1].starts_with("GET /api/v1/models "));
+    assert!(requests.iter().all(|r| !r.contains("authorization:")));
+
+    let remote = Service::new(Provider::OpenAiCompatible, "https://example.org").unwrap();
+    client.service = remote;
+    client = client.key_optional();
+    assert_eq!(client.local_levels().await, None);
+    let error = client.complete("s", "u").await.unwrap_err();
+    assert_eq!(error.kind, Failure::Credentials);
 }
