@@ -384,7 +384,7 @@ fn is_key_failure(error: &anyhow::Error) -> bool {
         .is_some_and(|error| error.kind == Failure::Credentials)
 }
 
-pub struct AiTransport(AiClient);
+pub struct AiTransport(pub AiClient);
 
 impl LlmTransport for AiTransport {
     async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
@@ -408,7 +408,7 @@ pub fn platform_transport() -> impl Fn(&AiSettings) -> Option<AiTransport> {
 }
 
 /// Harper stores AI keys only in the macOS keychain, so other platforms have no AI check.
-fn platform_key_store() -> Option<Arc<dyn KeyStore>> {
+pub fn platform_key_store() -> Option<Arc<dyn KeyStore>> {
     #[cfg(target_os = "macos")]
     return Some(Arc::new(harper_ai_client::PausingKeyStore::new(
         harper_ai_client::Keychain,
