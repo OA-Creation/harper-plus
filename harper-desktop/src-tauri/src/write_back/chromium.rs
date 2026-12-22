@@ -1,67 +1,24 @@
 //! Chromium accepts AX selections but can ignore AX text writes. Use native
 //! input for the selected range, following harperSwift 12ad90cb and f50c26c5.
 use super::selection::{check_snapshot, checked_edit};
-use super::write_guard::{check_focus, limit_wait};
-use super::{DefaultTextHandler, TextHandler, TextResult, TextTarget};
-use accessibility::{attribute::AXAttribute, ui_element::AXUIElement};
-use accessibility_sys::{
-    AXValueCreate, AXValueGetTypeID, AXValueGetValue, AXValueRef, kAXSelectedTextAttribute,
-    kAXSelectedTextRangeAttribute, kAXValueTypeCFRange,
-};
-use core_foundation::{
-    base::{CFRange, CFType, TCFType},
-    string::CFString,
-};
-use core_graphics::{
-    event::{CGEvent, CGEventFlags},
-    event_source::{CGEventSource, CGEventSourceStateID},
-};
+use super::{CFRange, Editor, TextResult};
 use harper_core::{Span, linting::Suggestion};
 use harper_llm::fix_all::TextEdit;
 use std::time::{Duration, Instant};
 
-pub struct ChromiumTextHandler;
-
-impl TextHandler for ChromiumTextHandler {
-    fn read_text(&self, target: &TextTarget) -> TextResult<String> {
-        DefaultTextHandler.read_text(target)
-    }
-
-    fn write_text(
-        &self,
-        target: &TextTarget,
-        snapshot: &str,
-        span: Span<char>,
-        suggestion: &Suggestion,
-    ) -> TextResult<()> {
-        apply_native_edit(target, snapshot, span, suggestion, None, Ok, |_, _| {
-            Ok(true)
-        })
-    }
-
-    fn write_fixes(
-        &self,
-        target: &TextTarget,
-        snapshot: &str,
-        edits: Vec<TextEdit>,
-    ) -> TextResult<()> {
-        apply_native_edits(target, snapshot, edits, None, |_, _, _, _, range| Ok(range))
-    }
-}
-
 /// Maps the selection of one edit: the target, the snapshot, the span, the suggestion and the range.
-pub type MapRange = fn(&TextTarget, &str, Span<char>, &Suggestion, CFRange) -> TextResult<CFRange>;
+pub type MapRange<E> = fn(&E, &str, Span<char>, &Suggestion, CFRange) -> TextResult<CFRange>;
 
 /// Types the edits one at a time, the last one first so that the offsets of the others stay valid.
 /// Each edit passes the same checks as a single suggestion, and the next one starts only after the
 /// editor shows the previous one, with the caret where that typing left it. Only the changed text is typed, which keeps the formatting of the
 /// text between the edits.
-pub fn apply_native_edits(
-    target: &TextTarget,
+pub fn apply_native_edits<E: Editor>(
+    target: &E,
     snapshot: &str,
     mut edits: Vec<TextEdit>,
     caret: Option<CFRange>,
-    map_range: MapRange,
+    map_range: MapRange<E>,
 ) -> TextResult<()> {
     // Refuse text that cannot be typed before the first edit, not between two.
     for edit in &edits {
@@ -85,7 +42,7 @@ pub fn apply_native_edits(
                 return Ok(true);
             }
             // An editor can show the new text before it moves the caret.
-            if range_of(&next_target)? != caret {
+            if next_target.selected_range()? != caret {
                 return Ok(false);
             }
             let rest = edits.take().unwrap_or_default();
@@ -104,72 +61,32 @@ fn edit_suggestion(edit: &TextEdit) -> Suggestion {
     }
 }
 
-fn selected_range(element: &AXUIElement, selection: &AXAttribute<CFType>) -> TextResult<CFRange> {
-    let selected = element.attribute(selection)?;
-    let mut actual = CFRange {
-        location: 0,
-        length: 0,
-    };
-    if selected.type_of() != unsafe { AXValueGetTypeID() }
-        || !unsafe {
-            AXValueGetValue(
-                selected.as_CFTypeRef() as AXValueRef,
-                kAXValueTypeCFRange,
-                (&mut actual as *mut CFRange).cast(),
-            )
-        }
-        || actual.location < 0
-        || actual.length < 0
-    {
-        return Err("invalid selection readback".into());
-    }
-    Ok(actual)
-}
-
-fn set_range(target: &TextTarget, range: CFRange) -> TextResult<()> {
-    let raw = unsafe { AXValueCreate(kAXValueTypeCFRange, (&range as *const CFRange).cast()) };
-    if raw.is_null() {
-        return Err("invalid selection".into());
-    }
-    let value = unsafe { CFType::wrap_under_create_rule(raw.cast()) };
-    let selection = AXAttribute::new(&CFString::new(kAXSelectedTextRangeAttribute));
-    target.element.set_attribute(&selection, value)?;
-    Ok(())
-}
-
-fn range_of(target: &TextTarget) -> TextResult<CFRange> {
-    selected_range(
-        &target.element,
-        &AXAttribute::new(&CFString::new(kAXSelectedTextRangeAttribute)),
-    )
-}
-
-struct Selection {
-    target: TextTarget,
+struct Selection<E: Editor> {
+    target: E,
     original: CFRange,
     requested: CFRange,
     restore: bool,
 }
 
-impl Drop for Selection {
+impl<E: Editor> Drop for Selection<E> {
     fn drop(&mut self) {
         if self.restore
             && self.original != self.requested
-            && let Ok(_timeout) = limit_wait(&self.target.element)
-            && range_of(&self.target).ok() == Some(self.requested)
-            && check_focus(&self.target).is_ok()
-            && self.target.guard.keyboard_unchanged()
+            && let Ok(_timeout) = self.target.limit_wait()
+            && self.target.selected_range().ok() == Some(self.requested)
+            && self.target.check_focus().is_ok()
+            && self.target.keyboard_unchanged()
         {
-            let _ = set_range(&self.target, self.original);
+            let _ = self.target.set_selected_range(self.original);
         }
     }
 }
 
-fn verify(target: &TextTarget, snapshot: &str) -> TextResult<()> {
-    check_focus(target)?;
-    target.guard.check()?;
-    check_snapshot(snapshot, &DefaultTextHandler.read_text(target)?)?;
-    target.guard.check()
+fn verify(target: &impl Editor, snapshot: &str) -> TextResult<()> {
+    target.check_focus()?;
+    target.check_guard()?;
+    check_snapshot(snapshot, &target.read_text()?)?;
+    target.check_guard()
 }
 
 fn verify_selection(
@@ -188,8 +105,8 @@ fn verify_selection(
 ///
 /// `caret` is the selection that must still be there, and `then` gets the text and the caret that
 /// the edit leaves. It returns `false` to be called again.
-pub fn apply_native_edit(
-    target: &TextTarget,
+pub fn apply_native_edit<E: Editor>(
+    target: &E,
     snapshot: &str,
     span: Span<char>,
     suggestion: &Suggestion,
@@ -197,24 +114,24 @@ pub fn apply_native_edit(
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
     mut then: impl FnMut(&str, CFRange) -> TextResult<bool> + 'static,
 ) -> TextResult<()> {
-    target.guard.check()?;
-    check_focus(target)?;
-    target.guard.check()?;
-    let current = DefaultTextHandler.read_text(target)?;
+    target.check_guard()?;
+    target.check_focus()?;
+    target.check_guard()?;
+    let current = target.read_text()?;
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
     let range = map_range(range)?;
     if range.length == 0 && text.is_empty() {
-        then(snapshot, range_of(target)?)?;
+        then(snapshot, target.selected_range()?)?;
         return Ok(());
     }
     // Prepare every event before touching the user's selection.
     let events = typing_chunks(&text)?
         .into_iter()
-        .map(keyboard_events)
+        .map(E::typing_events)
         .collect::<TextResult<Vec<_>>>()?;
     let mut selected = Selection {
         target: target.clone(),
-        original: range_of(target)?,
+        original: target.selected_range()?,
         requested: range,
         restore: false,
     };
@@ -243,15 +160,15 @@ pub fn apply_native_edit(
     let replacement = offset..offset + text.len();
     let snapshot = snapshot.to_owned();
     verify(target, &snapshot)?;
-    check_focus(target)?;
-    target.guard.check()?;
+    target.check_focus()?;
+    target.check_guard()?;
     let deadline = Instant::now() + Duration::from_millis(300);
-    if range_of(target)? != selected.original {
+    if target.selected_range()? != selected.original {
         return Err("selection changed before edit".into());
     }
-    target.guard.check()?;
+    target.check_guard()?;
     selected.restore = true;
-    set_range(target, range)?;
+    target.set_selected_range(range)?;
     let caret_after = CFRange {
         location: range.location + text.encode_utf16().count() as isize,
         length: 0,
@@ -259,26 +176,27 @@ pub fn apply_native_edit(
     let mut then = Some(then);
     super::pending::schedule(deadline, move || {
         let target = &selected.target;
-        let _timeout = limit_wait(&target.element)?;
+        let _timeout = target.limit_wait()?;
         verify(target, &snapshot)?;
-        let current = range_of(target)?;
+        let current = target.selected_range()?;
         if current == selected.original && current != range {
             return Ok(false);
         }
-        target.guard.check()?;
-        let value: CFType = target
-            .element
-            .attribute(&AXAttribute::new(&CFString::new(kAXSelectedTextAttribute)))?;
-        let actual = super::super::accessibility_text::cf_type_to_string(&value);
-        verify_selection(&expected, actual.as_deref(), range, range_of(target)?)?;
-        check_focus(target)?;
-        target.guard.check()?;
+        target.check_guard()?;
+        let actual = target.selected_text()?;
+        verify_selection(
+            &expected,
+            actual.as_deref(),
+            range,
+            target.selected_range()?,
+        )?;
+        target.check_focus()?;
+        target.check_guard()?;
         super::pending::check_deadline(deadline)?;
         selected.restore = false;
         // Never yield or stop between chunks once posting has begun.
-        for (down, up) in &events {
-            down.post_to_pid(target.pid);
-            up.post_to_pid(target.pid);
+        for event in &events {
+            target.post(event);
         }
         let target = target.clone();
         let updated = updated.clone();
@@ -286,10 +204,10 @@ pub fn apply_native_edit(
         let replacement = replacement.clone();
         let mut then = then.take().ok_or("edit already posted")?;
         super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
-            let _timeout = limit_wait(&target.element)?;
-            check_focus(&target)?;
-            target.guard.check()?;
-            let actual = DefaultTextHandler.read_text(&target)?;
+            let _timeout = target.limit_wait()?;
+            target.check_focus()?;
+            target.check_guard()?;
+            let actual = target.read_text()?;
             if !confirm_edit(&snapshot, &updated, replacement.clone(), &actual)? {
                 return Ok(false);
             }
@@ -340,22 +258,6 @@ fn typing_chunks(text: &str) -> TextResult<Vec<&str>> {
     // An empty replacement still needs one delete event.
     chunks.push(&text[start..]);
     Ok(chunks)
-}
-
-fn keyboard_events(text: &str) -> TextResult<(CGEvent, CGEvent)> {
-    let source =
-        CGEventSource::new(CGEventSourceStateID::Private).map_err(|_| "keyboard unavailable")?;
-    let event = |down| -> TextResult<CGEvent> {
-        let key = if text.is_empty() { 0x33 } else { 0 };
-        let event = CGEvent::new_keyboard_event(source.clone(), key, down)
-            .map_err(|_| "keyboard event unavailable")?;
-        event.set_flags(CGEventFlags::empty());
-        if !text.is_empty() {
-            event.set_string(text);
-        }
-        Ok(event)
-    };
-    Ok((event(true)?, event(false)?))
 }
 
 #[cfg(test)]
