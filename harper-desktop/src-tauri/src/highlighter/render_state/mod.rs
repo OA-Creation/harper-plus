@@ -1,4 +1,5 @@
 mod draw_highlight;
+mod fix_all_card;
 mod popup_layout;
 mod render_lint_card;
 mod tips;
@@ -7,18 +8,20 @@ use std::time::Instant;
 
 use egui_commonmark::CommonMarkCache;
 use harper_core::{Document, linting::LintKind};
-use harper_llm::LLM_ORIGIN_TAG;
+use harper_llm::{LLM_ORIGIN_TAG, fix_all::VisibleLint};
 
 use self::{
     draw_highlight::draw_highlight,
+    fix_all_card::{FixAllAction, render_fix_all_card},
     popup_layout::{PopupLayout, approach},
     render_lint_card::{
         FIRST_ROW_OFFSET, LintCardAction, TipLayout, popup_layout_for_lint, render_lint_card,
         row_count, sidebar_target,
     },
 };
-use super::{AddToDictionary, DisableRule, IgnoreLint, OpenSettings};
+use super::{AddToDictionary, DisableRule, IgnoreLint, OpenSettings, PlanFixAll};
 use crate::{
+    fix_all::FixAllPlan,
     lint_kind_color::lint_kind_color,
     rect::{ActionableLint, Rect},
 };
@@ -55,6 +58,9 @@ pub struct RenderState {
     /// Actual card bounds from the owning window, translated into screen coordinates.
     rendered_popup: Option<PopupLayout>,
 
+    /// The "Fix all" preview, which replaces the suggestion cards of the open popup.
+    fix_all: Option<FixAllPlan>,
+
     /// The flyout card's drawn offset from the list card's top, in points.
     current_sidebar_position: f32,
 
@@ -77,6 +83,8 @@ pub struct RenderState {
     disable_rule: DisableRule,
 
     open_settings: OpenSettings,
+
+    plan_fix_all: PlanFixAll,
 }
 
 impl RenderState {
@@ -88,6 +96,7 @@ impl RenderState {
         add_to_dictionary: AddToDictionary,
         disable_rule: DisableRule,
         open_settings: OpenSettings,
+        plan_fix_all: PlanFixAll,
     ) -> Self {
         let mut state = Self {
             last_lints: None,
@@ -97,6 +106,7 @@ impl RenderState {
             shown_suggestion: None,
             current_tip: None,
             rendered_popup: None,
+            fix_all: None,
             current_sidebar_position: FIRST_ROW_OFFSET,
             last_render: None,
             #[cfg(target_os = "macos")]
@@ -106,6 +116,7 @@ impl RenderState {
             add_to_dictionary,
             disable_rule,
             open_settings,
+            plan_fix_all,
         };
         state.set_lints(rects);
         state
@@ -209,6 +220,7 @@ impl RenderState {
             self.current_tip = if from_ai { None } else { choose_tip() };
         }
         self.invalidate_popup_bounds();
+        self.fix_all = None;
         self.highlighted_lint = highlighted_lint;
         self.shown_suggestion = None;
         self.current_sidebar_position = FIRST_ROW_OFFSET;
@@ -221,6 +233,7 @@ impl RenderState {
         self.highlighted_lint = None;
         self.shown_suggestion = None;
         self.current_tip = None;
+        self.fix_all = None;
         self.current_sidebar_position = FIRST_ROW_OFFSET;
     }
 
@@ -249,6 +262,37 @@ impl RenderState {
     /// Returns the visible card bounds from the most recent owner frame, not maximum layout sizes.
     pub fn popup_layout(&self) -> Option<PopupLayout> {
         self.rendered_popup
+    }
+
+    /// Plans "Fix all" for the text of the lint at `index` and shows the preview.
+    fn preview_fix_all(&mut self, index: usize) {
+        let Some(text) = self.lints().get(index).map(|item| item.source_text.clone()) else {
+            return;
+        };
+        let visible: Vec<VisibleLint> = self
+            .lints()
+            .iter()
+            .filter(|item| item.source_text == text)
+            .map(|item| VisibleLint {
+                rule_name: item.rule_name.clone(),
+                lint: item.lint.clone(),
+            })
+            .collect();
+        self.fix_all = Some((self.plan_fix_all)(&text, &visible));
+        self.invalidate_popup_bounds();
+    }
+
+    /// Writes the previewed edits. The popup closes when the text changes, so they still fit.
+    fn apply_fix_all(&mut self, index: usize) {
+        if let Some(FixAllPlan::Ready { edits, .. }) = self.fix_all.take()
+            && let Some(item) = self
+                .last_lints
+                .as_mut()
+                .and_then(|lints| lints.get_mut(index))
+        {
+            item.apply_fixes(edits);
+        }
+        self.close_popup();
     }
 
     #[cfg(target_os = "macos")]
@@ -292,6 +336,31 @@ impl RenderState {
         }
 
         if let Some(index) = self.highlighted_lint
+            && let Some(plan) = &self.fix_all
+            && let Some(positioned_lint) = self.lints().get(index)
+        {
+            if popup_window(screen_rects, &positioned_lint.rect) == Some(window) {
+                let (action, rendered) = render_fix_all_card(
+                    ui,
+                    &to_window_space(&positioned_lint.rect, window_rect),
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, window_rect.size()),
+                    plan,
+                );
+                let rendered = rendered.translate(window_rect.min.to_vec2());
+                self.rendered_popup = Some(PopupLayout {
+                    list: rendered,
+                    flyout: rendered,
+                });
+                match action {
+                    Some(FixAllAction::Apply) => self.apply_fix_all(index),
+                    Some(FixAllAction::Cancel) => self.close_popup(),
+                    None => {}
+                }
+                if self.fix_all.is_none() {
+                    ui.ctx().request_repaint();
+                }
+            }
+        } else if let Some(index) = self.highlighted_lint
             && let Some(positioned_lint) = self.lints().get(index)
             && popup_window(screen_rects, &positioned_lint.rect) == Some(window)
         {
@@ -316,6 +385,7 @@ impl RenderState {
                 self.current_sidebar_position,
                 tip_layout.as_ref().map_or(0.0, TipLayout::height),
             );
+            let can_fix_all = positioned_lint.can_fix_all() && self.lints().len() > 1;
             let lint = positioned_lint.lint.clone();
             let source_text = positioned_lint.source_text.clone();
             let popup_before = (self.highlighted_lint, self.shown_suggestion);
@@ -327,6 +397,7 @@ impl RenderState {
                 positioned_lint.rule_name == LLM_ORIGIN_TAG,
                 &source_text,
                 self.shown_suggestion,
+                can_fix_all,
                 tip_layout.as_ref(),
                 &mut self.markdown_cache,
             );
@@ -337,6 +408,10 @@ impl RenderState {
             });
             match action {
                 Some(LintCardAction::Close) => self.close_popup(),
+                Some(LintCardAction::FixAll) => {
+                    self.preview_fix_all(index);
+                    ui.ctx().request_repaint();
+                }
                 Some(LintCardAction::OpenSettings) => {
                     (self.open_settings)();
                     self.close_popup();
@@ -501,6 +576,7 @@ mod tests {
             Box::new(|_| {}),
             Box::new(|_| {}),
             Box::new(|| {}),
+            Box::new(|_, _| FixAllPlan::Wait),
         )
     }
 
@@ -587,6 +663,46 @@ mod tests {
             }
         }
         texts
+    }
+
+    #[test]
+    fn fix_all_writes_only_the_previewed_edits_after_apply() {
+        let written = Rc::new(Cell::new(0));
+        let count = written.clone();
+        let fixable = move |x| {
+            let count = count.clone();
+            lint_at(x).with_fix_all(move |edits| count.set(edits.len()))
+        };
+        let mut state = state(vec![fixable(100.0), fixable(200.0)]);
+        state.plan_fix_all = Box::new(|text, visible| {
+            crate::fix_all::plan(text, visible, &harper_llm::fix_all::LlmState::Unavailable)
+        });
+        for item in state.last_lints.as_mut().unwrap() {
+            item.lint.suggestions.truncate(1);
+        }
+
+        state.open_popup(Some(0), || None);
+        state.preview_fix_all(0);
+        assert!(state.fix_all.is_some());
+        assert_eq!(written.get(), 0);
+
+        state.apply_fix_all(0);
+        assert_eq!(written.get(), 1);
+        assert_eq!(state.highlighted_lint, None);
+        assert!(state.fix_all.is_none());
+    }
+
+    #[test]
+    fn a_text_change_discards_the_fix_all_preview() {
+        let mut state = state(vec![lint_at(100.0)]);
+        state.open_popup(Some(0), || None);
+        state.preview_fix_all(0);
+        let mut changed = lint_at(100.0);
+        changed.source_text.push('!');
+
+        state.set_lints(vec![changed]);
+
+        assert!(state.fix_all.is_none());
     }
 
     #[test]

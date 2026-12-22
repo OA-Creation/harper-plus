@@ -39,6 +39,15 @@ impl TextHandler for RoutingTextHandler {
         self.handler(&target.bundle_id)
             .write_text(target, snapshot, span, suggestion)
     }
+    fn write_fixes(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edits: Vec<TextEdit>,
+    ) -> TextResult<()> {
+        self.handler(&target.bundle_id)
+            .write_fixes(target, snapshot, edits)
+    }
 }
 
 #[cfg(test)]

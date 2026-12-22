@@ -17,6 +17,7 @@ use core_graphics::{
     event_source::{CGEventSource, CGEventSourceStateID},
 };
 use harper_core::{Span, linting::Suggestion};
+use harper_llm::fix_all::TextEdit;
 use std::time::{Duration, Instant};
 
 pub struct ChromiumTextHandler;
@@ -33,7 +34,57 @@ impl TextHandler for ChromiumTextHandler {
         span: Span<char>,
         suggestion: &Suggestion,
     ) -> TextResult<()> {
-        apply_native_edit(target, snapshot, span, suggestion, Ok)
+        apply_native_edit(target, snapshot, span, suggestion, Ok, |_| Ok(()))
+    }
+
+    fn write_fixes(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edits: Vec<TextEdit>,
+    ) -> TextResult<()> {
+        apply_native_edits(target, snapshot, edits, |_, _, _, _, range| Ok(range))
+    }
+}
+
+/// Maps the selection of one edit: the target, the snapshot, the span, the suggestion and the range.
+pub type MapRange = fn(&TextTarget, &str, Span<char>, &Suggestion, CFRange) -> TextResult<CFRange>;
+
+/// Types the edits one at a time, the last one first so that the offsets of the others stay valid.
+/// Each edit passes the same checks as a single suggestion, and the next one starts only after the
+/// editor shows the previous one. Only the changed text is typed, which keeps the formatting of the
+/// text between the edits.
+pub fn apply_native_edits(
+    target: &TextTarget,
+    snapshot: &str,
+    mut edits: Vec<TextEdit>,
+    map_range: MapRange,
+) -> TextResult<()> {
+    // Refuse text that cannot be typed before the first edit, not between two.
+    for edit in &edits {
+        typing_chunks(&edit.text)?;
+    }
+    let Some(edit) = edits.pop() else {
+        return Ok(());
+    };
+    let suggestion = edit_suggestion(&edit);
+    let next_target = target.clone();
+    apply_native_edit(
+        target,
+        snapshot,
+        edit.span,
+        &suggestion,
+        |range| map_range(target, snapshot, edit.span, &suggestion, range),
+        move |updated| apply_native_edits(&next_target, updated, edits, map_range),
+    )
+}
+
+fn edit_suggestion(edit: &TextEdit) -> Suggestion {
+    let text = edit.text.chars().collect();
+    if edit.span.is_empty() {
+        Suggestion::InsertAfter(text)
+    } else {
+        Suggestion::ReplaceWith(text)
     }
 }
 
@@ -124,6 +175,7 @@ pub fn apply_native_edit(
     span: Span<char>,
     suggestion: &Suggestion,
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
+    then: impl FnOnce(&str) -> TextResult<()> + 'static,
 ) -> TextResult<()> {
     target.guard.check()?;
     check_focus(target)?;
@@ -132,7 +184,7 @@ pub fn apply_native_edit(
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
     let range = map_range(range)?;
     if range.length == 0 && text.is_empty() {
-        return Ok(());
+        return then(snapshot);
     }
     // Prepare every event before touching the user's selection.
     let events = typing_chunks(&text)?
@@ -175,6 +227,7 @@ pub fn apply_native_edit(
     target.guard.check()?;
     selected.restore = true;
     set_range(target, range)?;
+    let mut then = Some(then);
     super::pending::schedule(deadline, move || {
         let target = &selected.target;
         let _timeout = limit_wait(&target.element)?;
@@ -202,12 +255,17 @@ pub fn apply_native_edit(
         let updated = updated.clone();
         let snapshot = snapshot.clone();
         let replacement = replacement.clone();
+        let mut then = then.take();
         super::pending::schedule(Instant::now() + Duration::from_millis(400), move || {
             let _timeout = limit_wait(&target.element)?;
             check_focus(&target)?;
             target.guard.check()?;
             let actual = DefaultTextHandler.read_text(&target)?;
-            confirm_edit(&snapshot, &updated, replacement.clone(), &actual)
+            let confirmed = confirm_edit(&snapshot, &updated, replacement.clone(), &actual)?;
+            if confirmed && let Some(then) = then.take() {
+                then(&updated)?;
+            }
+            Ok(confirmed)
         })?;
         Ok(true)
     })

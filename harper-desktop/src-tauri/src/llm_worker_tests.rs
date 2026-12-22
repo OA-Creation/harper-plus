@@ -345,3 +345,23 @@ fn merge_drops_ai_lints_that_overlap_local_lints() {
     assert_eq!(organized["Local"], [lint(5, 7)]);
     assert_eq!(organized[LLM_ORIGIN_TAG], [lint(9, 11)]);
 }
+
+#[test]
+fn fix_all_waits_for_a_running_check_but_not_for_a_failed_one() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let ignored = IgnoredLints::new();
+    let text = "We was late for the train.";
+    let checked = |worker: &mut LlmWorker<FakeTransport>| match worker.fix_state(text, &ignored) {
+        LlmState::Available { sentences, .. } => Some(sentences[0].checked),
+        LlmState::Unavailable => None,
+    };
+
+    assert_eq!(checked(&mut worker), None);
+    poll(&mut worker, text);
+    assert_eq!(checked(&mut worker), Some(false));
+    finish(&mut worker, text);
+    assert_eq!(checked(&mut worker), Some(true));
+    worker.cancel();
+    assert_eq!(checked(&mut worker), None);
+}

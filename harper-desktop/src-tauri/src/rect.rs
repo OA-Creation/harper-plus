@@ -1,5 +1,6 @@
 use crate::color::Color;
 use harper_core::linting::{Lint, Suggestion};
+use harper_llm::fix_all::TextEdit;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -66,6 +67,7 @@ pub struct ActionableLint {
     pub lint: Lint,
     pub source_text: String,
     apply_suggestion: Option<Box<dyn FnOnce(Suggestion)>>,
+    apply_fixes: Option<Box<dyn FnOnce(Vec<TextEdit>)>>,
 }
 
 impl PositionedLint {
@@ -88,6 +90,23 @@ impl ActionableLint {
             lint,
             source_text,
             apply_suggestion: Some(Box::new(apply_suggestion)),
+            apply_fixes: None,
+        }
+    }
+
+    /// Adds "Fix all" for a broker that can write several edits of `source_text`.
+    pub fn with_fix_all(mut self, apply_fixes: impl FnOnce(Vec<TextEdit>) + 'static) -> Self {
+        self.apply_fixes = Some(Box::new(apply_fixes));
+        self
+    }
+
+    pub fn can_fix_all(&self) -> bool {
+        self.apply_fixes.is_some()
+    }
+
+    pub fn apply_fixes(&mut self, edits: Vec<TextEdit>) {
+        if let Some(apply_fixes) = self.apply_fixes.take() {
+            apply_fixes(edits);
         }
     }
 

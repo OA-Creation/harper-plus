@@ -14,6 +14,7 @@ use super::DisableRule;
 use super::Error;
 use super::IgnoreLint;
 use super::OpenSettings;
+use super::PlanFixAll;
 use super::RefreshConfig;
 use super::render_state::{HitTarget, RenderState};
 use super::window::Window;
@@ -65,6 +66,7 @@ pub struct WindowManager {
     rects: Vec<ActionableLint>,
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
+    plan_fix_all: PlanFixAll,
     cancel_checks: CancelChecks,
     ignore_lint: IgnoreLint,
     add_to_dictionary: AddToDictionary,
@@ -75,6 +77,8 @@ pub struct WindowManager {
 
 pub struct WindowManagerCallbacks {
     pub lint_text: LintText,
+    /// Plans "Fix all" for the text of the open popup.
+    pub plan_fix_all: PlanFixAll,
     /// Stops background checks because no editor can be linted now.
     pub cancel_checks: CancelChecks,
     pub ignore_lint: IgnoreLint,
@@ -103,6 +107,7 @@ impl WindowManager {
             rects: Vec::new(),
             os_broker,
             lint_text: callbacks.lint_text,
+            plan_fix_all: callbacks.plan_fix_all,
             cancel_checks: callbacks.cancel_checks,
             ignore_lint: callbacks.ignore_lint,
             add_to_dictionary: callbacks.add_to_dictionary,
@@ -139,6 +144,7 @@ impl WindowManager {
             self.os_broker,
             WindowManagerCallbacks {
                 lint_text: self.lint_text,
+                plan_fix_all: self.plan_fix_all,
                 cancel_checks: self.cancel_checks,
                 ignore_lint: self.ignore_lint,
                 add_to_dictionary: self.add_to_dictionary,
@@ -240,6 +246,7 @@ impl WindowManagerApp {
                 callbacks.add_to_dictionary,
                 callbacks.disable_rule,
                 callbacks.open_settings,
+                callbacks.plan_fix_all,
             ),
             os_broker,
             lint_text: callbacks.lint_text,

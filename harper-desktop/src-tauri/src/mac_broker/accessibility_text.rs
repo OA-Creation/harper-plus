@@ -209,23 +209,33 @@ impl TreeVisitor for RectCollector<'_> {
                     let suggestion_source_text = string.clone();
                     let span = lint.span;
                     let handler = self.handler.clone();
+                    let fix_all_target = target.clone();
+                    let fix_all_source_text = string.clone();
+                    let fix_all_handler = handler.clone();
 
-                    rects.push(ActionableLint::new(
-                        rect,
-                        rule_name.clone(),
-                        lint,
-                        source_text,
-                        move |suggestion| {
-                            super::text_handler::schedule_write(target, move |target| {
-                                handler.write_text(
-                                    target,
-                                    &suggestion_source_text,
-                                    span,
-                                    &suggestion,
-                                )
+                    rects.push(
+                        ActionableLint::new(
+                            rect,
+                            rule_name.clone(),
+                            lint,
+                            source_text,
+                            move |suggestion| {
+                                super::text_handler::schedule_write(target, move |target| {
+                                    handler.write_text(
+                                        target,
+                                        &suggestion_source_text,
+                                        span,
+                                        &suggestion,
+                                    )
+                                });
+                            },
+                        )
+                        .with_fix_all(move |edits| {
+                            super::text_handler::schedule_write(fix_all_target, move |target| {
+                                fix_all_handler.write_fixes(target, &fix_all_source_text, edits)
                             });
-                        },
-                    ));
+                        }),
+                    );
                 }
             }
         }

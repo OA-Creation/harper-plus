@@ -12,6 +12,7 @@ use accessibility::ui_element::AXUIElement;
 use default::DefaultTextHandler;
 use discord::DiscordTextHandler;
 use harper_core::{Span, linting::Suggestion};
+use harper_llm::fix_all::TextEdit;
 pub use router::RoutingTextHandler;
 pub use selection::utf16_range;
 use std::sync::Arc;
@@ -39,5 +40,13 @@ pub trait TextHandler: Send + Sync {
         snapshot: &str,
         span: Span<char>,
         suggestion: &Suggestion,
+    ) -> TextResult<()>;
+    /// Apply several edits, sorted and without overlaps, at character offsets in the original
+    /// snapshot.
+    fn write_fixes(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edits: Vec<TextEdit>,
     ) -> TextResult<()>;
 }
