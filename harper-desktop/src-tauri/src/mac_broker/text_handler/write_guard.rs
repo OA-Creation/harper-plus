@@ -1,7 +1,9 @@
 use super::super::{
-    ax_element_attribute, focused_window_pid::frontmost_application_pid, input_source::current_id,
+    accessibility_text::classify_element, ax_element_attribute,
+    focused_window_pid::frontmost_application_pid, input_source::current_id,
 };
 use super::{TextResult, TextTarget};
+use crate::read_gate::{Node, ReadGate};
 use accessibility::{attribute::AXUIElementAttributes, ui_element::AXUIElement};
 use accessibility_sys::{
     AXUIElementSetMessagingTimeout, kAXErrorSuccess, kAXFocusedUIElementAttribute,
@@ -23,10 +25,6 @@ impl WriteGuard {
             keys: key_count(),
             source: current_id(MainThreadMarker::new()?)?,
         })
-    }
-
-    pub fn keyboard_unchanged(&self) -> bool {
-        self.keys == key_count()
     }
 
     pub fn check(&self) -> TextResult<()> {
@@ -104,6 +102,13 @@ pub fn focus_ready(target: &TextTarget, activate: bool) -> TextResult<bool> {
 }
 
 pub fn check_focus(target: &TextTarget) -> TextResult<()> {
+    // The same element can turn into a password field. Ask before looking up the focus: these calls
+    // can be slow, and a focus that moves meanwhile must still be seen before keys are posted.
+    // `WriteGuard` checks the input source.
+    let gate = ReadGate::new(&|| true, &|| 0);
+    if classify_element(&gate, &target.element) != Node::Editor {
+        return Err("not a readable text field".into());
+    }
     let app = AXUIElement::application(target.pid);
     let _timeout = limit_wait(&app)?;
     let element = ax_element_attribute(&app, kAXFocusedUIElementAttribute)?;

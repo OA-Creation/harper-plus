@@ -25,10 +25,6 @@ impl Editor for TextTarget {
         self.guard.check()
     }
 
-    fn keyboard_unchanged(&self) -> bool {
-        self.guard.keyboard_unchanged()
-    }
-
     fn check_focus(&self) -> TextResult<()> {
         check_focus(self)
     }
