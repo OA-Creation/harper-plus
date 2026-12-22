@@ -377,11 +377,16 @@ impl Candidate {
     }
 
     /// Whether the two candidates fix the same text: their lints overlap, their edits change the
-    /// same text, or both would write the same words next to each other.
+    /// same text, or both fill the same gap between two words.
     fn conflicts_with(&self, other: &Self, chars: &[char]) -> bool {
         self.lint_span.overlaps_with(other.lint_span)
             || conflicts(self.fix.edit.span, other.fix.edit.span)
             || repeats_words(chars, &self.fix.edit, &other.fix.edit)
+            || match (self.rank.0, other.rank.0) {
+                (false, true) => fill_same_gap(chars, &self.fix.edit, &other.fix.edit),
+                (true, false) => fill_same_gap(chars, &other.fix.edit, &self.fix.edit),
+                _ => false,
+            }
     }
 }
 
@@ -470,31 +475,70 @@ fn repeats_words(chars: &[char], a: &TextEdit, b: &TextEdit) -> bool {
     } else {
         (b, a)
     };
-    let Some(gap) = chars.get(first.span.end..second.span.start) else {
-        return false;
-    };
-    if !gap.iter().all(|c| c.is_whitespace()) {
+    if !only_whitespace_between(chars, first, second) {
         return false;
     }
 
     let words =
         |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_lowercase).collect() };
-    let old = |edit: &TextEdit| -> Vec<String> {
-        words(
-            &chars[edit.span.start..edit.span.end]
-                .iter()
-                .collect::<String>(),
-        )
-    };
     let repeats = |first: &[String], second: &[String], count: usize| {
         first.len() >= count && second.len() >= count && first.ends_with(&second[..count])
     };
     let (first_new, second_new) = (words(&first.text), words(&second.text));
-    let (first_old, second_old) = (old(first), old(second));
+    let (first_old, second_old) = (
+        words(&replaced_text(chars, first)),
+        words(&replaced_text(chars, second)),
+    );
 
     (1..=first_new.len()).any(|count| {
         repeats(&first_new, &second_new, count) && !repeats(&first_old, &second_old, count)
     })
+}
+
+/// Whether the `local` edit inserts text next to the `llm` edit, and the LLM edit also adds words
+/// or puts punctuation there. "how" + " to" and "fix" -> "you fix" would give "how to you fix".
+/// A local comma and an LLM edit that only changes or adds words are different fixes.
+fn fill_same_gap(chars: &[char], local: &TextEdit, llm: &TextEdit) -> bool {
+    let after = only_whitespace_between(chars, local, llm);
+    if !after && !only_whitespace_between(chars, llm, local) {
+        return false;
+    }
+    let (local_old, llm_old) = (replaced_text(chars, local), replaced_text(chars, llm));
+    let inserted = if after {
+        local.text.strip_prefix(&local_old)
+    } else {
+        local.text.strip_suffix(&local_old)
+    };
+    let edge = |text: &str| {
+        let mut chars = text.trim().chars();
+        if after {
+            chars.next()
+        } else {
+            chars.next_back()
+        }
+    };
+    let new_edge = edge(&llm.text);
+    let word_count = |text: &str| {
+        let has_letter = |word: &&str| word.contains(char::is_alphanumeric);
+        text.split_whitespace().filter(has_letter).count()
+    };
+
+    inserted.is_some_and(|inserted| {
+        word_count(inserted) > 0 && word_count(&llm.text) > word_count(&llm_old)
+            || new_edge != edge(&llm_old) && new_edge.is_some_and(|edge| !edge.is_alphanumeric())
+    })
+}
+
+/// The text that `edit` replaces.
+fn replaced_text(chars: &[char], edit: &TextEdit) -> String {
+    chars[edit.span.start..edit.span.end].iter().collect()
+}
+
+/// Whether `first` ends before `second` starts, with nothing but whitespace between them.
+fn only_whitespace_between(chars: &[char], first: &TextEdit, second: &TextEdit) -> bool {
+    chars
+        .get(first.span.end..second.span.start)
+        .is_some_and(|gap| gap.iter().all(|c| c.is_whitespace()))
 }
 
 /// Whether a visible lint at `lint` is part of the sentence at `sentence`.
@@ -685,24 +729,39 @@ mod tests {
 
     #[test]
     fn a_missing_word_is_inserted_once() {
-        for replacement in ["to go", "to going"] {
+        for replacement in ["to go", "to going", "you to go", ", go"] {
             assert_eq!(
-                fixed_around_a_gap(
-                    "I want go home with you.",
-                    ("want", " to"),
-                    ("go", replacement)
-                ),
-                "I want to go home with you."
+                fixed_around_a_gap("I want go home.", ("want", " to"), ("go", replacement)),
+                "I want to go home.",
+                "{replacement}"
             );
         }
+        for replacement in ["to fix", "you fix", "I can fix"] {
+            assert_eq!(
+                fixed_around_a_gap("I know how fix it.", ("how", " to"), ("fix", replacement)),
+                "I know how to fix it.",
+                "{replacement}"
+            );
+        }
+        // The LLM lint starts where the Harper lint ends.
         assert_eq!(
-            fixed_around_a_gap(
-                "I know how fix the old car.",
-                ("how", " to"),
-                ("fix", "to fix")
-            ),
-            "I know how to fix the old car."
+            fixed_around_a_gap("I want go home.", ("want", " to"), (" go", " you go")),
+            "I want to go home."
         );
+    }
+
+    #[test]
+    fn a_local_word_before_its_lint_wins_over_an_llm_word_after_the_word_before() {
+        let text = "I want go home.";
+        let visible = [
+            harper(span_of(text, "go", 0), vec![replace("to go")]),
+            visible_llm(span_of(text, "want", 0), "want you"),
+        ];
+        let llm_state = LlmState::Available {
+            sentences: whole(text, true),
+        };
+
+        assert_eq!(fixed(text, &visible, &llm_state), "I want to go home.");
     }
 
     #[test]
@@ -710,6 +769,10 @@ mod tests {
         assert_eq!(
             fixed_around_a_gap("However wee left.", ("However", ","), ("wee", "we")),
             "However, we left."
+        );
+        assert_eq!(
+            fixed_around_a_gap("However you left.", ("However", ","), ("you", "then you")),
+            "However, then you left."
         );
         assert_eq!(
             fixed_around_a_gap("I want go home.", ("want", " to"), ("go", "drive")),

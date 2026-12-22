@@ -210,42 +210,22 @@ mod tests {
             ]
         };
 
-        for (name, end, fix, ai, written) in [
-            (
-                "same span",
-                7,
-                "went",
-                vec![(3, 7, "walked")],
-                "We went too home today.",
-            ),
-            (
-                "same edit",
-                7,
-                "went",
-                vec![(3, 7, "went")],
-                "We went too home today.",
-            ),
-            (
-                "partial",
-                7,
-                "went",
-                vec![(0, 7, "I go")],
-                "We went too home today.",
-            ),
+        for (name, end, ai) in [
+            ("same span", 7, vec![(3, 7, "walked")]),
+            ("same edit", 7, vec![(3, 7, "went")]),
+            ("partial", 7, vec![(0, 7, "I go")]),
             (
                 "one local, two AI",
                 11,
-                "went",
                 vec![(3, 7, "walked"), (8, 11, "to")],
-                "We went home today.",
             ),
         ] {
             let ai = [ai, vec![(17, 20, "today")]].concat();
-            let old = &text[3..end];
+            let written = format!("We went{}today.", &text[end..17]);
 
             assert_eq!(
-                fixed(text, visible("Local", 3, end, &[fix]), &ai),
-                (written.to_owned(), changes(old), 0),
+                fixed(text, visible("Local", 3, end, &["went"]), &ai),
+                (written, changes(&text[3..end]), 0),
                 "{name}"
             );
         }
