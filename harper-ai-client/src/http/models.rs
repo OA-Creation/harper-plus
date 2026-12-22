@@ -176,11 +176,44 @@ fn collect_levels<'a>(off: bool, levels: impl Iterator<Item = &'a str>) -> Vec<S
 }
 
 /// Whether `level` has the form of a level name.
-fn is_level(level: &str) -> bool {
+pub fn is_level(level: &str) -> bool {
     (1..=32).contains(&level.len())
         && level
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Whether an error answer blames the thinking level. The answer may quote the request, and so
+/// the user's text: quoted parts are skipped, and nothing of it is kept.
+pub fn blames_level(answer: &[u8]) -> bool {
+    match serde_json::from_slice(answer) {
+        Ok(value) => names_level(&value),
+        Err(_) => names_level(&String::from_utf8_lossy(answer).into()),
+    }
+}
+
+fn names_level(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            let text = text.to_ascii_lowercase();
+            !text.contains("\"messages\"")
+                && [
+                    "reasoning_effort",
+                    "reasoning.effort",
+                    "output_config",
+                    "effort parameter",
+                    "thinking.type",
+                    "does not support thinking",
+                ]
+                .iter()
+                .any(|name| text.contains(name))
+        }
+        Value::Array(items) => items.iter().any(names_level),
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            !matches!(key.as_str(), "input" | "body" | "request") && names_level(value)
+        }),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -264,6 +297,26 @@ mod tests {
         assert_eq!(lm_studio_levels(&list, "always"), some(&[]));
         assert_eq!(lm_studio_levels(&list, "plain"), None);
         assert_eq!(lm_studio_levels(&list, "missing"), None);
+    }
+
+    #[test]
+    fn only_errors_about_the_level_blame_it() {
+        for answer in [
+            r#"{"error":{"message":"Unsupported value","param":"reasoning_effort"}}"#,
+            r#"{"error":{"message":"This model does not support the effort parameter."}}"#,
+            r#"{"detail":[{"loc":["body","reasoning_effort"],"msg":"Extra inputs"}]}"#,
+            "reasoning_effort is not supported",
+        ] {
+            assert!(blames_level(answer.as_bytes()), "{answer}");
+        }
+        for answer in [
+            r#"{"error":"model my-thinking not found"}"#,
+            r#"{"error":"bad text: I was thinking about the effort and reasoning."}"#,
+            r#"{"detail":[{"loc":["body","model"],"input":{"reasoning_effort":"low"}}]}"#,
+            r#"bad request: {"messages":[],"reasoning_effort":"low"}"#,
+        ] {
+            assert!(!blames_level(answer.as_bytes()), "{answer}");
+        }
     }
 
     #[test]

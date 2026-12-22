@@ -13,7 +13,7 @@ use harper_core::{
 use harper_dictionary_wordlist::{load_dict, save_dict};
 pub use integration::Integration;
 use serde::de::{DeserializeOwned, Error as _};
-use std::{fs, io, path::PathBuf, sync::Arc};
+use std::{collections::BTreeMap, fs, io, path::PathBuf, sync::Arc};
 
 const DEFAULT_AI_SERVICE_ADDRESS: &str = "https://api.anthropic.com";
 const DEFAULT_AI_MODEL: &str = "claude-haiku-5-5";
@@ -33,6 +33,9 @@ pub struct AiSettings {
     pub provider: AiProvider,
     pub service_address: String,
     pub model: String,
+    /// How much the model thinks. `None` leaves it to the service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     pub enabled: bool,
 }
 
@@ -42,7 +45,25 @@ impl Default for AiSettings {
             provider: AiProvider::Anthropic,
             service_address: DEFAULT_AI_SERVICE_ADDRESS.to_owned(),
             model: DEFAULT_AI_MODEL.to_owned(),
+            level: None,
             enabled: true,
+        }
+    }
+}
+
+/// The model and level last used with a service, to restore them when the user returns to it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AiChoice {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+}
+
+impl From<&AiSettings> for AiChoice {
+    fn from(settings: &AiSettings) -> Self {
+        Self {
+            model: settings.model.clone(),
+            level: settings.level.clone(),
         }
     }
 }
@@ -71,6 +92,8 @@ pub struct Config {
     pub onboarding_state: OnboardingState,
     pub input_source_ids: Vec<String>,
     pub ai_settings: AiSettings,
+    /// Keyed by [`harper_ai_client::Service::account`].
+    pub ai_choices: BTreeMap<String, AiChoice>,
     pub debounce_ms: u64,
     /// Whether the main process may check for and install updates automatically.
     pub auto_update: bool,
@@ -94,6 +117,7 @@ impl Config {
             onboarding_state: OnboardingState::Welcome,
             input_source_ids: Self::default_input_source_ids(),
             ai_settings: AiSettings::default(),
+            ai_choices: BTreeMap::new(),
             debounce_ms: 0,
             auto_update: true,
             last_update_check: None,
@@ -400,6 +424,7 @@ impl Config {
             "onboarding_state": self.onboarding_state,
             "input_source_ids": &self.input_source_ids,
             "ai_settings": &self.ai_settings,
+            "ai_choices": &self.ai_choices,
             "debounce_ms": self.debounce_ms,
             "auto_update": self.auto_update,
             "last_update_check": self.last_update_check,
@@ -436,6 +461,7 @@ impl Config {
             input_source_ids: deserialize_optional_field(object, "input_source_ids")?
                 .unwrap_or_else(Self::default_input_source_ids),
             ai_settings: deserialize_optional_field(object, "ai_settings")?.unwrap_or_default(),
+            ai_choices: deserialize_optional_field(object, "ai_choices")?.unwrap_or_default(),
             debounce_ms: deserialize_optional_field(object, "debounce_ms")?.unwrap_or(0),
             auto_update: deserialize_optional_field(object, "auto_update")?.unwrap_or(true),
             last_update_check: deserialize_optional_field::<Option<u64>>(
@@ -564,17 +590,23 @@ mod tests {
             provider: AiProvider::OpenAiCompatible,
             service_address: "https://ai.example.com/v1".to_owned(),
             model: "writer-model".to_owned(),
+            level: Some("low".to_owned()),
             enabled: false,
         };
+        config
+            .ai_choices
+            .insert("openai:a".to_owned(), (&config.ai_settings).into());
 
         let serialized = config.serialize_main().unwrap();
         let restored = Config::deserialize_main(&serialized).unwrap();
         assert_eq!(restored.integrations, config.integrations);
         assert_eq!(restored.ai_settings, config.ai_settings);
+        assert_eq!(restored.ai_choices, config.ai_choices);
 
         let mut legacy: serde_json::Value = serde_json::from_str(&serialized).unwrap();
         let object = legacy.as_object_mut().unwrap();
         object.remove("ai_settings");
+        object.remove("ai_choices");
         for integration in object["integrations"].as_array_mut().unwrap() {
             integration.as_object_mut().unwrap().remove("ai_enabled");
         }
@@ -588,6 +620,20 @@ mod tests {
                 .all(|integration| integration.ai_enabled)
         );
         assert_eq!(migrated.ai_settings, AiSettings::default());
+        assert!(migrated.ai_choices.is_empty());
+    }
+
+    #[test]
+    fn ai_settings_without_a_level_stay_as_they_were() {
+        let saved = serde_json::json!({
+            "provider": "open-ai-compatible",
+            "service_address": "https://ai.example.com/v1",
+            "model": "writer-model",
+            "enabled": true
+        });
+        let settings: AiSettings = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(settings.level, None);
+        assert_eq!(serde_json::to_value(settings).unwrap(), saved);
     }
 
     #[test]

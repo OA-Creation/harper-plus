@@ -401,7 +401,8 @@ pub fn platform_transport() -> impl Fn(&AiSettings) -> Option<AiTransport> {
             AiProvider::OpenAiCompatible => Provider::OpenAiCompatible,
         };
         let service = Service::new(provider, &settings.service_address).ok()?;
-        let client = AiClient::new(service, settings.model.clone(), keys.clone()?);
+        let client = AiClient::new(service, settings.model.clone(), keys.clone()?)
+            .with_level(settings.level.clone());
         Some(AiTransport(client))
     }
 }

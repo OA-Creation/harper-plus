@@ -97,6 +97,10 @@ async fn mock_all(
     (client(service), requests)
 }
 
+fn payload(request: &str) -> Value {
+    serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap()
+}
+
 #[tokio::test]
 async fn messages() {
     let (client,rx)=mock(Provider::Anthropic,200,json!({"content":[{"type":"text","text":"a"},{"type":"thinking","text":"hidden"},{"type":"text","text":"b"}]})).await;
@@ -271,6 +275,129 @@ async fn usage_and_backoff_are_scoped_to_service_and_model() {
         assert_eq!(ok.usage().await.input, 4);
         assert_eq!(client.usage().await, Usage::default());
     }
+}
+
+fn answer() -> Value {
+    json!({"content":[{"type":"text","text":"a"}],"choices":[{"message":{"content":"a"}}]})
+}
+
+#[tokio::test]
+async fn levels_are_sent_in_the_form_of_the_service() {
+    for (provider, level, field, expected) in [
+        (
+            Provider::Anthropic,
+            LEVEL_OFF,
+            "thinking",
+            json!({"type":"disabled"}),
+        ),
+        (
+            Provider::Anthropic,
+            "low",
+            "output_config",
+            json!({"effort":"low"}),
+        ),
+        (
+            Provider::OpenAiCompatible,
+            LEVEL_OFF,
+            "reasoning_effort",
+            json!("none"),
+        ),
+        (
+            Provider::OpenAiCompatible,
+            LEVEL_ON,
+            "reasoning_effort",
+            json!("medium"),
+        ),
+        (
+            Provider::OpenAiCompatible,
+            "xhigh",
+            "reasoning_effort",
+            json!("xhigh"),
+        ),
+    ] {
+        let (client, rx) = mock(provider, 200, answer()).await;
+        let client = client.with_level(Some(level.to_owned()));
+        assert_eq!(client.complete("s", "u").await.unwrap(), "a");
+        assert_eq!(payload(&rx.await.unwrap())[field], expected);
+        assert!(!client.level_rejected().await);
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_level_is_dropped_and_not_sent_again() {
+    for (provider, error, field) in [
+        (
+            Provider::Anthropic,
+            "output_config.effort: unsupported",
+            "output_config",
+        ),
+        (
+            Provider::OpenAiCompatible,
+            "Unsupported value: reasoning_effort",
+            "reasoning_effort",
+        ),
+    ] {
+        let answers = vec![
+            (400, json!({ "error": error })),
+            (200, answer()),
+            (200, answer()),
+        ];
+        let (client, requests) = mock_all(provider, answers).await;
+        let client = client.with_level(Some("low".to_owned()));
+        for _ in 0..2 {
+            assert_eq!(client.complete("s", "u").await.unwrap(), "a");
+        }
+        assert!(client.level_rejected().await);
+        let sent: Vec<_> = requests
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| payload(request).get(field).is_some())
+            .collect();
+        assert_eq!(sent, [true, false, false]);
+    }
+}
+
+#[tokio::test]
+async fn every_rejected_level_is_remembered() {
+    let refused = || (400, json!({"error":{"param":"reasoning_effort"}}));
+    let ok = || (200, answer());
+    let answers = vec![refused(), ok(), refused(), ok(), ok()];
+    let (mut client, requests) = mock_all(Provider::OpenAiCompatible, answers).await;
+    for level in ["low", "high", "low"] {
+        client = client.with_level(Some(level.to_owned()));
+        client.complete("s", "u").await.unwrap();
+    }
+    let sent: Vec<_> = requests
+        .await
+        .unwrap()
+        .iter()
+        .map(|request| payload(request)["reasoning_effort"].clone())
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            json!("low"),
+            Value::Null,
+            json!("high"),
+            Value::Null,
+            Value::Null
+        ]
+    );
+}
+
+#[tokio::test]
+async fn other_errors_keep_the_level() {
+    let (client, requests) = mock_all(
+        Provider::Anthropic,
+        vec![(400, json!({"error":"unknown model"}))],
+    )
+    .await;
+    let client = client.with_level(Some("low".to_owned()));
+    let error = client.complete("s", "u").await.unwrap_err();
+    assert_eq!(error.kind, Failure::Request);
+    assert!(!client.level_rejected().await);
+    assert_eq!(requests.await.unwrap().len(), 1);
 }
 
 #[tokio::test]
