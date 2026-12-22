@@ -310,4 +310,108 @@ export const zh: Record<string, string> = {
 	'Unable to complete onboarding: {error}': '无法完成引导：{error}',
 	'Unable to restart Harper: {error}. If needed, quit Harper and open the installed application again.':
 		'无法重启 Harper：{error}。必要时请退出 Harper，再重新打开。',
+
+	// AI checking
+	'Check grammar with AI': '用 AI 检查语法',
+	'AI checking': 'AI 检查',
+	'Harper sends sentences to this service only while you use a selected input source.':
+		'只在你勾选的输入法下，把句子发给下面选的服务。',
+	Service: '服务',
+	'Key saved': '密钥已保存',
+	'No key': '未填密钥',
+	'Runs on this Mac': '在这台 Mac 上运行',
+	Custom: '自定义',
+	'A relay or your own server': '中转站或自己的服务',
+	'Harper still uses {current}. It switches to {name} after you add a key and choose a model.':
+		'现在仍用 {current}。{name} 填好密钥、选好模型后才切换。',
+	'Harper still uses {current}. It switches after you choose a model.':
+		'现在仍用 {current}。选好模型后才切换。',
+	'Harper still uses {current}. It switches after you add an address and a key, and choose a model.':
+		'现在仍用 {current}。填好地址和密钥、选好模型后才切换。',
+	'No key is saved. Harper uses only its own rules on this Mac.':
+		'没有密钥。现在只用 Harper 自带的规则检查。',
+	'API type': '接口',
+	'OpenAI-compatible': 'OpenAI 兼容',
+	'Anthropic-compatible': 'Anthropic 兼容',
+	Address: '地址',
+	'API key': '密钥',
+	'No key needed': '不用密钥',
+	Saved: '已保存',
+	Replace: '更换',
+	Delete: '删除',
+	'Paste your key': '粘贴密钥',
+	'Kept in Harper’s own keychain item.': '存在 Harper 自己的钥匙串条目里。',
+	'If you change the address, add a key for the new one.': '换地址后，要重新填这个地址的密钥。',
+	'Saved when you paste it. Then Harper gets the models.': '粘贴后自动保存，并获取模型。',
+	'Get a key': '去拿密钥',
+	Model: '模型',
+	'Model: {model}': '模型：{model}',
+	'Choose a model': '请选择模型',
+	'Search models': '搜索模型',
+	'Not listed? Enter a model name': '列表里没有？手动填写模型名',
+	'Replace the key to get models': '换好密钥后重新获取',
+	'Add a key to get models': '填好密钥后自动获取',
+	'Getting models…': '正在获取模型…',
+	'Model name': '模型名',
+	'For example, {model}': '例如 {model}',
+	Use: '使用',
+	'No models': '没有模型',
+	'Try again': '再试一次',
+	Refresh: '重新获取',
+	'This service does not list its models. Enter a model name.':
+		'这个服务不提供模型列表。请填写模型名。',
+	'Harper could not find {name}. Open it, then click Refresh.':
+		'没找到 {name}。请先打开它，再点“重新获取”。',
+	'{name} has no models yet. Download one, then click Refresh.':
+		'{name} 里还没有模型。请先下载一个，再点“重新获取”。',
+	'Your model has not changed.': '仍在用上面这个模型。',
+	'The service does not list {model}. It may have a new name, or it may be gone. Keep it or choose another.':
+		'服务的列表里没有 {model}，可能已改名或下线。你可以继续用，也可以另选。',
+	'1 model found': '已获取 1 个模型',
+	'{count} models found': '已获取 {count} 个模型',
+	'just now': '刚刚',
+	'{minutes} min ago': '{minutes} 分钟前',
+	'Thinking level': '推理强度',
+	'Choose a model first': '选好模型后显示',
+	'Getting levels…': '正在获取档位…',
+	'This model has no thinking levels.': '这个模型不能调推理强度。',
+	Off: '关闭',
+	On: '开启',
+	Minimal: '最低',
+	Low: '低',
+	Medium: '中',
+	High: '高',
+	'Extra high': '超高',
+	Max: '最高',
+	Recommended: '推荐',
+	'{model} does not accept {level}. Harper changed it back to Default. Checking continues.':
+		'{model} 不接受“{level}”，已改回“跟随默认”。检查没有中断。',
+	'More thinking is slower and costs more. Levels come from {name}.':
+		'想得越多，越慢，也越贵。这些档位由 {name} 提供。',
+	'This service does not say which levels it supports. Default is the safest choice.':
+		'这个服务没说明支持哪些档位。先用“跟随默认”最稳。',
+	'Testing…': '正在测试…',
+	Test: '测试',
+	'Works · {seconds} s': '可用 · {seconds} 秒',
+	'Sends one sample sentence, never your own text.': '只发一句示例英文，不发你写的内容。',
+	'Enter a correct address. Use HTTPS, or HTTP for a service on this Mac.':
+		'地址不对。请用 HTTPS；在这台 Mac 上运行的服务可以用 HTTP。',
+	'{name} did not accept this key. Use another key.': '{name} 不接受这把密钥。请换一把。',
+	'{name} needs a key.': '{name} 需要密钥。',
+	'{name} denied access. Check that your account can use this model.':
+		'{name} 拒绝访问。请检查你的账号能不能用这个模型。',
+	'{name} rejected the request. Check the address and the model name.':
+		'{name} 拒绝了请求。请检查地址和模型名。',
+	'You reached a limit of {name}. Try again later, or check your balance.':
+		'{name} 的用量到上限了。请稍后再试，或检查余额。',
+	'Harper could not reach {name}. Check your network.': '没连上 {name}，请检查网络。',
+	'{name} took too long to answer. Try again later.': '{name} 太久没有回应。请稍后再试。',
+	'Harper could not read the answer of {name}. Try another model.':
+		'读不懂 {name} 的回答。请换一个模型试试。',
+	'{name} is not working now. Try again later.': '{name} 现在出了故障。请稍后再试。',
+	'Unable to load AI settings: {error}': '无法读取 AI 设置：{error}',
+	'Unable to save AI settings: {error}': '无法保存 AI 设置：{error}',
+	'Unable to save the key: {error}': '无法保存密钥：{error}',
+	'Unable to delete the key: {error}': '无法删除密钥：{error}',
+	'Harper could not read the keys in its keychain item.': '无法读取 Harper 钥匙串条目里的密钥。',
 };
