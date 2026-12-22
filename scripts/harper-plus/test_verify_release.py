@@ -29,6 +29,8 @@ class Verify(unittest.TestCase):
             info = tarfile.TarInfo("Harper.app/Contents/Info.plist")
             info.size = len(data)
             package.addfile(info, io.BytesIO(data))
+            for name in gate.LICENSES:
+                package.addfile(tarfile.TarInfo(f"Harper.app/Contents/Resources/licenses/{name}"))
         signature = base64.b64encode(b"fixture").decode()
         (self.folder / "Harper.app.tar.gz.sig").write_text(signature)
         self.platform = {"signature": signature, "url": (
@@ -55,6 +57,19 @@ class Verify(unittest.TestCase):
         with patch.object(subprocess, "run", side_effect=subprocess.CalledProcessError(1, [])):
             with self.assertRaises(subprocess.CalledProcessError):
                 self.verify()
+
+    def test_missing_license_stops_release(self):
+        with (patch.object(subprocess, "run"),
+              patch.object(gate, "LICENSES", (*gate.LICENSES, "absent")),
+              self.assertRaisesRegex(SystemExit, "absent")):
+            self.verify()
+
+    def test_licenses_are_bundled_from_existing_files(self):
+        folder = Path(__file__).resolve().parents[2] / "harper-desktop/src-tauri"
+        resources = json.loads((folder / "tauri.conf.json").read_text())["bundle"]["resources"]
+        for source in resources:
+            self.assertTrue((folder / source).is_file(), source)
+        self.assertCountEqual(resources.values(), [f"licenses/{name}" for name in gate.LICENSES])
 
     def test_manifest_mismatch(self):
         for field in ("url", "signature"):

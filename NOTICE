@@ -4,7 +4,7 @@ Copyright 2024 Automattic Inc.
 The original Apache License, Version 2.0 is included in LICENSE.
 All upstream copyright notices are retained.
 
-Additional sources and planned imports
+Additional sources
 
 Lantern — AI provider clients and macOS Keychain integration
 https://github.com/OA-Creation/lantern (formerly KlaraGraff/lantern)
@@ -19,7 +19,7 @@ Twinsen81/harper — harper-llm and desktop grammar suggestions with explanation
 https://github.com/Twinsen81/harper/tree/llm-prototype
 Apache License, Version 2.0
 Parts of harper-llm derive from Margin (https://github.com/phoenixak/margin).
-Copies will retain the MIT notice in harper-llm/THIRD_PARTY_NOTICES.md.
+The MIT notice is in harper-llm/THIRD_PARTY_NOTICES.md.
 
 eGlu-dot-app/harperSwift — selected desktop bug fixes
 https://github.com/eGlu-dot-app/harperSwift

@@ -30,7 +30,24 @@ if tuple(map(int, sys.argv[2].split('.'))) <= tuple(map(int, config['version'].s
     sys.exit("Release must advance the upstream version")
 PY
 
+download_release() {
+    downloaded=$(mktemp -d)
+    trap 'rm -rf "$downloaded"' EXIT
+    mac-ci-turn --build gh release download "$tag" -R OA-Creation/harper-plus --dir "$downloaded"
+    python3 scripts/harper-plus/verify-release.py "$downloaded" "$version"
+}
+
 if [[ $mode == --publish ]]; then
+    # GitHub creates the tag when the draft goes public, even if the reply never reached us.
+    released=$(git ls-remote --tags --refs origin "refs/tags/$tag" | cut -f1)
+    if [[ -n $released ]]; then
+        state=$(gh release view "$tag" -R OA-Creation/harper-plus --json isDraft,isPrerelease,targetCommitish \
+            --jq '[.isDraft,.isPrerelease,.targetCommitish] | join(" ")')
+        [[ $state == "false false $released" ]] || fail "$tag exists but is not a public release of $released"
+        download_release
+        echo "$version is already published from $released. Nothing to do."
+        exit 0
+    fi
     [[ -z $(git status --porcelain) ]] || fail "Publish only from a clean checkout"
     [[ $commit == "$(git ls-remote --exit-code origin refs/heads/master | cut -f1)" ]] || fail "Publish only from current master"
     next=$(python3 scripts/harper-plus/next-version.py)
@@ -115,13 +132,10 @@ if [[ $mode == --publish ]]; then
             --title "Harper Plus $version" "${notes[@]}"
     fi
     gh release upload "$tag" -R OA-Creation/harper-plus --clobber "$archive" "$archive.sig" "$out/latest.json"
-    downloaded=$(mktemp -d)
-    trap 'rm -rf "$downloaded"' EXIT
-    mac-ci-turn --build gh release download "$tag" -R OA-Creation/harper-plus --dir "$downloaded"
+    download_release
     for asset in Harper.app.tar.gz Harper.app.tar.gz.sig latest.json; do
         cmp "$out/$asset" "$downloaded/$asset" || fail "Draft asset mismatch: $asset"
     done
-    python3 scripts/harper-plus/verify-release.py "$downloaded" "$version"
     state=$(gh release view "$tag" -R OA-Creation/harper-plus --json isDraft,targetCommitish,tagName \
         --jq 'select(.isDraft) | [.tagName,.targetCommitish] | join(" ")')
     [[ $state == "$tag $commit" ]] || fail "Draft changed during verification"

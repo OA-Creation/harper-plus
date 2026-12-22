@@ -19,6 +19,11 @@
 		"active": true,
 		"targets": "all",
 		"resources": {
+			"../../LICENSE": "licenses/LICENSE",
+			"../../NOTICE": "licenses/NOTICE",
+			"../../harper-ai-client/LICENSE-Lantern": "licenses/harper-ai-client/LICENSE-Lantern",
+			"../../harper-context-ranker/data/NOTICE": "licenses/harper-context-ranker/data/NOTICE",
+			"../../harper-llm/THIRD_PARTY_NOTICES.md": "licenses/harper-llm/THIRD_PARTY_NOTICES.md",
 			"../static/fonts/atkinson/OFL.txt": "licenses/AtkinsonHyperlegible-OFL.txt"
 		},
 		"icon": [
