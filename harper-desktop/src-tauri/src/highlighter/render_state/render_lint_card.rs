@@ -9,6 +9,7 @@ use super::super::fonts;
 use super::lint_kind_color32;
 use super::popup_layout::{PopupLayout, popup_layout};
 use crate::rect::Rect;
+use crate::ui_text::{tr, tr_with};
 
 const LIST_WIDTH: f32 = 210.0;
 const FLYOUT_WIDTH: f32 = 190.0;
@@ -67,7 +68,7 @@ impl TipLayout {
         let width = LIST_WIDTH - 2.0 * TIP_PADDING;
         Self {
             title: painter.layout(
-                "Tip".to_owned(),
+                tr("Tip").to_owned(),
                 fonts::bold(TIP_FONT_SIZE),
                 TEXT_COLOR,
                 width - TIP_ICON_SIZE - TIP_ICON_GAP,
@@ -288,8 +289,8 @@ fn render_suggestion_list(
         && suggestion_row(
             ui,
             lint.lint_kind,
-            "No replacements",
-            format!("No replacements for \"{problem_text}\""),
+            tr("No replacements"),
+            tr_with("No replacements for \"{word}\"", &[("word", problem_text)]),
             selected == 0,
         )
         .hovered()
@@ -331,7 +332,7 @@ fn fix_all_row(ui: &mut egui::Ui) -> egui::Response {
     if response.hovered() {
         ui.painter().rect_filled(rect, 0.0, HOVER_BACKGROUND);
     }
-    let label = single_line_galley(ui, "Fix all…", 13.0, LIST_WIDTH - 20.0);
+    let label = single_line_galley(ui, tr("Fix all…"), 13.0, LIST_WIDTH - 20.0);
     paint_text(
         ui.painter(),
         rect.left() + 10.0,
@@ -342,7 +343,7 @@ fn fix_all_row(ui: &mut egui::Ui) -> egui::Response {
 
     hover_text(
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
-        "See all the fixes before Harper makes them",
+        tr("See all the fixes before Harper makes them"),
     )
 }
 
@@ -474,7 +475,7 @@ fn render_list_footer(ui: &mut egui::Ui, action: &mut Option<LintCardAction>) {
     let label_left = icon_rect.right() + 6.0;
     let label = single_line_galley(
         ui,
-        "Go to Harper settings",
+        tr("Go to Harper settings"),
         12.0,
         settings_rect.right() - 10.0 - label_left,
     );
@@ -488,7 +489,7 @@ fn render_list_footer(ui: &mut egui::Ui, action: &mut Option<LintCardAction>) {
 
     if hover_text(
         settings.on_hover_cursor(egui::CursorIcon::PointingHand),
-        "Click to go to Harper settings",
+        tr("Click to go to Harper settings"),
     )
     .clicked()
     {
@@ -524,7 +525,7 @@ fn render_list_footer(ui: &mut egui::Ui, action: &mut Option<LintCardAction>) {
 
     if hover_text(
         close.on_hover_cursor(egui::CursorIcon::PointingHand),
-        "Close",
+        tr("Close"),
     )
     .clicked()
     {
@@ -591,9 +592,9 @@ fn render_flyout(
 
                 if flyout_button(
                     ui,
-                    ButtonContent::Text("Dismiss"),
+                    ButtonContent::Text(tr("Dismiss")),
                     DISMISS_BACKGROUND,
-                    "Ignore this lint",
+                    tr("Ignore this lint"),
                 )
                 .clicked()
                 {
@@ -605,7 +606,7 @@ fn render_flyout(
                         ui,
                         ButtonContent::Glyph(Glyph::BookDown),
                         BUTTON_BACKGROUND,
-                        "Add word to user dictionary",
+                        tr("Add word to user dictionary"),
                     )
                     .clicked()
                 {
@@ -650,10 +651,12 @@ fn render_kind_header(ui: &mut egui::Ui, lint_kind: LintKind, from_ai: bool) {
 }
 
 fn kind_title(lint_kind: LintKind, from_ai: bool) -> String {
+    let lint_kind = lint_kind.to_string();
+    let lint_kind = tr(&lint_kind);
     if from_ai {
         format!("AI · {lint_kind}")
     } else {
-        lint_kind.to_string()
+        lint_kind.to_owned()
     }
 }
 
@@ -699,7 +702,7 @@ fn disable_rule_row(ui: &mut egui::Ui) -> egui::Response {
     } else {
         SUBTLE_TEXT_COLOR
     };
-    let label = single_line_galley(ui, "Disable this rule", 11.0, FLYOUT_WIDTH - 20.0);
+    let label = single_line_galley(ui, tr("Disable this rule"), 11.0, FLYOUT_WIDTH - 20.0);
     paint_text(
         ui.painter(),
         rect.left() + 10.0,
@@ -710,7 +713,7 @@ fn disable_rule_row(ui: &mut egui::Ui) -> egui::Response {
 
     hover_text(
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
-        "Disable the rule that produced this lint",
+        tr("Disable the rule that produced this lint"),
     )
 }
 
@@ -934,24 +937,30 @@ fn suggestion_text(suggestion: &Suggestion) -> String {
         Suggestion::ReplaceWith(chars) | Suggestion::InsertAfter(chars) if !chars.is_empty() => {
             chars.iter().collect()
         }
-        Suggestion::ReplaceWith(_) => "Replace".to_owned(),
-        Suggestion::InsertAfter(_) => "Insert After".to_owned(),
-        Suggestion::Remove => "Remove".to_owned(),
+        Suggestion::ReplaceWith(_) => tr("Replace").to_owned(),
+        Suggestion::InsertAfter(_) => tr("Insert After").to_owned(),
+        Suggestion::Remove => tr("Remove").to_owned(),
     }
 }
 
 /// Describes the edit that a suggestion row makes, with the same wording as the Chrome extension.
 fn suggestion_hover_text(suggestion: &Suggestion, problem_text: &str) -> String {
     match suggestion {
-        Suggestion::ReplaceWith(chars) => format!(
-            "Click to replace \"{problem_text}\" with \"{}\"",
-            chars.iter().collect::<String>()
+        Suggestion::ReplaceWith(chars) => tr_with(
+            "Click to replace \"{old}\" with \"{new}\"",
+            &[
+                ("old", problem_text),
+                ("new", &chars.iter().collect::<String>()),
+            ],
         ),
-        Suggestion::InsertAfter(chars) => format!(
-            "Click to insert \"{}\" after \"{problem_text}\"",
-            chars.iter().collect::<String>()
+        Suggestion::InsertAfter(chars) => tr_with(
+            "Click to insert \"{new}\" after \"{old}\"",
+            &[
+                ("old", problem_text),
+                ("new", &chars.iter().collect::<String>()),
+            ],
         ),
-        Suggestion::Remove => format!("Click to remove \"{problem_text}\""),
+        Suggestion::Remove => tr_with("Click to remove \"{old}\"", &[("old", problem_text)]),
     }
 }
 

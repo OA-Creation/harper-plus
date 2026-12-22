@@ -36,6 +36,7 @@ use tracing::{Level, error};
 use tracing_subscriber::FmtSubscriber;
 
 use crate::os_broker::{AccessibilityPermissionStatus, OsBroker};
+use crate::ui_language::UiLanguage;
 use tokio::{
     io::{Stdin, Stdout},
     runtime::{Builder, Runtime},
@@ -64,6 +65,7 @@ mod read_gate;
 pub mod rect;
 mod rule_chinese;
 pub mod ui_language;
+pub mod ui_text;
 
 #[cfg(target_os = "macos")]
 mod mac_broker;
@@ -303,6 +305,7 @@ pub fn run_highlighter(has_parent: bool) {
         }
     };
 
+    set_popup_language(startup_config.ui_language);
     let startup_linter = startup_config.create_linter();
     let ignored_lints = Rc::new(RefCell::new(startup_config.ignored_lints.clone()));
     let dictionary = Rc::new(RefCell::new(startup_config.create_dictionary()));
@@ -676,6 +679,13 @@ fn fetch_highlighter_config(
     })
 }
 
+fn set_popup_language(language: UiLanguage) {
+    ui_text::set_language(match language {
+        UiLanguage::Chinese if !highlighter::draws_chinese() => UiLanguage::English,
+        language => language,
+    });
+}
+
 /// Refresh lint resources only when their inputs change; signal when cached lints must be cleared.
 fn apply_highlighter_config(
     config: Config,
@@ -717,6 +727,7 @@ fn apply_highlighter_config(
         Err(error) => eprintln!("failed to update integrations: {error}"),
     }
     *debounce_ms.borrow_mut() = config.debounce_ms;
+    set_popup_language(config.ui_language);
     *snapshot.borrow_mut() = config;
     changed
 }

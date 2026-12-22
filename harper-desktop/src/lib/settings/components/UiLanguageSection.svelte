@@ -32,7 +32,7 @@ const LANGUAGES: { value: UiLanguage; label: string }[] = [
 <div class="stanza">
 	<div class="eyebrow">{$t('Display language (界面语言)')}</div>
 	<p class="section-copy">
-		{$t('The language of the settings window. It does not change how Harper checks your text.')}
+		{$t('The language of settings, popups and the menu bar menu. It does not change how Harper checks your text.')}
 	</p>
 	<div class="inline-row">
 		<label for="ui-language">{$t('Show Harper in:')}</label>

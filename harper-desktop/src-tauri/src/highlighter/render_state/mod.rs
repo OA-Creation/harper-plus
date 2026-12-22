@@ -28,6 +28,7 @@ use crate::{
     lint_kind_color::lint_kind_color,
     rect::{ActionableLint, Rect},
     rule_chinese::{message_with_chinese, rule_chinese},
+    ui_text::tr,
 };
 
 const APPLY_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
@@ -375,7 +376,7 @@ impl RenderState {
             egui::Area::new("write-warning".into()).interactable(false)
                 .anchor(egui::Align2::CENTER_TOP,[0.0,48.0]).show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label("Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text.");
+                        ui.label(tr("Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text."));
                     });
                 });
             ui.ctx()
@@ -430,7 +431,7 @@ impl RenderState {
             // Only this window's fonts and DPI may determine popup measurements.
             let tip_layout = self
                 .current_tip
-                .map(|tip| TipLayout::new(ui.painter(), tip));
+                .map(|tip| TipLayout::new(ui.painter(), tr(tip)));
             let target = sidebar_target(&self.lints()[index].lint, self.shown_suggestion);
             let now = Instant::now();
             let dt = self
@@ -710,6 +711,30 @@ mod tests {
         assert!(painted.contains(&"Grammar".to_owned()), "{painted:?}");
         assert!(painted.contains(&"A tip".to_owned()), "{painted:?}");
         assert!(!painted.contains(&"Use *their*.".to_owned()));
+    }
+
+    #[test]
+    fn popup_uses_the_chosen_language_but_keeps_the_reason() {
+        crate::ui_text::set_language(crate::ui_language::UiLanguage::Chinese);
+        let painted = popup_text("ExampleRule", "Example reason");
+        for text in [
+            "语法",
+            "忽略",
+            "停用这条规则",
+            "删除",
+            "打开 Harper 设置",
+            "Example reason",
+        ] {
+            assert!(painted.contains(&text.to_owned()), "{text}: {painted:?}");
+        }
+    }
+
+    #[test]
+    fn every_tip_is_translated() {
+        let chinese = crate::ui_language::UiLanguage::Chinese;
+        for tip in tips::TIPS {
+            assert_ne!(crate::ui_text::tr_in(chinese, tip), *tip);
+        }
     }
 
     /// The text that the popup of one lint paints.
