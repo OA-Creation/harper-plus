@@ -1,0 +1,33 @@
+name: Release Scripts
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["master"]
+  merge_group:
+
+# Cancel superseded runs when a PR or `master` gets new commits, freeing runners for
+# other jobs. Other runs, such as release tags, get a unique group, so they are never
+# queued or cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref == 'refs/heads/master' && 'master' || github.run_id }}
+  cancel-in-progress: true
+
+# Grant each job only the token permissions it needs.
+permissions: {}
+
+jobs:
+  desktop-release-tests:
+    name: just test-desktop-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # To check out the repository.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.59.0
+      - run: just test-desktop-release
