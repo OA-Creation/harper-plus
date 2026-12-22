@@ -1,11 +1,11 @@
 ---
-title: Harper Plus 3.4.1000 发版说明
+title: Harper Plus for Mac 3.4.1000 发版说明
 description: 首版和官方 Harper 相比多了什么，有哪些已知风险，哪些还没测过。
 ---
 
-# Harper Plus 3.4.1000
+# Harper Plus for Mac 3.4.1000
 
-Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版，和官方没有关系。它检查英文拼写和语法。只支持 Apple Silicon 的 Mac。
+Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版，和官方没有关系。它检查英文拼写和语法。只支持 Apple Silicon 的 Mac。
 
 从官方版换过来，请先看[安装和回退](https://github.com/OA-Creation/harper-plus/blob/master/docs/harper-plus/install.md)。
 
@@ -13,7 +13,7 @@ Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非
 
 - **按输入法决定查不查。** 只有用你勾选的输入法时才检查。默认只勾 ABC。没勾的输入法下，不读文字，不划线，不发给 AI。
 - **AI 语法检查。** 要你自己填 API 密钥。支持 Anthropic，也支持兼容 OpenAI 接口的服务。费用由 AI 服务向你收。
-- **每条 AI 修改都有原因。** 原因用简单英文写，难的词在括号里标中文。
+- **每条 AI 修改都有原因。** 先用简单英文讲为什么要改，难的词在括号里标中文，再用一句中文讲一遍。
 - **一次全部修改（Fix all）。** 先给你看预览，你确认后才改。
 - **每个应用单独开关 AI。**
 - **跳过密码框。**

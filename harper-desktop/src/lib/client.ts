@@ -81,6 +81,8 @@ export type OnboardingState =
 	| 'ready'
 	| 'complete';
 
+export type UiLanguage = 'en' | 'zh';
+
 export type AccessibilityPermissionStatus = 'Granted' | 'NotGranted' | 'Unsupported';
 
 /** Serializable Rust updater outcome; an installed update may still require a restart. */
@@ -312,6 +314,14 @@ export class Client {
 
 	static async setAutoEnableNewApps(autoEnableNewApps: boolean): Promise<void> {
 		await invoke('set_auto_enable_new_apps', { autoEnableNewApps });
+	}
+
+	static async getUiLanguage(): Promise<UiLanguage> {
+		return await invoke<UiLanguage>('get_ui_language');
+	}
+
+	static async setUiLanguage(uiLanguage: UiLanguage): Promise<void> {
+		await invoke('set_ui_language', { uiLanguage });
 	}
 
 	static async addIntegration(bundleId: string): Promise<void> {

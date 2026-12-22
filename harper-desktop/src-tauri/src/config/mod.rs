@@ -3,7 +3,7 @@ mod integration;
 mod weirpack;
 pub use weirpack::InstalledWeirpack;
 
-use crate::{PlatformBroker, os_broker::OsBroker};
+use crate::{PlatformBroker, os_broker::OsBroker, ui_language::UiLanguage};
 pub use error::Error;
 use harper_core::{
     Dialect, IgnoredLints,
@@ -78,6 +78,7 @@ pub struct Config {
     /// Failed attempts also count toward the automatic 24-hour interval.
     pub last_update_check: Option<u64>,
     pub highlighter_service_enabled: bool,
+    pub ui_language: UiLanguage,
 }
 
 impl Config {
@@ -97,6 +98,7 @@ impl Config {
             auto_update: true,
             last_update_check: None,
             highlighter_service_enabled: true,
+            ui_language: UiLanguage::from_system(),
         }
     }
 
@@ -402,6 +404,7 @@ impl Config {
             "auto_update": self.auto_update,
             "last_update_check": self.last_update_check,
             "highlighter_service_enabled": self.highlighter_service_enabled,
+            "ui_language": self.ui_language,
         }))
     }
 
@@ -445,6 +448,8 @@ impl Config {
                 "highlighter_service_enabled",
             )?
             .unwrap_or(true),
+            ui_language: deserialize_optional_field(object, "ui_language")?
+                .unwrap_or_else(UiLanguage::from_system),
         })
     }
 }
@@ -487,7 +492,7 @@ impl Default for Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{AiProvider, AiSettings, Config, Integration, OnboardingState};
+    use super::{AiProvider, AiSettings, Config, Integration, OnboardingState, UiLanguage};
     use harper_core::DictWordMetadata;
 
     #[test]
@@ -513,6 +518,36 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_str(&migrated.serialize_main().unwrap()).unwrap();
         assert_eq!(saved, expected);
+    }
+
+    #[test]
+    fn ui_language_migrates_without_changing_existing_settings() {
+        let mut config = Config::new();
+        config.integrations = (0..33)
+            .map(|i| Integration {
+                bundle_id: format!("org.example.App{i}"),
+                enabled: i % 3 != 0,
+                ai_enabled: i % 2 == 0,
+            })
+            .collect();
+        config.debounce_ms = 300;
+        config.onboarding_state = OnboardingState::Complete;
+        for language in [UiLanguage::English, UiLanguage::Chinese] {
+            config.ui_language = language;
+            let saved = config.serialize_main().unwrap();
+            let restored = Config::deserialize_main(&saved).unwrap();
+            assert_eq!(restored.ui_language, language);
+
+            let mut expected: serde_json::Value = serde_json::from_str(&saved).unwrap();
+            let mut legacy = expected.clone();
+            legacy.as_object_mut().unwrap().remove("ui_language");
+            let migrated = Config::deserialize_main(&legacy.to_string()).unwrap();
+            assert_eq!(migrated.ui_language, UiLanguage::from_system());
+            expected["ui_language"] = serde_json::to_value(migrated.ui_language).unwrap();
+            let saved: serde_json::Value =
+                serde_json::from_str(&migrated.serialize_main().unwrap()).unwrap();
+            assert_eq!(saved, expected);
+        }
     }
 
     #[test]

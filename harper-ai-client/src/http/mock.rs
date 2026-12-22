@@ -110,7 +110,7 @@ async fn messages() {
     assert_eq!(
         serde_json::from_str::<Value>(body).unwrap(),
         json!({
-            "model":"claude-haiku-5-5","max_tokens":4096,
+            "model":"claude-haiku-5-5","max_tokens":8192,
             "system":[{"type":"text","text":"stable","cache_control":{"type":"ephemeral"}}],
             "messages":[{"role":"user","content":"sentence"}]
         })

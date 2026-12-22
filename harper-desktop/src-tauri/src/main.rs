@@ -61,6 +61,7 @@ mod os_broker;
 #[cfg(any(target_os = "macos", test))]
 mod read_gate;
 pub mod rect;
+pub mod ui_language;
 
 #[cfg(target_os = "macos")]
 mod mac_broker;
@@ -662,6 +663,7 @@ fn fetch_highlighter_config(
             auto_update: true,
             last_update_check: None,
             highlighter_service_enabled: true,
+            ui_language: client.get_ui_language().await?,
         })
     })
 }

@@ -146,7 +146,7 @@ impl AiClient {
             service,
             model: model.into(),
             keys,
-            timeout: Duration::from_secs(30),
+            timeout: Duration::from_secs(60),
             key_optional: false,
         }
     }
@@ -169,7 +169,7 @@ impl AiClient {
             Provider::Anthropic => (
                 "messages",
                 json!({
-                    "model": self.model, "max_tokens": 4096,
+                    "model": self.model, "max_tokens": 8192,
                     "system": [{"type":"text","text":system,"cache_control":{"type":"ephemeral"}}],
                     "messages":[{"role":"user","content":user}]
                 }),

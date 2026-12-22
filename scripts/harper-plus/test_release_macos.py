@@ -124,7 +124,7 @@ class Release(unittest.TestCase):
         body = self.state()["releases"][TAG]["body"]
         self.assertIn("## 使用前要知道", body)
         self.assertNotIn("description:", body)
-        self.assertNotIn(f"# Harper Plus {VERSION}", body)
+        self.assertNotIn(f"# Harper Plus for Mac {VERSION}", body)
 
     def test_resumed_draft_gets_the_current_notes(self):
         self.write_notes("# Title\n\nold")
