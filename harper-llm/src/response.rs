@@ -1,7 +1,7 @@
 //! Parses the model's answer.
 
 use anyhow::{Result, bail};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::Value;
 
 /// One changed sentence, as the model returns it.
@@ -13,13 +13,13 @@ pub struct Fix {
     pub id: usize,
     /// The full corrected sentence (still masked).
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub kind: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "text_or_empty")]
     pub why: String,
     /// The single changes in the sentence, each with its own reason (prompt version 4).
     /// Older answers and some models do not have them.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "valid_changes")]
     pub changes: Vec<Change>,
 }
 
@@ -39,17 +39,21 @@ pub struct Change {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawChange {
+    #[serde(deserialize_with = "text_or_empty")]
     old: String,
+    #[serde(deserialize_with = "text_or_empty")]
     new: String,
+    #[serde(deserialize_with = "text_or_empty")]
     kind: String,
+    #[serde(deserialize_with = "text_or_empty")]
     why: String,
-    /// Optional, so an unexpected value such as `null` must not lose the fix.
-    zh: Value,
+    #[serde(deserialize_with = "text_or_empty")]
+    zh: String,
 }
 
 impl From<RawChange> for Change {
     fn from(raw: RawChange) -> Self {
-        let zh = raw.zh.as_str().map(str::trim).unwrap_or_default();
+        let zh = raw.zh.trim();
         let mut why = raw.why.trim().to_owned();
         if !why.is_empty() && !zh.is_empty() {
             why = format!("{why}\n{zh}");
@@ -78,6 +82,27 @@ fn number_or_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize,
     }
 }
 
+/// Reads an optional text. An unexpected value such as `null` must not lose the fix.
+fn text_or_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value.as_str().unwrap_or_default().to_owned())
+}
+
+/// Reads the changes that have the right form. A correction without its change has no reason, and
+/// is then not shown.
+fn valid_changes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<Change>, D::Error> {
+    Ok(valid_items(&Value::deserialize(deserializer)?))
+}
+
+/// The items of a JSON list that have the right form.
+fn valid_items<T: DeserializeOwned>(list: &Value) -> Vec<T> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| T::deserialize(item).ok())
+        .collect()
+}
+
 /// Parses the assistant text returned by the transport.
 ///
 /// Models do not always answer with only one JSON object, even without a schema:
@@ -85,8 +110,8 @@ fn number_or_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize,
 /// - Gemma 4 sometimes corrects itself in the answer ("Wait, I need to correct the error.")
 ///   and writes a second JSON object. The last object with a `fixes` list is the final answer.
 /// - `{}` and `[]` mean that nothing needs fixing.
-/// - Sometimes one fix in the list is not valid JSON (`"why="...`). Then the other fixes
-///   are kept: the parser reads each fix object on its own.
+/// - Sometimes one fix in the list is not valid JSON (`"why="...`) or has no usable text. Then
+///   the other fixes are kept: the parser reads each fix object on its own.
 ///
 /// An empty answer is an error, not "no fixes": Margin found that "thinking" tokens can
 /// use the whole output budget, and the empty answer then looked like a correct text.
@@ -98,8 +123,11 @@ pub fn parse_fixes(content: &str) -> Result<Vec<Fix>> {
     let objects = json_objects(content);
 
     if let Some(fixes) = objects.iter().rev().find_map(|object| object.get("fixes")) {
-        return serde_json::from_value(fixes.clone())
-            .map_err(|_| anyhow::anyhow!("Invalid fix format."));
+        let valid = valid_items(fixes);
+        if valid.is_empty() && fixes.as_array().is_none_or(|fixes| !fixes.is_empty()) {
+            bail!("Invalid fix format.");
+        }
+        return Ok(valid);
     }
     if objects
         .iter()
@@ -270,9 +298,29 @@ mod tests {
     }
 
     #[test]
+    fn an_unexpected_value_loses_only_its_own_fix() {
+        let content = r#"{"fixes":[
+            {"id":1,"text":"A b.","kind":null,"why":null},
+            {"id":2,"text":"C d.","changes":[{"old":"c","new":"C","kind":null,"why":"Two."}]},
+            {"id":3,"text":"E f.","changes":null},
+            {"id":4,"text":null},
+            {"id":5,"text":"G h.","why":"Five."}]}"#;
+
+        let fixes = parse_fixes(content).unwrap();
+
+        assert_eq!(
+            fixes.iter().map(|fix| fix.id).collect::<Vec<_>>(),
+            vec![1, 2, 3, 5]
+        );
+        assert_eq!(fixes[1].changes[0].why, "Two.");
+    }
+
+    #[test]
     fn empty_or_broken_answers_are_errors() {
         assert!(parse_fixes("").is_err());
         assert!(parse_fixes("All sentences are fine.").is_err());
         assert!(parse_fixes("not json").is_err());
+        assert!(parse_fixes(r#"{"fixes":null}"#).is_err());
+        assert!(parse_fixes(r#"{"fixes":[{"id":1,"text":null}]}"#).is_err());
     }
 }
