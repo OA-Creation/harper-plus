@@ -1,5 +1,8 @@
 use super::*;
-use harper_core::{DictWordMetadata, Span, linting::LintKind};
+use harper_core::{
+    DictWordMetadata, Span,
+    linting::{LintKind, Suggestion},
+};
 use std::{
     sync::{
         Mutex,
@@ -357,6 +360,38 @@ fn merge_drops_ai_lints_that_overlap_local_lints() {
 
     assert_eq!(organized["Local"], [lint(5, 7)]);
     assert_eq!(organized[LLM_ORIGIN_TAG], [lint(9, 11)]);
+}
+
+#[test]
+fn a_local_lint_finds_the_ai_lint_with_the_same_change() {
+    let mut worker = FakeTransport::default().worker();
+    let go = YESTERDAY.find("go").unwrap();
+    let local = |start, end, suggestions: &[&str]| Lint {
+        span: Span::new(start, end),
+        suggestions: suggestions
+            .iter()
+            .map(|text| Suggestion::ReplaceWith(text.chars().collect()))
+            .collect(),
+        ..Lint::default()
+    };
+    let same = local(go, go + 2, &["gone", "went"]);
+
+    poll(&mut worker, YESTERDAY);
+    assert_eq!(worker.matching_lint(YESTERDAY, &same), None);
+    finish(&mut worker, YESTERDAY);
+
+    let ai = worker.matching_lint(YESTERDAY, &same).unwrap();
+    assert_eq!(ai.message, "Yesterday requires past tense.");
+    // The same change, marked together with the next word.
+    let wider = local(go, go + 5, &["went to"]);
+    assert_eq!(worker.matching_lint(YESTERDAY, &wider), Some(ai));
+    let different = local(go, go + 2, &["goes"]);
+    assert_eq!(worker.matching_lint(YESTERDAY, &different), None);
+    let elsewhere = local(0, 9, &["went"]);
+    assert_eq!(worker.matching_lint(YESTERDAY, &elsewhere), None);
+    assert_eq!(worker.matching_lint("Another text.", &same), None);
+    worker.cancel();
+    assert_eq!(worker.matching_lint(YESTERDAY, &same), None);
 }
 
 #[test]

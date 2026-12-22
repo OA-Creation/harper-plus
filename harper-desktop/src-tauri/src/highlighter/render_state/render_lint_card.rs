@@ -146,7 +146,8 @@ pub enum ButtonContent<'a> {
 /// [`popup_layout_for_lint`]. The returned rectangles are the actual card bounds for hit-testing.
 ///
 /// `from_ai` marks a lint of the AI check: its reason comes from the AI service, and it has no
-/// Harper rule to disable.
+/// Harper rule to disable. `ai_lint` is the AI lint that makes the same change as a local `lint`;
+/// its reason is shown below the local message.
 ///
 /// `shown_suggestion` only selects the highlighted row. `tip` is the session's retained decision;
 /// rendering never selects or rotates tips.
@@ -156,6 +157,7 @@ pub fn render_lint_card(
     layout: PopupLayout,
     lint: &Lint,
     from_ai: bool,
+    ai_lint: Option<&Lint>,
     source_text: &str,
     shown_suggestion: Option<usize>,
     can_fix_all: bool,
@@ -186,7 +188,7 @@ pub fn render_lint_card(
         layout.flyout,
         |ui| {
             let mut action = None;
-            render_flyout(ui, lint, from_ai, markdown_cache, &mut action);
+            render_flyout(ui, lint, from_ai, ai_lint, markdown_cache, &mut action);
             action
         },
     );
@@ -529,6 +531,7 @@ fn render_flyout(
     ui: &mut egui::Ui,
     lint: &Lint,
     from_ai: bool,
+    ai_lint: Option<&Lint>,
     markdown_cache: &mut CommonMarkCache,
     action: &mut Option<LintCardAction>,
 ) {
@@ -542,6 +545,18 @@ fn render_flyout(
                 render_ai_reason(ui, &lint.message);
             } else {
                 render_lint_message(ui, markdown_cache, &lint.message, lint.lint_kind);
+            }
+            if let Some(ai_lint) = ai_lint {
+                ui.add_space(8.0);
+                ui.visuals_mut().widgets.noninteractive.bg_stroke.color = DIVIDER_COLOR;
+                ui.separator();
+                ui.add_space(8.0);
+                // The local lint can offer other changes too, so name the one that this explains.
+                let title: Vec<_> = ai_lint.suggestions.iter().map(suggestion_text).collect();
+                let title = format!("AI → {}", title.join(", "));
+                ui.label(egui::RichText::new(title).size(12.0).color(TEXT_COLOR));
+                ui.add_space(3.0);
+                render_ai_reason(ui, &ai_lint.message);
             }
         });
 

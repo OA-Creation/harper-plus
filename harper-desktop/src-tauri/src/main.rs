@@ -254,6 +254,7 @@ pub fn popup_debug() {
         DebugBroker,
         |_, _| BTreeMap::new(),
         |_, _| fix_all::FixAllPlan::Wait,
+        |_, _| None,
         || {},
         || {},
         |_, _| {},
@@ -444,6 +445,9 @@ pub fn run_highlighter(has_parent: bool) {
         let llm = fix_llm_worker.borrow().fix_state(text);
         fix_all::plan(text, visible, &llm)
     };
+    let match_llm_worker = llm_worker.clone();
+    let matching_ai_lint =
+        move |text: &str, lint: &Lint| match_llm_worker.borrow().matching_lint(text, lint);
     let send_llm_worker = llm_worker.clone();
     #[cfg(target_os = "macos")]
     let send_checks = {
@@ -568,6 +572,7 @@ pub fn run_highlighter(has_parent: bool) {
         broker,
         lint_text,
         plan_fix_all,
+        matching_ai_lint,
         send_checks,
         cancel_checks,
         ignore_lint,
