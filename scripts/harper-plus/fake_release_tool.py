@@ -32,7 +32,7 @@ def show(value):
 
 def build(config):
     app = Path(os.environ["CARGO_TARGET_DIR"],
-               "aarch64-apple-darwin/release/bundle/macos/Harper.app/Contents")
+               "aarch64-apple-darwin/release/bundle/macos/Harper Plus for Mac.app/Contents")
     config = json.loads(config)
     settings = json.loads(Path("harper-desktop/src-tauri/tauri.conf.json").read_text())
     resources = settings["bundle"]["resources"] | config["bundle"].get("resources", {})
@@ -48,7 +48,9 @@ def build(config):
 def github():
     if args[0] == "api":
         path = next(arg for arg in args if arg.startswith("repos/"))
-        if path.endswith("/merge"):
+        if path == "repos/OA-Creation/harper-plus":
+            show({"full_name": "OA-Creation/harper-plus"})
+        elif path.endswith("/merge"):
             state["merged"] = True
         elif "/pulls/" in path:
             show({"state": "open", "draft": False, "base": {"ref": "master"},

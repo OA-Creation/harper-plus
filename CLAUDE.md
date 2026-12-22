@@ -1,6 +1,6 @@
-# Harper Plus
+# Harper Plus for Mac
 
-Harper Plus 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版：桌面端按当前输入法决定是否检查，并加入能解释每处修改原因的 AI 语法检查。本仓库独立维护。
+Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper) 的非官方改版：桌面端按当前输入法决定是否检查，并加入能解释每处修改原因的 AI 语法检查。本仓库独立维护。
 
 `AGENTS.md` 是上游的说明。有了本文件，它不会自动读入。改代码前先读其中和改动有关的章节。两者冲突时以本文件为准。为了减少每月同步的冲突，不改上游自带的说明文件。
 

@@ -1,12 +1,13 @@
 #!/bin/bash
 # Run the macOS checks for a PR (merged into master) or for master, and record the result on GitHub.
 set -euo pipefail
-repo=OA-Creation/harper-plus
 context='macOS (local)'
 fail() { echo "$*" >&2; exit 1; }
 [[ $# == 1 && ($1 == master || $1 =~ ^[1-9][0-9]*$) ]] || fail "Usage: $0 PR_NUMBER|master"
 [[ $(uname -s) == Darwin ]] || fail "Run this on a Mac"
 cd "$(dirname "$0")/../.."
+# Ask GitHub for the current name, so this keeps working when the repository is renamed.
+repo=$(gh api repos/OA-Creation/harper-plus --jq .full_name)
 url="https://github.com/$repo.git"
 
 work="${XDG_CACHE_HOME:-$HOME/.cache}/harper-plus-macos-check"

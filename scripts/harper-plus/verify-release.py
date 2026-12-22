@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 
+APP = "Harper Plus for Mac.app"
 LICENSES = ("LICENSE", "NOTICE", "harper-ai-client/LICENSE-Lantern",
             "harper-context-ranker/data/NOTICE", "harper-llm/THIRD_PARTY_NOTICES.md",
             "AtkinsonHyperlegible-OFL.txt", "THIRD_PARTY_LICENSES.txt")
@@ -35,13 +36,13 @@ def verify(folder, version):
         subprocess.run(["minisign", "-V", "-p", key, "-x", sig, "-m", archive], check=True)
 
     with tarfile.open(archive, "r:gz") as package:
-        info = plistlib.load(package.extractfile("Harper.app/Contents/Info.plist"))
+        info = plistlib.load(package.extractfile(f"{APP}/Contents/Info.plist"))
         if (info["CFBundleIdentifier"] != config["identifier"]
                 or info["CFBundleShortVersionString"] != version):
             sys.exit("Unexpected app identity or version in signed archive")
         names = package.getnames()
         for name in LICENSES:
-            if f"Harper.app/Contents/Resources/licenses/{name}" not in names:
+            if f"{APP}/Contents/Resources/licenses/{name}" not in names:
                 sys.exit(f"License file missing from signed archive: {name}")
 
 

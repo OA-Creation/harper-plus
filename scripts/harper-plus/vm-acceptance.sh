@@ -33,10 +33,10 @@ name = args.name
 app = args.app.resolve()
 if not re.fullmatch(r"harper-test-[0-9]{8}(-[0-9]{6})?", name):
     parser.error("expected harper-test-YYYYMMDD[-HHMMSS]")
-if app == Path("/Applications/Harper.app"):
+if app.parent == Path("/Applications"):
     parser.error("use a workspace build")
-if app.name != "Harper.app" or not (app / "Contents/MacOS/harper-desktop").is_file():
-    parser.error("pass the built Harper.app")
+if app.name != "Harper Plus for Mac.app" or not (app / "Contents/MacOS/harper-desktop").is_file():
+    parser.error("pass the built Harper Plus for Mac.app")
 key = Path(os.environ.get("HARPER_VM_SSH_KEY", "")).expanduser()
 if not key.is_file():
     parser.error("set HARPER_VM_SSH_KEY to the golden image's SSH private key file")
@@ -138,7 +138,7 @@ def install():
                stdin=archive.stdout, check=True, timeout=120)
         if archive.wait():
             sys.exit("App transfer failed")
-    guest("open ~/Applications/Harper.app && sleep 5 && pgrep -x harper-desktop")
+    guest("open ~/Applications/'Harper Plus for Mac.app' && sleep 5 && pgrep -x harper-desktop")
     print("Installed and running in guest")
 
 
@@ -257,7 +257,7 @@ def control(line):
             "code": "open https://code.visualstudio.com/download",
             "discord": "open https://discord.com/download",
             "field": "open -a 'Google Chrome' http://127.0.0.1:18761/field",
-            "harper": "open ~/Applications/Harper.app",
+            "harper": "open ~/Applications/'Harper Plus for Mac.app'",
         }
         guest(actions[params[0]])
     elif op == "scroll":
