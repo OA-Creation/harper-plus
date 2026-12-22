@@ -1,9 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    future::poll_fn,
+    pin::pin,
     sync::{
         Arc, Mutex as StdMutex, MutexGuard, PoisonError,
         mpsc::{self, Receiver},
     },
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -56,6 +59,8 @@ struct Checked {
     lints: Vec<Lint>,
     /// Sentences whose answer is still on its way.
     pending: Vec<String>,
+    /// The check stopped before the end, and may start again.
+    interrupted: bool,
 }
 
 /// A running or finished check. Dropping it aborts the request and discards its results.
@@ -77,6 +82,21 @@ struct CurrentText {
     prepared: bool,
     check: Option<Check>,
     latest: Option<Checked>,
+}
+
+impl CurrentText {
+    /// Takes the newest results. An interrupted check starts again once the text has waited anew.
+    fn receive(&mut self) {
+        if let Some(check) = &self.check
+            && let Some(checked) = check.results.try_iter().last()
+        {
+            if checked.interrupted {
+                self.check = None;
+                self.since = Instant::now();
+            }
+            self.latest = Some(checked);
+        }
+    }
 }
 
 /// Runs AI checks away from the highlighter event loop.
@@ -152,11 +172,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         {
             current.prepared = true;
         }
-        if let Some(check) = &current.check
-            && let Some(checked) = check.results.try_iter().last()
-        {
-            current.latest = Some(checked);
-        }
+        current.receive();
 
         let Some(checked) = &current.latest else {
             return Vec::new();
@@ -167,7 +183,10 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     }
 
     /// Starts the prepared check. Call it right after confirming that checking is still allowed.
-    pub fn send(&mut self) {
+    ///
+    /// `still_allowed` is asked again before each further request, from another thread, because the
+    /// caller may be too busy to cancel. When it says no, the rest waits for a new check.
+    pub fn send(&mut self, still_allowed: impl Fn() -> bool + Send + Sync + 'static) {
         if let Some(checker) = &self.checker
             && let Some(current) = &mut self.current
             && std::mem::take(&mut current.prepared)
@@ -177,6 +196,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 checker.clone(),
                 current.text.clone(),
                 self.failed_texts.clone(),
+                still_allowed,
             ));
         }
     }
@@ -194,11 +214,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         let Some(current) = self.current.as_mut().filter(|current| current.text == text) else {
             return LlmState::Unavailable;
         };
-        if let Some(check) = &current.check
-            && let Some(checked) = check.results.try_iter().last()
-        {
-            current.latest = Some(checked);
-        }
+        current.receive();
         let document = Document::new_markdown_default_curated(text);
         let mut lints = Vec::new();
         if let Some(checked) = &current.latest {
@@ -268,6 +284,7 @@ fn start_check<T: LlmTransport + 'static>(
     checker: Arc<Mutex<LlmChecker<T>>>,
     text: String,
     failed_texts: FailedTexts,
+    still_allowed: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Check {
     let (sender, results) = mpsc::channel();
     let task = runtime.spawn(async move {
@@ -285,16 +302,31 @@ fn start_check<T: LlmTransport + 'static>(
             } else {
                 Vec::new()
             },
+            interrupted: false,
         });
         if !request {
             return;
         }
 
         // Sentences answered before a failure are cached, so look them up either way.
-        match checker.check_missing(lookup.missing).await {
-            Ok(()) => lock(&failed_texts).clear(),
-            Err(error) if is_key_failure(&error) => {}
-            Err(_) => {
+        let result = {
+            let mut requests = pin!(checker.check_missing(lookup.missing));
+            // A request starts only while this is polled.
+            poll_fn(|context| {
+                if still_allowed() {
+                    requests.as_mut().poll(context).map(Some)
+                } else {
+                    Poll::Ready(None)
+                }
+            })
+            .await
+        };
+        let interrupted = result.is_none();
+        match result {
+            Some(Ok(())) => lock(&failed_texts).clear(),
+            Some(Err(error)) if is_key_failure(&error) => {}
+            None => {}
+            Some(Err(_)) => {
                 let mut failed_texts = lock(&failed_texts);
                 if failed_texts.len() >= MAX_FAILED_TEXTS {
                     failed_texts.pop_first();
@@ -302,11 +334,16 @@ fn start_check<T: LlmTransport + 'static>(
                 failed_texts.insert(text);
             }
         }
-        let lints = checker.lookup(&document).lints;
+        let lookup = checker.lookup(&document);
         let _ = sender.send(Checked {
             document,
-            lints,
-            pending: Vec::new(),
+            lints: lookup.lints,
+            pending: if interrupted {
+                lookup.missing
+            } else {
+                Vec::new()
+            },
+            interrupted,
         });
     });
     Check { task, results }

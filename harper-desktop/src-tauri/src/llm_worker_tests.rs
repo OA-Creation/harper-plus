@@ -93,7 +93,7 @@ fn poll_with(
     ignored: &IgnoredLints,
 ) -> Vec<Lint> {
     let lints = read_with(worker, text, dialect, dictionary, ignored);
-    worker.send();
+    worker.send(|| true);
     lints
 }
 
@@ -418,7 +418,7 @@ fn reading_alone_never_sends() {
     prepare(&mut worker, YESTERDAY);
     assert!(worker.current.as_ref().unwrap().check.is_none());
 
-    worker.send();
+    worker.send(|| true);
     wait_until("the request is sent", || transport.requests() == 1);
 }
 
@@ -428,15 +428,42 @@ fn a_switch_or_new_settings_before_sending_stop_the_request() {
     let mut worker = transport.worker();
     prepare(&mut worker, YESTERDAY);
     worker.cancel();
-    worker.send();
+    worker.send(|| true);
     assert!(worker.current.is_none());
 
     prepare(&mut worker, YESTERDAY);
     worker.unprepare();
-    worker.send();
+    worker.send(|| true);
     assert!(worker.current.as_ref().unwrap().check.is_none());
 
     prepare(&mut worker, YESTERDAY);
-    worker.send();
+    worker.send(|| true);
     wait_until("the request is sent", || transport.requests() == 1);
+}
+
+#[test]
+fn a_switch_during_a_check_stops_its_next_request_and_allows_a_new_check() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(50),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    prepare(&mut worker, YESTERDAY);
+    // The switch comes during the first request. Its fix would cause a second one.
+    let requests = transport.prompts.clone();
+    worker.send(move || requests.lock().unwrap().is_empty());
+    wait_until("the check ends", || {
+        let check = worker.current.as_ref().unwrap().check.as_ref();
+        check.unwrap().task.is_finished()
+    });
+    assert_eq!(transport.requests(), 1);
+
+    // It is not a failure, and the text waits again before the new check.
+    assert!(poll(&mut worker, YESTERDAY).is_empty());
+    assert!(lock(&worker.failed_texts).is_empty());
+    assert!(worker.current.as_ref().unwrap().check.is_none());
+    assert_eq!(transport.requests(), 1);
+
+    assert_eq!(finish(&mut worker, YESTERDAY).len(), 1);
+    assert!(transport.requests() > 1);
 }

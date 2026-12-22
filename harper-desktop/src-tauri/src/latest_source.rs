@@ -25,11 +25,18 @@ impl LatestSource {
         self.set(None);
     }
 
+    pub fn is(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            == Some(id)
+    }
+
     /// Returns `local` only if the watcher agrees. This process may see a switch later than the
     /// watcher, or the other way around, and a source that is in doubt allows nothing.
     pub fn confirm(&self, local: Option<String>) -> Option<String> {
-        let latest = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        local.filter(|id| latest.as_ref() == Some(id))
+        local.filter(|id| self.is(id))
     }
 }
 
