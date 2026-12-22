@@ -37,9 +37,12 @@ if app == Path("/Applications/Harper.app"):
     parser.error("use a workspace build")
 if app.name != "Harper.app" or not (app / "Contents/MacOS/harper-desktop").is_file():
     parser.error("pass the built Harper.app")
-key = Path.home() / ".config/maple-mac-vm/id_ed25519"
+key = Path(os.environ.get("HARPER_VM_SSH_KEY", "")).expanduser()
 if not key.is_file():
-    parser.error("missing Maple VM SSH identity")
+    parser.error("set HARPER_VM_SSH_KEY to the golden image's SSH private key file")
+image = os.environ.get("HARPER_VM_IMAGE")
+if not image:
+    parser.error("set HARPER_VM_IMAGE to the golden image's Tart name")
 out = Path(tempfile.mkdtemp(prefix=name + "-"))
 print("Evidence:", out)
 ssh = ["ssh", "-i", str(key), "-oBatchMode=yes", "-oIdentitiesOnly=yes",
@@ -47,8 +50,9 @@ ssh = ["ssh", "-i", str(key), "-oBatchMode=yes", "-oIdentitiesOnly=yes",
        "-oUserKnownHostsFile=" + str(out / "hosts"), "-oLogLevel=ERROR"]
 config = '"$HOME/Library/Application Support/harper-desktop"'
 local = "I has a apple and i recieve it yesterday."
-original = "Yesterday we go to the office."
-corrected = original.replace(" go ", " went ")
+original = "Yesterday we go to the office and meet the team."
+corrected_one = original.replace(" go ", " went ")
+corrected = corrected_one.replace(" meet ", " met ")
 ids = ["com.apple.TextEdit", "com.google.Chrome", "com.anthropic.claudefordesktop",
        "com.microsoft.VSCode", "com.hnc.Discord"] + [f"test.harper.app{i}" for i in range(28)]
 legacy = dict(dialect="American", debounce_ms=300, ignored_lints={"context_hashes": []},
@@ -158,9 +162,12 @@ mock = r"""
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-reason = "Yesterday requires the simple past."
-fix = dict(id=1, text="Yesterday we went to the office.", kind="grammar", why=reason,
-           changes=[dict(old="go", new="went", kind="grammar", why=reason)])
+go = 'Use the simple past (一般过去时) after "Yesterday".'
+meet = 'The past form (过去式) of "meet" is "met".'
+fix = dict(id=1, text="Yesterday we went to the office and met the team.", kind="grammar",
+           why="Both verbs need the past tense (过去时).",
+           changes=[dict(old="go", new="went", kind="grammar", why=go),
+                    dict(old="meet", new="met", kind="grammar", why=meet)])
 
 class Messages(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -200,7 +207,7 @@ field.oninput = () => {
                      and self.headers.get("x-api-key") == "fixture"
                      and body["model"] == "claude-haiku-5-5" and body["max_tokens"] > 0
                      and body["system"][0]["text"] and message["role"] == "user")
-            target = "Yesterday we go to the office." in message["content"]
+            target = "Yesterday we go to the office and meet the team." in message["content"]
         except (ValueError, KeyError, TypeError, IndexError):
             valid = target = False
         if not valid:
@@ -282,9 +289,9 @@ def full():
         ("abc", "TextEdit, ABC, local sample. Check has, a, i and recieve."),
         ("off", "Uncheck ABC in Harper. Return to the same sentence. No lines."),
         ("on", "Recheck ABC. Return to TextEdit. All four lines restored."),
-        ("reason", "Use the local mock. Hover go. Check went and the simple past reason."),
+        ("reason", "Use the local mock. Hover go. Check go and meet are marked, went and its reason."),
         ("single", "Click went. Verify the edited text in TextEdit."),
-        ("preview", "Restore the AI sample. Open Fix all. Verify go to went preview."),
+        ("preview", "Restore the AI sample. Open Fix all. Verify both changes and reasons."),
         ("cancel", "Cancel. Verify unchanged text."),
         ("confirm", "Reopen Fix all and confirm. Verify edited text."),
         ("default", "TextEdit default handler"),
@@ -313,7 +320,7 @@ def full():
                     checks = guest("cat /tmp/checks").splitlines()
                     if b"MATCH" not in checks or b"INVALID" in checks:
                         verdict, note = "fail", "Messages request check failed. " + note
-                expected = {"single": corrected, "cancel": original, "confirm": corrected}
+                expected = {"single": corrected_one, "cancel": original, "confirm": corrected}
                 if label in routes:
                     bundle = guest("osascript -l JavaScript -e 'ObjC.import(\"AppKit\"); "
                                    "$.NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier.js'").decode().strip()
@@ -350,7 +357,7 @@ def interrupt(signum, frame):
 
 process = None
 capacity()
-sp.run(["tart", "clone", "maple-ci-moments", name], check=True)
+sp.run(["tart", "clone", image, name], check=True)
 try:
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, interrupt)
