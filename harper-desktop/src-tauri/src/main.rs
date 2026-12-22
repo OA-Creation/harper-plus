@@ -56,6 +56,8 @@ pub mod highlighter;
 pub mod highlighter_service;
 pub mod lint_kind_color;
 mod os_broker;
+#[cfg(any(target_os = "macos", test))]
+mod read_gate;
 pub mod rect;
 
 #[cfg(target_os = "macos")]

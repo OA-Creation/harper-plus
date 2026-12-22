@@ -1,12 +1,14 @@
 use super::text_handler::{TextHandler, TextTarget, utf16_range};
-use accessibility::attribute::AXUIElementAttributes;
 use accessibility::ui_element::AXUIElement;
-use accessibility::{Error, TreeVisitor, TreeWalker, TreeWalkerFlow};
+use accessibility::{
+    Error, TreeVisitor, TreeWalker, TreeWalkerFlow,
+    attribute::{AXAttribute, AXUIElementAttributes},
+};
 use accessibility_sys::{
     AXUIElementCopyParameterizedAttributeValue, AXValueCreate, AXValueGetType, AXValueGetValue,
-    AXValueRef, kAXBoundsForRangeParameterizedAttribute, kAXErrorIllegalArgument, kAXErrorNoValue,
-    kAXErrorParameterizedAttributeUnsupported, kAXErrorSuccess, kAXSecureTextFieldSubrole,
-    kAXValueTypeCFRange, kAXValueTypeCGRect,
+    AXValueRef, kAXBoundsForRangeParameterizedAttribute, kAXErrorAttributeUnsupported,
+    kAXErrorIllegalArgument, kAXErrorNoValue, kAXErrorParameterizedAttributeUnsupported,
+    kAXErrorSuccess, kAXValueTypeCFRange, kAXValueTypeCGRect,
 };
 use core::{ffi::c_void, mem::MaybeUninit};
 use core_foundation::base::{CFRange, CFType, TCFType};
@@ -14,11 +16,12 @@ use core_foundation::string::CFString;
 use objc2_foundation::NSRect;
 use std::sync::Arc;
 use std::{
-    cell::{Cell, RefCell},
+    cell::{Cell, OnceCell, RefCell},
     ptr,
 };
 
 use crate::os_broker::LintCallback;
+use crate::read_gate::{Attribute, Closed, Node, ReadGate, classify};
 use crate::rect::{ActionableLint, Rect};
 
 /// Outcome of asking macOS for the bounds of a text range.
@@ -151,17 +154,16 @@ pub struct RectCollector<'a> {
     expected_rect_count: Cell<usize>,
     read_failed: Cell<bool>,
     lint_text: RefCell<&'a mut LintCallback<'a>>,
-    checking_allowed: &'a dyn Fn() -> bool,
+    gate: &'a ReadGate<'a>,
 }
 
 impl TreeVisitor for RectCollector<'_> {
     fn enter_element(&self, element: &AXUIElement) -> TreeWalkerFlow {
-        if !is_supported_text_element(element) || is_password_field(element) {
-            return TreeWalkerFlow::Continue;
-        }
-        // Finding the editor can take long enough for the user to switch input sources.
-        if !(self.checking_allowed)() {
-            return TreeWalkerFlow::Exit;
+        match classify_element(self.gate, element) {
+            Node::Editor => {}
+            Node::StaticText | Node::Container => return TreeWalkerFlow::Continue,
+            Node::Protected => return TreeWalkerFlow::SkipSubtree,
+            Node::Closed => return TreeWalkerFlow::Exit,
         }
 
         let Some(guard) = super::text_handler::WriteGuard::capture() else {
@@ -174,14 +176,13 @@ impl TreeVisitor for RectCollector<'_> {
             bundle_id: self.bundle_id.clone(),
             element: element.clone(),
         };
-        let Ok(string) = self.handler.read_text(&target) else {
+        let Some(text) = self.gate.read(|| self.handler.read_text(&target)) else {
+            return TreeWalkerFlow::Exit;
+        };
+        let Ok(string) = text else {
             self.read_failed.set(true);
             return TreeWalkerFlow::Continue;
         };
-        if !(self.checking_allowed)() {
-            self.read_failed.set(false);
-            return TreeWalkerFlow::Exit;
-        }
         if (self.changed_editor.borrow_mut())(element) {
             self.read_failed.set(false);
             return TreeWalkerFlow::Exit;
@@ -190,6 +191,8 @@ impl TreeVisitor for RectCollector<'_> {
 
         let mut rects = self.rects.borrow_mut();
         let organized_lints = (self.lint_text.borrow_mut())(&self.bundle_id, &string);
+
+        let static_texts = OnceCell::new();
 
         for (rule_name, lints) in organized_lints {
             for lint in lints {
@@ -202,6 +205,8 @@ impl TreeVisitor for RectCollector<'_> {
                         &string,
                         lint.span.start,
                         length,
+                        self.gate,
+                        &static_texts,
                     )
                 {
                     let target = target.clone();
@@ -255,7 +260,7 @@ impl<'a> RectCollector<'a> {
         bundle_id: Arc<str>,
         handler: Arc<dyn TextHandler>,
         changed_editor: &'a mut dyn FnMut(&AXUIElement) -> bool,
-        checking_allowed: &'a dyn Fn() -> bool,
+        gate: &'a ReadGate<'a>,
     ) -> Self {
         Self {
             focused,
@@ -267,11 +272,16 @@ impl<'a> RectCollector<'a> {
             expected_rect_count: Cell::new(0),
             read_failed: Cell::new(false),
             lint_text: RefCell::new(lint_text),
-            checking_allowed,
+            gate,
         }
     }
 
     pub fn unwrap_rects(self) -> Option<Vec<ActionableLint>> {
+        match self.gate.check() {
+            Some(Closed::NotAllowed) => return Some(Vec::new()),
+            Some(Closed::KeyPressed) => return None,
+            None => {}
+        }
         let rects = self.rects.into_inner();
 
         if rects.is_empty() && (self.expected_rect_count.get() > 0 || self.read_failed.get()) {
@@ -282,24 +292,26 @@ impl<'a> RectCollector<'a> {
     }
 }
 
-/// Returns whether an accessibility element has a text role Harper can lint.
-pub fn is_supported_text_element(el: &AXUIElement) -> bool {
-    if let Ok(role) = el.role() {
-        return is_supported_text_role(&role.to_string());
+/// Decides what a walk may do with an element, without reading its text.
+pub fn classify_element(gate: &ReadGate<'_>, element: &AXUIElement) -> Node {
+    classify(
+        gate,
+        || string_attribute(element, &AXAttribute::role()),
+        || string_attribute(element, &AXAttribute::subrole()),
+    )
+}
+
+fn string_attribute(element: &AXUIElement, name: &AXAttribute<CFString>) -> Attribute {
+    match element.attribute(name) {
+        Ok(value) => Attribute::Value(value.to_string()),
+        // Ordinary fields, such as the TextEdit editor, answer that they have no subrole.
+        Err(Error::Ax(error))
+            if error == kAXErrorNoValue || error == kAXErrorAttributeUnsupported =>
+        {
+            Attribute::Absent
+        }
+        Err(_) => Attribute::Unknown,
     }
-
-    false
-}
-
-/// Returns whether an element is a password field, which Harper must never read.
-fn is_password_field(el: &AXUIElement) -> bool {
-    el.subrole()
-        .is_ok_and(|subrole| subrole == kAXSecureTextFieldSubrole)
-}
-
-/// Returns whether an AX role represents editable text supported by the highlighter.
-fn is_supported_text_role(role: &str) -> bool {
-    matches!(role, "AXTextArea" | "AXTextField")
 }
 
 /// Collects `AXStaticText` descendants with their string values.
@@ -307,27 +319,31 @@ fn is_supported_text_role(role: &str) -> bool {
 /// Chromium-based apps (e.g. Slack) report degenerate `AXBoundsForRange`
 /// rects on the editable `AXTextArea` wrapper but expose usable bounds on the
 /// `AXStaticText` leaf nodes inside it.
-struct StaticTextCollector {
-    texts: RefCell<Vec<(AXUIElement, String)>>,
+struct StaticTextCollector<'a> {
+    gate: &'a ReadGate<'a>,
+    texts: RefCell<StaticTexts>,
 }
 
-impl StaticTextCollector {
-    fn new() -> Self {
-        Self {
-            texts: RefCell::new(Vec::new()),
-        }
-    }
+pub type StaticTexts = Vec<(AXUIElement, String)>;
 
-    fn into_texts(self) -> Vec<(AXUIElement, String)> {
-        self.texts.into_inner()
-    }
+fn static_texts(element: &AXUIElement, gate: &ReadGate<'_>) -> StaticTexts {
+    let collector = StaticTextCollector {
+        gate,
+        texts: RefCell::default(),
+    };
+    TreeWalker::new().walk(element, &collector);
+    collector.texts.into_inner()
 }
 
-impl TreeVisitor for StaticTextCollector {
+impl TreeVisitor for StaticTextCollector<'_> {
     fn enter_element(&self, element: &AXUIElement) -> TreeWalkerFlow {
-        if let Ok(role) = element.role()
-            && role == "AXStaticText"
-            && let Ok(value) = element.value()
+        match classify_element(self.gate, element) {
+            Node::StaticText => {}
+            Node::Editor | Node::Container => return TreeWalkerFlow::Continue,
+            Node::Protected => return TreeWalkerFlow::SkipSubtree,
+            Node::Closed => return TreeWalkerFlow::Exit,
+        }
+        if let Some(Ok(value)) = self.gate.read(|| element.value())
             && let Some(string) = cf_type_to_string(&value)
             && !string.is_empty()
         {
@@ -352,26 +368,34 @@ fn find_char_subslice(haystack: &[char], needle: &[char], from: usize) -> Option
 
 /// Resolves text-range bounds, falling back to `AXStaticText` descendants
 /// when the element itself reports unusable bounds (Chromium-based apps).
+///
+/// `texts` keeps the descendants of `element`, so that they are read once for all its lints.
 pub fn element_rect_for_text_range_with_fallback(
     element: &AXUIElement,
     full_text: &str,
     start_index: usize,
     length: usize,
+    gate: &ReadGate<'_>,
+    texts: &OnceCell<StaticTexts>,
 ) -> Option<Rect> {
+    if !gate.is_open() {
+        return None;
+    }
     let end = start_index.checked_add(length)?;
     let range = utf16_range(full_text, start_index..end)?;
     if let Ok(Some(rect)) = element_rect_for_text_range(element, range.location, range.length) {
         return Some(rect);
     }
 
-    let walker = TreeWalker::new();
-    let collector = StaticTextCollector::new();
-    walker.walk(element, &collector);
+    let texts = texts.get_or_init(|| static_texts(element, gate));
+    if !gate.is_open() {
+        return None;
+    }
 
     let full_chars: Vec<char> = full_text.chars().collect();
     let mut cursor = 0usize;
 
-    for (child, child_text) in collector.into_texts() {
+    for (child, child_text) in texts {
         let child_chars: Vec<char> = child_text.chars().collect();
         // Locate this child's text within the parent value, starting at the
         // cursor, to absorb any separators the parent inserts between children.
@@ -383,17 +407,16 @@ pub fn element_rect_for_text_range_with_fallback(
         if start_index >= child_start
             && end <= child_end
             && let Some(range) =
-                utf16_range(&child_text, start_index - child_start..end - child_start)
+                utf16_range(child_text, start_index - child_start..end - child_start)
         {
-            if let Ok(Some(rect)) =
-                element_rect_for_text_range(&child, range.location, range.length)
+            if let Ok(Some(rect)) = element_rect_for_text_range(child, range.location, range.length)
             {
                 return Some(rect);
             }
             // Dia can report a frame for a text run but no bounds for its words.
             if let Some(rect) = super::estimated_bounds::estimated_rect(
-                &child,
-                &child_text,
+                child,
+                child_text,
                 start_index - child_start..end - child_start,
             ) {
                 return Some(rect);
@@ -423,19 +446,6 @@ fn element_rect_for_text_range(
 mod tests {
     use super::*;
     use crate::rect::Rect;
-
-    #[test]
-    fn supported_text_roles_include_text_area_and_text_field() {
-        assert!(is_supported_text_role("AXTextArea"));
-        assert!(is_supported_text_role("AXTextField"));
-    }
-
-    #[test]
-    fn supported_text_roles_reject_unrelated_roles() {
-        assert!(!is_supported_text_role("AXButton"));
-        assert!(!is_supported_text_role("AXStaticText"));
-        assert!(!is_supported_text_role(""));
-    }
 
     #[test]
     fn finds_char_subslice_respecting_offset() {

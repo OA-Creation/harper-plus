@@ -46,13 +46,21 @@ impl WriteGuard {
 
 // Count physical key presses even when Chromium has not yet updated AXValue.
 fn key_count() -> u32 {
+    event_count(CGEventType::KeyDown)
+}
+
+/// Counts physical presses of any key, including modifiers such as the Globe key, that may switch
+/// the input source.
+pub fn shortcut_key_count() -> u32 {
+    key_count().wrapping_add(event_count(CGEventType::FlagsChanged))
+}
+
+fn event_count(event: CGEventType) -> u32 {
     unsafe extern "C" {
         fn CGEventSourceCounterForEventType(state: CGEventSourceStateID, event: CGEventType)
         -> u32;
     }
-    unsafe {
-        CGEventSourceCounterForEventType(CGEventSourceStateID::HIDSystemState, CGEventType::KeyDown)
-    }
+    unsafe { CGEventSourceCounterForEventType(CGEventSourceStateID::HIDSystemState, event) }
 }
 
 // AX timeouts persist on the handle. Always reset to the system default
