@@ -2,6 +2,7 @@
 import { Button, CloseIcon, IconButton, Input, Panel, SearchField, SearchIcon } from 'components';
 import { onMount } from 'svelte';
 import { Client } from '$lib/client';
+import { t } from '$lib/i18n';
 
 let dictionary: string[] = [];
 let newDictionaryWord = '';
@@ -38,7 +39,7 @@ async function loadDictionary() {
 	try {
 		dictionary = await Client.getDictionary();
 	} catch (error) {
-		dictionaryError = `Unable to load dictionary: ${error}`;
+		dictionaryError = $t('Unable to load dictionary: {error}', { error });
 	} finally {
 		isDictionaryLoading = false;
 	}
@@ -55,7 +56,7 @@ async function saveDictionary(nextDictionary: string[]) {
 		await Client.setDictionary(nextDictionary);
 	} catch (error) {
 		dictionary = previousDictionary;
-		dictionaryError = `Unable to save dictionary: ${error}`;
+		dictionaryError = $t('Unable to save dictionary: {error}', { error });
 	} finally {
 		isDictionarySaving = false;
 	}
@@ -93,7 +94,7 @@ async function addDictionaryWord(inputWord: string) {
 		dictionary = await Client.getDictionary();
 	} catch (error) {
 		dictionary = previousDictionary;
-		dictionaryError = `Unable to add dictionary word: ${error}`;
+		dictionaryError = $t('Unable to add dictionary word: {error}', { error });
 	} finally {
 		isDictionarySaving = false;
 	}
@@ -119,7 +120,7 @@ async function importDictionary(event: Event) {
 		const importedWords = parseDictionaryText(await file.text());
 		await saveDictionary(mergeDictionaryWords(importedWords));
 	} catch (error) {
-		dictionaryError = `Unable to import dictionary: ${error}`;
+		dictionaryError = $t('Unable to import dictionary: {error}', { error });
 	} finally {
 		input.value = '';
 	}
@@ -136,7 +137,7 @@ function exportDictionary() {
 		link.click();
 		URL.revokeObjectURL(url);
 	} catch (error) {
-		dictionaryError = `Unable to export dictionary: ${error}`;
+		dictionaryError = $t('Unable to export dictionary: {error}', { error });
 	}
 }
 
@@ -149,17 +150,17 @@ async function submitDictionaryWord() {
 
 <section>
         <div class="stanza">
-          <div class="eyebrow">User Dictionary</div>
+          <div class="eyebrow">{$t('User Dictionary')}</div>
           <p class="section-copy">
-            This is your place to keep words that are personal to you. People, places, and things that might not be in standard English go here. Any words in this list won't be corrected by Harper.
+            {$t("This is your place to keep words that are personal to you. People, places, and things that might not be in standard English go here. Any words in this list won't be corrected by Harper.")}
           </p>
 
           {#if isDictionaryLoading}
-            <p class="result-summary">Loading dictionary...</p>
+            <p class="result-summary">{$t('Loading dictionary...')}</p>
           {:else if dictionaryError}
             <p class="result-summary">{dictionaryError}</p>
           {:else if isDictionarySaving}
-            <p class="result-summary">Saving dictionary...</p>
+            <p class="result-summary">{$t('Saving dictionary...')}</p>
           {/if}
 
           <div class="add-row">
@@ -167,7 +168,7 @@ async function submitDictionaryWord() {
               unstyled
               class="text-field"
               type="text"
-              placeholder="Add a word..."
+              placeholder={$t('Add a word...')}
               disabled={isDictionaryLoading || isDictionarySaving}
               bind:value={newDictionaryWord}
               on:keydown={(event) => event.detail.key === "Enter" && submitDictionaryWord()}
@@ -178,22 +179,22 @@ async function submitDictionaryWord() {
               type="button"
               disabled={isDictionaryLoading || isDictionarySaving}
               on:click={submitDictionaryWord}
-            >Add</Button>
+            >{$t('Add')}</Button>
           </div>
 
           <Panel>
             <SearchField
               class="search-strip"
-              placeholder={`Search ${dictionary.length} words`}
+              placeholder={$t('Search {count} words', { count: dictionary.length })}
               bind:value={dictionarySearch}
             >
               <SearchIcon slot="leading" className="control-icon" />
-              <span slot="trailing">{filteredWords.length} of {dictionary.length}</span>
+              <span slot="trailing">{$t('{shown} of {total}', { shown: filteredWords.length, total: dictionary.length })}</span>
             </SearchField>
 
             <div class="dictionary-list">
               {#if filteredWords.length === 0}
-                <div class="empty">No matching words.</div>
+                <div class="empty">{$t('No matching words.')}</div>
               {:else}
                 {#each filteredWords as word}
                   <div class="list-row">
@@ -201,7 +202,7 @@ async function submitDictionaryWord() {
                     <IconButton
                       danger
                       disabled={isDictionaryLoading || isDictionarySaving}
-                      aria-label={`Remove ${word}`}
+                      aria-label={$t('Remove {name}', { name: word })}
                       on:click={() => removeDictionaryWord(word)}
                     >
                       <CloseIcon className="control-icon" />
@@ -226,14 +227,14 @@ async function submitDictionaryWord() {
               type="button"
               disabled={isDictionaryLoading || isDictionarySaving}
               on:click={() => importInput.click()}
-            >Import from file...</Button>
+            >{$t('Import from file...')}</Button>
             <Button
               unstyled
               class="button"
               type="button"
               disabled={isDictionaryLoading || isDictionarySaving || dictionary.length === 0}
               on:click={exportDictionary}
-            >Export dictionary</Button>
+            >{$t('Export dictionary')}</Button>
             <span class="spacer"></span>
             <Button
               unstyled
@@ -242,7 +243,7 @@ async function submitDictionaryWord() {
               disabled={isDictionaryLoading || isDictionarySaving}
               on:click={clearDictionary}
             >
-              Clear all
+              {$t('Clear all')}
             </Button>
           </div>
         </div>

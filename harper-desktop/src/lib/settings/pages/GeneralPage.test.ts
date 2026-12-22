@@ -1,6 +1,7 @@
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { mount, unmount } from 'svelte';
 import { expect, test } from 'vitest';
+import { uiLanguage } from '$lib/i18n';
 import GeneralPage from './GeneralPage.svelte';
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
@@ -76,5 +77,36 @@ test('a failed version lookup says unavailable without hiding the other version'
 	expect(versions()).toContain('Current version: unavailable · Latest version: unavailable');
 
 	await unmount(fresh);
+	clearMocks();
+});
+
+test('messages follow the display language, and error details stay as they are', async () => {
+	mockIPC((command) => {
+		if (command === 'get_debounce_ms') throw 'broken';
+		if (command === 'update_to_latest')
+			return { status: 'error', message: 'Unable…', error: 'offline {error}' };
+		return null;
+	});
+	const page = mount(GeneralPage, {
+		target: document.body,
+		props: { onRestartOnboarding: () => {} },
+	});
+	await settle();
+	const check = [...document.querySelectorAll('button')].find((button) =>
+		button.textContent?.includes('Check for updates'),
+	);
+	check?.click();
+	await settle();
+	expect(document.body.textContent).toContain('Unable to check for updates: offline {error}');
+	expect(document.body.textContent).toContain('Unable to load debounce delay: broken');
+
+	uiLanguage.set('zh');
+	await settle();
+	expect(document.body.textContent).toContain('无法检查更新：offline {error}');
+	expect(document.body.textContent).toContain('无法读取等待时间：broken');
+	expect(document.body.textContent).not.toContain('Unable to');
+
+	uiLanguage.set('en');
+	await unmount(page);
 	clearMocks();
 });

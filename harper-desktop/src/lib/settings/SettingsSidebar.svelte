@@ -9,6 +9,7 @@ import {
 	PackageIcon,
 	QuillIcon,
 } from 'components';
+import { t } from '$lib/i18n';
 import { FOOTER_NAV_ITEMS, MAIN_NAV_ITEMS, type SectionId } from './settings-data';
 
 const SECTION_ICONS: Record<SectionId, typeof GearIcon> = {
@@ -25,7 +26,7 @@ const SECTION_ICONS: Record<SectionId, typeof GearIcon> = {
 export let active: SectionId;
 </script>
 
-<nav class="sidebar" aria-label="Settings sections">
+<nav class="sidebar" aria-label={$t('Settings sections')}>
   <div class="group">
     {#each MAIN_NAV_ITEMS as item}
       <button
@@ -37,7 +38,7 @@ export let active: SectionId;
         <span class="tile" style={`--tile-gradient: ${item.gradient}`}>
           <svelte:component this={SECTION_ICONS[item.id]} className="settings-icon" />
         </span>
-        <span class="label">{item.label}</span>
+        <span class="label">{$t(item.label)}</span>
       </button>
     {/each}
   </div>
@@ -55,7 +56,7 @@ export let active: SectionId;
         <span class="tile" style={`--tile-gradient: ${item.gradient}`}>
           <svelte:component this={SECTION_ICONS[item.id]} className="settings-icon" />
         </span>
-        <span class="label">{item.label}</span>
+        <span class="label">{$t(item.label)}</span>
       </button>
     {/each}
   </div>

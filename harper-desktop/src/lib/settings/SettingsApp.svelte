@@ -1,6 +1,7 @@
 <script lang="ts">
 import { onMount } from 'svelte';
 import { Client, type OnboardingState } from '$lib/client';
+import { t, uiLanguage } from '$lib/i18n';
 import SettingsSidebar from './SettingsSidebar.svelte';
 import './settings.css';
 import AboutPage from './pages/AboutPage.svelte';
@@ -32,8 +33,16 @@ const titleMap: Record<SectionId, string> = {
 };
 
 onMount(() => {
-	void loadOnboardingState();
+	void loadUiLanguage().then(loadOnboardingState);
 });
+
+async function loadUiLanguage() {
+	try {
+		$uiLanguage = await Client.getUiLanguage();
+	} catch (error) {
+		console.error('Unable to load the display language.', error);
+	}
+}
 
 async function loadOnboardingState() {
 	isLoadingOnboarding = true;
@@ -41,7 +50,7 @@ async function loadOnboardingState() {
 	try {
 		onboardingState = await Client.getOnboardingState();
 	} catch (error) {
-		onboardingError = `Unable to load onboarding state: ${error}`;
+		onboardingError = $t('Unable to load onboarding state: {error}', { error });
 	} finally {
 		isLoadingOnboarding = false;
 	}
@@ -53,7 +62,8 @@ function restartOnboarding() {
 	onboardingState = 'welcome';
 }
 
-$: title = titleMap[active];
+$: title = $t(titleMap[active]);
+$: document.documentElement.lang = $uiLanguage === 'zh' ? 'zh-CN' : 'en';
 
 $: if (contentEl && active) {
 	contentEl.scrollTop = 0;
@@ -62,15 +72,15 @@ $: if (contentEl && active) {
 
 {#if isLoadingOnboarding}
   <div class="settings-shell">
-    <main class="content" aria-label="Settings">
-      <p role="status">Loading settings...</p>
+    <main class="content" aria-label={$t('Settings')}>
+      <p role="status">{$t('Loading settings...')}</p>
     </main>
   </div>
 {:else if onboardingError}
   <div class="settings-shell">
-    <main class="content" aria-label="Settings">
+    <main class="content" aria-label={$t('Settings')}>
       <p role="alert">{onboardingError}</p>
-      <button type="button" on:click={loadOnboardingState}>Retry</button>
+      <button type="button" on:click={loadOnboardingState}>{$t('Retry')}</button>
     </main>
   </div>
 {:else if onboardingState !== 'complete'}

@@ -11,6 +11,7 @@ import {
 } from 'components';
 import { onMount } from 'svelte';
 import { Client, type Integration } from '$lib/client';
+import { t } from '$lib/i18n';
 import AppIcon from '../components/AppIcon.svelte';
 import AppPickerModal from '../components/AppPickerModal.svelte';
 
@@ -48,7 +49,7 @@ async function loadAutoEnableNewApps() {
 	try {
 		autoEnableNewApps = await Client.getAutoEnableNewApps();
 	} catch (error) {
-		autoEnableError = `Unable to load automatic app enablement: ${error}`;
+		autoEnableError = $t('Unable to load automatic app enablement: {error}', { error });
 	} finally {
 		isAutoEnableLoading = false;
 	}
@@ -63,7 +64,7 @@ async function setAutoEnableNewApps(enabled: boolean) {
 		await Client.setAutoEnableNewApps(enabled);
 	} catch (error) {
 		autoEnableNewApps = previous;
-		autoEnableError = `Unable to save automatic app enablement: ${error}`;
+		autoEnableError = $t('Unable to save automatic app enablement: {error}', { error });
 	} finally {
 		isAutoEnableSaving = false;
 	}
@@ -77,7 +78,7 @@ async function loadIntegrations() {
 		integrations = await Client.getIntegrations();
 		integrationApps = integrations.map(toIntegrationRow);
 	} catch (error) {
-		integrationsError = `Unable to load integrations: ${error}`;
+		integrationsError = $t('Unable to load integrations: {error}', { error });
 	} finally {
 		isIntegrationsLoading = false;
 	}
@@ -108,7 +109,7 @@ async function setIntegrationEnabled(bundleId: string, enabled: boolean) {
 	} catch (error) {
 		integrations = previousIntegrations;
 		integrationApps = previousIntegrationApps;
-		integrationsError = `Unable to update integration: ${error}`;
+		integrationsError = $t('Unable to update integration: {error}', { error });
 	} finally {
 		isIntegrationsSaving = false;
 	}
@@ -132,7 +133,7 @@ async function setIntegrationAiEnabled(bundleId: string, enabled: boolean) {
 	} catch (error) {
 		integrations = previousIntegrations;
 		integrationApps = previousIntegrationApps;
-		integrationsError = `Unable to update AI setting: ${error}`;
+		integrationsError = $t('Unable to update AI setting: {error}', { error });
 	} finally {
 		isIntegrationsSaving = false;
 	}
@@ -152,7 +153,7 @@ async function removeIntegration(bundleId: string) {
 	} catch (error) {
 		integrations = previousIntegrations;
 		integrationApps = previousIntegrationApps;
-		integrationsError = `Unable to remove integration: ${error}`;
+		integrationsError = $t('Unable to remove integration: {error}', { error });
 	} finally {
 		isIntegrationsSaving = false;
 	}
@@ -186,7 +187,7 @@ async function addIntegration(bundleId: string) {
 	} catch (error) {
 		integrations = previousIntegrations;
 		integrationApps = previousIntegrationApps;
-		integrationsError = `Unable to add integration: ${error}`;
+		integrationsError = $t('Unable to add integration: {error}', { error });
 	} finally {
 		isIntegrationsSaving = false;
 	}
@@ -200,20 +201,20 @@ function closeAppPicker() {
 
 <section>
   <div class="stanza">
-    <div class="eyebrow">Selected apps</div>
-    <p class="section-copy">Harper will only watch the apps you enable here.</p>
+    <div class="eyebrow">{$t('Selected apps')}</div>
+    <p class="section-copy">{$t('Harper will only watch the apps you enable here.')}</p>
 
     {#if isIntegrationsLoading}
-      <p class="result-summary">Loading integrations...</p>
+      <p class="result-summary">{$t('Loading integrations...')}</p>
     {:else if integrationsError}
       <p class="result-summary">{integrationsError}</p>
     {:else if isIntegrationsSaving}
-      <p class="result-summary">Saving integrations...</p>
+      <p class="result-summary">{$t('Saving integrations...')}</p>
     {/if}
 
     <Panel>
       {#if !isIntegrationsLoading && integrationApps.length === 0}
-        <div class="empty">No configured app integrations.</div>
+        <div class="empty">{$t('No configured app integrations.')}</div>
       {:else}
         {#each integrationApps as app}
           <div class="app-row">
@@ -225,19 +226,19 @@ function closeAppPicker() {
             <IconButton
               danger
               disabled={isIntegrationsLoading || isIntegrationsSaving}
-              aria-label={`Remove ${app.name}`}
+              aria-label={$t('Remove {name}', { name: app.name })}
               on:click={() => removeIntegration(app.bundle_id)}
             >
               <TrashIcon className="control-icon" />
             </IconButton>
             <div class="integration-options">
               <div class="integration-option">
-                <span>Local</span>
+                <span>{$t('Local')}</span>
                 <Toggle
                   appearance="settings"
                   checked={app.enabled}
                   disabled={isIntegrationsLoading || isIntegrationsSaving}
-                  aria-label={`Enable local checking for ${app.name}`}
+                  aria-label={$t('Enable local checking for {name}', { name: app.name })}
                   on:click={() => setIntegrationEnabled(app.bundle_id, !app.enabled)}
                 />
               </div>
@@ -247,7 +248,7 @@ function closeAppPicker() {
                   appearance="settings"
                   checked={app.ai_enabled}
                   disabled={isIntegrationsLoading || isIntegrationsSaving}
-                  aria-label={`Enable AI checking for ${app.name}`}
+                  aria-label={$t('Enable AI checking for {name}', { name: app.name })}
                   on:click={() => setIntegrationAiEnabled(app.bundle_id, !app.ai_enabled)}
                 />
               </div>
@@ -264,24 +265,24 @@ function closeAppPicker() {
         type="button"
         disabled={isIntegrationsLoading || isIntegrationsSaving}
         on:click={() => (appPickerOpen = true)}
-      >Add application...</Button>
-      <span class="muted">Choose any app from your Applications folder.</span>
+      >{$t('Add application...')}</Button>
+      <span class="muted">{$t('Choose any app from your Applications folder.')}</span>
     </div>
   </div>
 
   <div class="divider"></div>
 
   <div class="stanza">
-    <div class="eyebrow">New apps</div>
+    <div class="eyebrow">{$t('New apps')}</div>
     <SettingRow top>
-      <strong>Enable new apps automatically</strong>
-      <p>Automatically add and enable new apps when Harper encounters them. Disabled apps stay disabled; removed apps can be added again.</p>
+      <strong>{$t('Enable new apps automatically')}</strong>
+      <p>{$t('Automatically add and enable new apps when Harper encounters them. Disabled apps stay disabled; removed apps can be added again.')}</p>
       <Checkbox
         slot="control"
         appearance="settings"
         checked={autoEnableNewApps}
         disabled={isAutoEnableLoading || isAutoEnableSaving}
-        aria-label="Enable new apps automatically"
+        aria-label={$t('Enable new apps automatically')}
         on:click={() => setAutoEnableNewApps(!autoEnableNewApps)}
       >
         {#if autoEnableNewApps}<CheckIcon className="control-icon" />{/if}
@@ -290,9 +291,9 @@ function closeAppPicker() {
     {#if autoEnableError}
       <p class="result-summary" role="alert">{autoEnableError}</p>
     {:else if isAutoEnableLoading}
-      <p class="result-summary">Loading automatic app enablement...</p>
+      <p class="result-summary">{$t('Loading automatic app enablement...')}</p>
     {:else if isAutoEnableSaving}
-      <p class="result-summary">Saving automatic app enablement...</p>
+      <p class="result-summary">{$t('Saving automatic app enablement...')}</p>
     {/if}
   </div>
 </section>

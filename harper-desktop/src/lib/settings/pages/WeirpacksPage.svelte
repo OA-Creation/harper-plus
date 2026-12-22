@@ -12,6 +12,7 @@ import {
 } from 'components';
 import { onMount } from 'svelte';
 import { Client, type InstalledWeirpack } from '../../client';
+import { t } from '../../i18n';
 
 let weirpacks: InstalledWeirpack[] = [];
 let busy = true;
@@ -55,14 +56,14 @@ async function installFiles(files: File[]) {
 		for (const file of files) {
 			try {
 				if (!file.name.toLowerCase().endsWith('.weirpack'))
-					throw new Error('Select a .weirpack file.');
+					throw new Error($t('Select a .weirpack file.'));
 				await Client.installWeirpack(file.name, new Uint8Array(await file.arrayBuffer()));
 			} catch (cause) {
 				failures.push(`${file.name}: ${String(cause)}`);
 			}
 		}
 		if (failures.length) throw new Error(failures.join('\n'));
-	}, 'Packs installed. Enabled packs apply to the editor and highlighter.');
+	}, $t('Packs installed. Enabled packs apply to the editor and highlighter.'));
 }
 
 function startRenamePack(pack: InstalledWeirpack) {
@@ -74,7 +75,7 @@ async function commitRenamePack() {
 	const id = editingPackId;
 	if (!id || busy) return;
 	editingPackId = null;
-	await run(() => Client.updateWeirpack(id, { name: editingPackName }), 'Pack renamed.');
+	await run(() => Client.updateWeirpack(id, { name: editingPackName }), $t('Pack renamed.'));
 }
 
 function formatSize(bytes: number) {
@@ -86,13 +87,13 @@ function formatSize(bytes: number) {
 
 <section class="weirpacks-page" aria-busy={busy}>
     <div class="stanza">
-        <div class="eyebrow">Weirpacks</div>
+        <div class="eyebrow">{$t('Weirpacks')}</div>
         <p class="section-copy">
-            Custom rules and dictionaries for the editor and system-wide highlighter.
+            {$t('Custom rules and dictionaries for the editor and system-wide highlighter.')}
             <a href="https://writewithharper.com/docs/weir" class="underline" on:click={(event) => {
                 event.preventDefault();
                 void openUrl(event.currentTarget.href).catch((cause) => { error = String(cause); });
-            }}>Read the Weir documentation.</a>
+            }}>{$t('Read the Weir documentation.')}</a>
         </p>
         <label
             class:dragging
@@ -107,10 +108,10 @@ function formatSize(bytes: number) {
         >
             <span class="big-mark purple"><UploadIcon className="control-icon" /></span>
             <span class="grow">
-                <strong>{dragging ? 'Drop to install' : 'Install a Weirpack'}</strong>
-                <p>Drag .weirpack files here, or click to browse. Multiple files are OK.</p>
+                <strong>{dragging ? $t('Drop to install') : $t('Install a Weirpack')}</strong>
+                <p>{$t('Drag .weirpack files here, or click to browse. Multiple files are OK.')}</p>
             </span>
-            <span class="button primary">Choose files...</span>
+            <span class="button primary">{$t('Choose files...')}</span>
             <input type="file" accept=".weirpack" multiple disabled={busy} on:change={(event) => {
                 const files = Array.from(event.currentTarget.files ?? []);
                 event.currentTarget.value = '';
@@ -118,21 +119,21 @@ function formatSize(bytes: number) {
             }} />
         </label>
         <div class="pack-summary">
-            {#if busy}<p role="status">Loading packs...</p>{/if}
+            {#if busy}<p role="status">{$t('Loading packs...')}</p>{/if}
             {#if error}<p role="alert" style="white-space: pre-line">{error}</p>{/if}
             {#if status}<p role="status">{status}</p>{/if}
-            <p class="muted">{weirpacks.length} packs installed, {enabledPacks.length} active, {enabledPackRules} extra rules.</p>
+            <p class="muted">{$t('{installed} packs installed, {active} active, {rules} extra rules.', { installed: weirpacks.length, active: enabledPacks.length, rules: enabledPackRules })}</p>
         </div>
     </div>
     <div class="stanza">
-        <div class="eyebrow">Installed packs</div>
+        <div class="eyebrow">{$t('Installed packs')}</div>
         <Panel>
             {#each weirpacks as pack (pack.id)}
                 <div class:disabled={!pack.enabled} class="pack-row">
                     <div class="pack-icon"><PackageIcon className="settings-icon" /></div>
                     <div class="grow">
                         {#if editingPackId === pack.id}
-                            <Input unstyled class="inline-edit" type="text" aria-label="Pack name" bind:value={editingPackName}
+                            <Input unstyled class="inline-edit" type="text" aria-label={$t('Pack name')} bind:value={editingPackName}
                                 on:blur={commitRenamePack}
                                 on:keydown={(event) => {
                                     if (event.detail.key === 'Enter') void commitRenamePack();
@@ -140,20 +141,20 @@ function formatSize(bytes: number) {
                                 }} />
                         {:else}
                             <Button unstyled class="pack-title" type="button" disabled={busy}
-                                title="Rename pack" on:click={() => startRenamePack(pack)}>{pack.name}</Button>
+                                title={$t('Rename pack')} on:click={() => startRenamePack(pack)}>{pack.name}</Button>
                         {/if}
-                        <p><code>{pack.filename}</code> - v{pack.version} - {pack.ruleCount} rules - {formatSize(pack.size)} - added {new Date(pack.addedAt).toLocaleDateString()}</p>
+                        <p><code>{pack.filename}</code> - {$t('v{version} - {rules} rules - {size} - added {date}', { version: pack.version, rules: pack.ruleCount, size: formatSize(pack.size), date: new Date(pack.addedAt).toLocaleDateString() })}</p>
                     </div>
-                    <IconButton danger disabled={busy} aria-label={`Remove ${pack.name}`}
-                        on:click={() => run(() => Client.removeWeirpack(pack.id), 'Pack removed.')}>
+                    <IconButton danger disabled={busy} aria-label={$t('Remove {name}', { name: pack.name })}
+                        on:click={() => run(() => Client.removeWeirpack(pack.id), $t('Pack removed.'))}>
                         <TrashIcon className="control-icon" />
                     </IconButton>
                     <Toggle appearance="settings" checked={pack.enabled} disabled={busy}
-                        aria-label={`Toggle ${pack.name}`}
-                        on:click={() => run(() => Client.updateWeirpack(pack.id, { enabled: !pack.enabled }), 'Pack updated.')} />
+                        aria-label={$t('Toggle {name}', { name: pack.name })}
+                        on:click={() => run(() => Client.updateWeirpack(pack.id, { enabled: !pack.enabled }), $t('Pack updated.'))} />
                 </div>
             {:else}
-                {#if !busy}<p class="muted empty-state">No custom Weirpacks installed.</p>{/if}
+                {#if !busy}<p class="muted empty-state">{$t('No custom Weirpacks installed.')}</p>{/if}
             {/each}
         </Panel>
     </div>

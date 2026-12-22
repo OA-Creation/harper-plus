@@ -3,6 +3,7 @@ import { Button, CloseIcon, IconButton, SearchField, SearchIcon, Select } from '
 import type { LintConfig, StructuredLintConfig, StructuredLintSetting } from 'harper.js';
 import { onMount } from 'svelte';
 import { Client } from '$lib/client';
+import { t } from '$lib/i18n';
 
 type RuleOverride = 'default' | 'on' | 'off';
 type RuleItem = { id: string; name: string; desc: string };
@@ -26,7 +27,13 @@ let isLintConfigSaving = false;
 let lintConfigError = '';
 
 $: rulesQuery = rulesSearch.trim().toLowerCase();
-$: ruleGroups = structuredLintConfig ? ruleGroupsFromStructuredConfig(structuredLintConfig) : [];
+$: ruleGroups = structuredLintConfig
+	? ruleGroupsFromStructuredConfig(structuredLintConfig).map((group) => ({
+			...group,
+			title: $t(group.title),
+			desc: $t(group.desc),
+		}))
+	: [];
 $: displayedRules = ruleGroups.flatMap((group) => group.rules);
 $: enabledRuleCount = displayedRules.filter((rule) => isRuleEnabled(rule)).length;
 $: customizedRuleCount = Object.values(rules).filter((value) => value !== 'default').length;
@@ -184,7 +191,7 @@ async function saveLintConfig(nextLintConfig: LintConfig, nextRules: Record<stri
 	} catch (error) {
 		lintConfig = previousLintConfig;
 		rules = previousRules;
-		lintConfigError = `Unable to save lint config: ${error}`;
+		lintConfigError = $t('Unable to save lint config: {error}', { error });
 	} finally {
 		isLintConfigSaving = false;
 	}
@@ -321,40 +328,43 @@ function toggleGroup(groupId: string) {
 
 <section>
         <div class="rules-heading">
-          <div class="eyebrow">Rules</div>
-          <h1>{displayedRules.length} Rules Available</h1>
-          <p>{enabledRuleCount} enabled, {customizedRuleCount} customized.</p>
+          <div class="eyebrow">{$t('Rules')}</div>
+          <h1>{$t('{count} Rules Available', { count: displayedRules.length })}</h1>
+          <p>{$t('{enabled} enabled, {customized} customized.', { enabled: enabledRuleCount, customized: customizedRuleCount })}</p>
         </div>
 
         {#if isLintConfigLoading}
-          <p class="result-summary">Loading lint config...</p>
+          <p class="result-summary">{$t('Loading lint config...')}</p>
         {:else if lintConfigError}
           <p class="result-summary">{lintConfigError}</p>
         {:else if isLintConfigSaving}
-          <p class="result-summary">Saving lint config...</p>
+          <p class="result-summary">{$t('Saving lint config...')}</p>
         {/if}
 
         <div class="sticky-tools">
-          <SearchField class="rule-search" placeholder="Search rules..." bind:value={rulesSearch}>
+          <SearchField class="rule-search" placeholder={$t('Search rules...')} bind:value={rulesSearch}>
             <SearchIcon slot="leading" className="control-icon" />
             {#if rulesSearch}
-              <IconButton slot="trailing" aria-label="Clear search" on:click={() => (rulesSearch = "")}>
+              <IconButton slot="trailing" aria-label={$t('Clear search')} on:click={() => (rulesSearch = "")}>
                 <CloseIcon className="control-icon" />
               </IconButton>
             {/if}
           </SearchField>
           <Button unstyled class="button" type="button" disabled={isLintConfigLoading || isLintConfigSaving} on:click={resetRules}>
-            Reset to defaults
+            {$t('Reset to defaults')}
           </Button>
           <Button unstyled class="button" type="button" disabled={isLintConfigLoading || isLintConfigSaving} on:click={disableRules}>
-            Disable all
+            {$t('Disable all')}
           </Button>
         </div>
 
         {#if rulesQuery}
           <p class="result-summary">
-            {filteredRuleGroups.reduce((total, group) => total + group.matchedRules.length, 0)}
-            rules match "{rulesSearch}" across {filteredRuleGroups.length} groups.
+            {$t('{count} rules match "{query}" across {groups} groups.', {
+              count: filteredRuleGroups.reduce((total, group) => total + group.matchedRules.length, 0),
+              query: rulesSearch,
+              groups: filteredRuleGroups.length,
+            })}
           </p>
         {/if}
 
@@ -375,8 +385,10 @@ function toggleGroup(groupId: string) {
                   <strong>{group.title}</strong>
                   <p>{group.desc}</p>
                   <small>
-                    {group.rules.length} rules, {group.rules.filter((rule) => isRuleEnabled(rule)).length}
-                    enabled
+                    {$t('{count} rules, {enabled} enabled', {
+                      count: group.rules.length,
+                      enabled: group.rules.filter((rule) => isRuleEnabled(rule)).length,
+                    })}
                   </small>
                 </span>
                 <Select
@@ -387,9 +399,9 @@ function toggleGroup(groupId: string) {
                   on:click={(event) => event.detail.stopPropagation()}
                   on:change={(event) => setGroupOverride(group, (event.detail.currentTarget as HTMLSelectElement).value as RuleOverride)}
                 >
-                  <option value="default">{groupState === "mixed" ? "Mixed" : "Default"}</option>
-                  <option value="on">Enable all</option>
-                  <option value="off">Disable all</option>
+                  <option value="default">{groupState === "mixed" ? $t('Mixed') : $t('Default')}</option>
+                  <option value="on">{$t('Enable all')}</option>
+                  <option value="off">{$t('Disable all')}</option>
                 </Select>
               </Button>
 
@@ -400,9 +412,9 @@ function toggleGroup(groupId: string) {
                       <div class="grow">
                         <strong>{rule.name}</strong>
                         {#if getRuleValue(rule.id) !== "default"}
-                          <span class="pill amber">Customized</span>
+                          <span class="pill amber">{$t('Customized')}</span>
                         {/if}
-                        <p>{rule.desc}</p>
+                        <p>{$t(rule.desc)}</p>
                       </div>
                       <Select
                         unstyled
@@ -412,7 +424,7 @@ function toggleGroup(groupId: string) {
                         on:change={(event) => setRuleOverride(rule.id, (event.detail.currentTarget as HTMLSelectElement).value as RuleOverride)}
                       >
                         {#each defaultRuleOptions as option}
-                          <option value={option.value}>{option.label}</option>
+                          <option value={option.value}>{$t(option.label)}</option>
                         {/each}
                       </Select>
                     </div>
