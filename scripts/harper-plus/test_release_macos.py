@@ -132,6 +132,7 @@ class Release(unittest.TestCase):
 
     def test_unfinished_release_notes_stop_before_build(self):
         for text, message in (("# 标题\n\n草稿", "draft"), ("# 标题\n\n[安装](./install.md)", "draft"),
+                              ("# 标题\n\n[安装](install.md)", "draft"),
                               ("没有标题", "empty")):
             with self.subTest(text):
                 self.write_notes(text)
