@@ -25,6 +25,8 @@ pub enum Rejection {
     Quotes,
     /// The sequence of Markdown characters changed.
     Markdown,
+    /// The Chinese characters changed. Chinese belongs only in the reasons.
+    Chinese,
     /// The fix only adds or removes a serial comma, a style choice that Harper owns.
     HarperStyle,
     /// The fix changes too many words.
@@ -39,6 +41,7 @@ static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:[.,:/]\d+)*
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\n]*"|“[^”\n]*”"#).unwrap());
 // Markup characters that a grammar fix never needs to add or remove.
 static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*_~`\[\]<>|#]").unwrap());
+static CHINESE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 static WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+(?:['’]\p{L}+)*").unwrap());
 static SAYS_NO_ERROR: LazyLock<Regex> = LazyLock::new(|| {
@@ -72,6 +75,9 @@ pub fn guard_fix(
     }
     if all(&NUMBER, original) != all(&NUMBER, fixed) {
         return Some(Rejection::Numbers);
+    }
+    if all(&CHINESE, original) != all(&CHINESE, fixed) {
+        return Some(Rejection::Chinese);
     }
     if all(&QUOTED, original) != all(&QUOTED, fixed) {
         return Some(Rejection::Quotes);
@@ -174,6 +180,22 @@ mod tests {
                 r#"He said "we were late" again."#
             ),
             Some(Rejection::Quotes)
+        );
+    }
+
+    #[test]
+    fn rejects_added_or_lost_chinese() {
+        assert_eq!(
+            check("This are a comma.", "This is a comma (逗号)."),
+            Some(Rejection::Chinese)
+        );
+        assert_eq!(
+            check("I goed to 北京 yesterday.", "I went to Beijing yesterday."),
+            Some(Rejection::Chinese)
+        );
+        assert_eq!(
+            check("I goed to 北京 yesterday.", "I went to 北京 yesterday."),
+            None
         );
     }
 

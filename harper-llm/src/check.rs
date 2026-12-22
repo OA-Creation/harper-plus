@@ -429,6 +429,24 @@ mod tests {
     }
 
     #[test]
+    fn keeps_chinese_in_reasons_whole() {
+        let sentence = "We was late, so the bus leaved without us.";
+        let first = r#"Use "were" with "we" (第一人称复数)."#;
+        let second = r#"The past of "leave" is irregular (不规则动词)."#;
+        let fix = json!({"id": 1, "text": "We were late, so the bus left without us.", "changes": [
+            {"old": "was", "new": "were", "why": first},
+            {"old": "leaved", "new": "left", "why": second},
+        ]});
+
+        let whys: Vec<_> = reasons(sentence, fix)
+            .into_iter()
+            .map(|(_, _, why)| why)
+            .collect();
+
+        assert_eq!(whys, [first, second]);
+    }
+
+    #[test]
     fn rejects_multiple_edits_with_only_a_sentence_reason() {
         let original = "She go home and teh cat sleeps.";
         let fix = serde_json::from_value(

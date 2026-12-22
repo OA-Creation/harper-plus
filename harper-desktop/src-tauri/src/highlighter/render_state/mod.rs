@@ -538,6 +538,27 @@ mod tests {
     }
 
     #[test]
+    fn popup_wraps_a_reason_with_chinese_and_keeps_all_of_it() {
+        let reason = "This is a comma splice (逗号误连), so add \"but\" \
+                      (连词：用来连接两个句子的词).";
+
+        let galley = popup_galleys(LLM_ORIGIN_TAG, reason)
+            .into_iter()
+            .find(|galley| galley.text() == reason)
+            .expect("the reason is painted");
+
+        assert!(galley.rows.len() > 1);
+        assert!(!galley.elided);
+        let shown: String = galley
+            .rows
+            .iter()
+            .flat_map(|row| row.glyphs.iter().map(|glyph| glyph.chr))
+            .collect();
+        assert_eq!(shown, reason);
+        assert!(galley.rows.iter().all(|row| row.rect().width() <= 170.5));
+    }
+
+    #[test]
     fn popup_keeps_harper_rules_disableable() {
         let painted = popup_text("ExampleRule", "Use *their*.");
 
@@ -552,9 +573,16 @@ mod tests {
 
     /// The text that the popup of one lint paints.
     fn popup_text(rule_name: &str, message: &str) -> Vec<String> {
-        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+        popup_galleys(rule_name, message)
+            .iter()
+            .map(|galley| galley.text().to_owned())
+            .collect()
+    }
+
+    fn popup_galleys(rule_name: &str, message: &str) -> Vec<std::sync::Arc<egui::Galley>> {
+        fn collect(shape: &egui::Shape, texts: &mut Vec<std::sync::Arc<egui::Galley>>) {
             match shape {
-                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Text(text) => texts.push(text.galley.clone()),
                 egui::Shape::Vec(shapes) => {
                     shapes.iter().for_each(|shape| collect(shape, texts));
                 }
