@@ -5,7 +5,7 @@ description: 从官方 Harper 换成 Harper Plus 的步骤，设置和权限怎�
 
 # 安装和回退
 
-这些步骤是按代码和发版脚本写的，还没有在真实电脑上完整走过一遍。
+这些步骤按代码和发版脚本写成，又在虚拟机里照着走过一遍。还没有在真实电脑上走过。
 
 ## 换过来之后什么会变
 
@@ -33,12 +33,12 @@ description: 从官方 Harper 换成 Harper Plus 的步骤，设置和权限怎�
 3. 从[本仓库的 Releases 页](https://github.com/OA-Creation/harper-plus/releases/latest)下载 `Harper.app.tar.gz`，双击解压。首版不提供 DMG。
 4. 把解压出的 `Harper.app` 拖进“应用程序”，选择替换。不要改名，不要换位置。
 5. 打开 Harper。发版脚本会对安装包签名并做苹果公证。系统问是否打开从网上下载的应用时，选打开。如果提示应用已损坏或无法验证开发者，停下来，不要绕过。
-6. 给辅助功能权限：系统设置 → 隐私与安全性 → 辅助功能。用 `+` 添加 `/Applications/Harper.app` 并打开开关。列表里原来的 `Harper` 是官方版的，打开它对新版没有用；想退回官方版就先留着。分不清时，可以用 `-` 删掉旧的再添加。几秒后仍不检查，就退出 Harper 再打开。
+6. 给辅助功能权限。打开系统设置 → 隐私与安全性（Privacy & Security），进下面这一页：macOS 27 上叫 Device Control and Data Access，更早的版本叫“辅助功能”（Accessibility）。用 `+` 添加 `/Applications/Harper.app` 并打开开关。列表里原来的 `Harper` 是官方版的，打开它对新版没有用；想退回官方版就先留着。分不清时，可以用 `-` 删掉旧的再添加。几秒后仍不检查，就退出 Harper 再打开。
 7. 打开 Harper 的设置，核对：
-   - 方言（English dialect）和延迟（Debounce delay）和原来一样。
-   - 应用列表没有少。Chrome、Claude、VS Code 这类应用如果原来不在列表里，要自己添加。
-   - 生效输入法里勾上你打英文用的那个。
-8. 要用 AI 时，在设置里填服务地址、模型和密钥。不想发送内容的应用，在应用列表里关掉它的 AI 开关。
+   - `General` 页：方言（`English dialect`）和原来一样。延迟（`Debounce delay`）在这一页最底下，也和原来一样。
+   - `General` 页的 `Input sources (输入法)`：勾上你打英文用的那个。
+   - `Integrations` 页：应用列表没有少。Chrome、Claude、VS Code 这类应用如果原来不在列表里，要自己添加。
+8. 要用 AI 时，在 `General` 页的 `AI checking` 里填服务地址、模型和密钥。不想发送内容的应用，在 `Integrations` 页关掉它的 AI 开关。
 
 Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dictionary.txt` 复制到设置文件夹里的 `pre-Plus` 子文件夹。它只建一次，以后不更新。
 
@@ -46,13 +46,17 @@ Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dic
 
 ## 退回官方版
 
-1. 以后不再用 AI 的话，先在 Harper Plus 设置里点 `Delete key` 删掉密钥。每个服务地址的密钥分开存。
+1. 以后不再用 AI 的话，先在 Harper Plus 的 `General` 页 `AI checking` 里点 `Delete key` 删掉密钥。每个服务地址的密钥分开存。
 2. 退出 Harper，把 `/Applications/Harper.app` 移到废纸篓。
 3. 解开 `~/Harper-official-backup.zip`，把里面的 `Harper.app` 放回“应用程序”。
 4. 设置可以二选一：
    - **保留现在的设置**：什么都不用做。按代码看，官方版能读 Harper Plus 存的设置，会忽略多出来的项，下次保存时丢掉它们。
-   - **回到换之前的设置**：退出 Harper 后，把 `~/harper-desktop-backup` 里的 `config.json` 和 `dictionary.txt` 复制回设置文件夹。换用期间加的词和改的设置会丢。
-5. 打开官方版。如果不检查文字，到辅助功能里用 `-` 删掉 `Harper`，再用 `+` 重新添加。
+   - **回到换之前的设置**：确认 Harper 已退出，在“终端”里运行下面的命令。它把备份复制回 `~/Library/Application Support/harper-desktop/`。换用期间加的词和改的设置会丢。
+
+     ```sh
+     cp ~/harper-desktop-backup/config.json ~/harper-desktop-backup/dictionary.txt ~/Library/"Application Support"/harper-desktop/
+     ```
+5. 打开官方版。如果不检查文字，到第 6 步说的权限页里用 `-` 删掉 `Harper`，再用 `+` 重新添加。
 
 以后重新换到 Harper Plus，请重新做一次第 2 步备份，因为 `pre-Plus` 里还是第一次的内容。
 
