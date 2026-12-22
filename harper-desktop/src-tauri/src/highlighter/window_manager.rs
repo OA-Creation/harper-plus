@@ -851,7 +851,7 @@ mod tests {
         app.read_rect_updates();
         app.select_hit_lint();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1512.0, 982.0));
-        let _ = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let _ = super::super::fonts::context().run_ui(egui::RawInput::default(), |ui| {
             app.render_state.render(ui, &[screen], 0)
         });
         let cards = app.render_state.popup_layout().expect("the popup is open");
