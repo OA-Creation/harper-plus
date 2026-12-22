@@ -148,6 +148,7 @@ enum ButtonContent<'a> {
 ///
 /// `shown_suggestion` only selects the highlighted row. `tip` is the session's retained decision;
 /// rendering never selects or rotates tips.
+#[allow(clippy::too_many_arguments)]
 pub fn render_lint_card(
     ui: &mut egui::Ui,
     layout: PopupLayout,
