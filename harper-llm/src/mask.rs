@@ -26,6 +26,8 @@ pub struct Masked {
 static PROTECTED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     // A URL runs to the next space or unpaired angle bracket, without trailing punctuation.
     let rest = r#"(?:[^\s<>]|<[^\s<>]*>)*(?:[^\s<>.,;:!?'"]|<[^\s<>]*>)"#;
+    // Not in the middle of a word. Chinese characters and `_` may come directly before.
+    let start = r"(?:(?-u:\b)|_)";
     let host = r"(?:[\p{L}\p{N}][\p{L}\p{N}_-]*\.)+";
     // Endings of a bare host. English words that often follow a missing space ("home.So",
     // "me.It") are left out, and those that are also common words must be lowercase.
@@ -46,13 +48,16 @@ static PROTECTED: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // HTML tag that is cut off inside an attribute
         r#"<[a-zA-Z][\w:-]*\s[^<>]*=\s*["'][^<>]*\z"#.to_owned(),
         format!("(?i)[a-z][a-z0-9+.-]*://{rest}"), // URL with any scheme
-        format!(r"(?i)(?:mailto|tel|sms|magnet|urn|data|javascript|blob):{rest}"),
-        format!(r"(?i)www\d*\.[^\s<>.]{rest}"),
+        format!(r"(?i){start}(?:mailto|tel|sms|magnet|urn|data|javascript|blob):{rest}"),
+        format!(r"(?i){start}www\d*\.[^\s<>.]{rest}"),
         // Bare host with a known ending. The path is optional.
         format!(r"(?i){host}(?:{known})(?:(?-u:\b)|_)(?:\.?[:/?#\\]{rest})?"),
         // Any other host needs a port or a path
         format!(r"(?i){host}(?:\p{{L}}{{2,}})\.?(?::\d|[/?#\\]){rest}"),
         format!(r"(?i)(?:localhost|{ip})(?::\d|[/?#\\]){rest}"),
+        // Host without a dot, and IPv6
+        format!(r"(?i){start}[a-z][a-z0-9_-]*:\d{{2,5}}[/?#\\]{rest}"),
+        format!(r"(?i)\[[0-9a-f.]*:[0-9a-f.]*:[0-9a-f:.]*(?:%\w+)?\](?::\d|[/?#\\]){rest}"),
         ip.to_owned(),
         format!(r"[^\s<>@]+:[^\s<>@]+@{rest}"), // user:password@host
         format!(r"[\w.+-]+@[\w.-]+:{rest}"),    // git@host:path
@@ -78,7 +83,7 @@ static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"⟦(\d+)⟧"
 
 /// Literal HTML elements with their content. Tags inside Markdown code (`code_spans`) are only
 /// mentions, unless a real closing tag follows. An element without an end runs to the end of
-/// the text.
+/// the text, unless it starts inside another element. Elements can overlap.
 fn literal_elements(text: &str, code_spans: &[Range<usize>]) -> Vec<Range<usize>> {
     let tags: Vec<_> = LITERAL_TAG
         .captures_iter(text)
@@ -90,9 +95,10 @@ fn literal_elements(text: &str, code_spans: &[Range<usize>]) -> Vec<Range<usize>
         })
         .collect();
 
-    let mut elements: Vec<Range<usize>> = Vec::new();
+    let mut elements = Vec::new();
+    let mut covered = 0;
     for (i, (open, is_close, name, is_mention)) in tags.iter().enumerate() {
-        if *is_close || elements.last().is_some_and(|last| last.end > open.start) {
+        if *is_close {
             continue;
         }
         let mut depth = 1;
@@ -103,11 +109,13 @@ fn literal_elements(text: &str, code_spans: &[Range<usize>]) -> Vec<Range<usize>
                 depth = if *is_close { depth - 1 } else { depth + 1 };
                 (depth == 0).then_some(tag.end)
             });
-        match end {
-            Some(end) => elements.push(open.start..end),
-            None if !is_mention => elements.push(open.start..text.len()),
-            None => {}
-        }
+        let end = match end {
+            Some(end) => end,
+            None if !is_mention && open.start >= covered => text.len(),
+            None => continue,
+        };
+        covered = covered.max(end);
+        elements.push(open.start..end);
     }
     elements
 }
@@ -286,6 +294,10 @@ mod tests {
             "localhost:3000/?key=DEMO",
             "192.0.2.10",
             "192.0.2.10:8080/DEMO",
+            "wiki:8080/DEMO",
+            "example:3000/?key=DEMO",
+            "[2001:db8::192]:8080/DEMO",
+            "[2001:db8::192]/DEMO",
             "demo:DEMO@example.org/DEMO",
             "git@example.org:DEMO/repo.git",
             "git@example.zz:DEMO/repo.git",
@@ -315,6 +327,14 @@ mod tests {
     }
 
     #[test]
+    fn does_not_cut_words_before_urls() {
+        assert_eq!(
+            masked_text("Our hotel:https://example.org/x and metadata:www.example.org is up."),
+            "Our hotel⟦0⟧ and metadata:⟦1⟧ is up."
+        );
+    }
+
+    #[test]
     fn hides_literal_html_elements() {
         for hidden in [
             "<pre>DEMO</pre>",
@@ -322,6 +342,9 @@ mod tests {
             "<pre>DEMO<pre>DEMO</pre>DEMO</pre>",
             "<pre><code>DEMO</code> DEMO</pre>",
             "<code>DEMO<code>DEMO</code>DEMO</code>",
+            "<pre><code>DEMO</pre>DEMO</code>",
+            "<code><pre>DEMO</code>DEMO</pre>",
+            "<pre><code>DEMO</pre>",
             "<samp>DEMO</samp>",
             "<script>DEMO</script>",
             "<style>DEMO</style>",
@@ -364,6 +387,7 @@ mod tests {
             "The data: it show a < b and c > d, awww... nice.",
             "Note:this are wrong; the code is pre-made (see tel: 5).",
             "I read the file.complete it later.",
+            "Awww.That is so cute, from 10:30/11:00 or [10:30]/[11:00] or 上午10:30/11:00.",
         ] {
             assert_eq!(masked_text(text), text);
         }
