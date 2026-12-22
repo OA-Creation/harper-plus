@@ -230,6 +230,34 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         LlmState::Available { sentences }
     }
 
+    /// The AI lint that makes the same change to `text` as one of the suggestions of the local
+    /// `lint`. Only the local one is marked (see [`merge_llm_lints`]), so this gives the AI reason.
+    pub fn matching_lint(&self, text: &str, lint: &Lint) -> Option<Lint> {
+        let current = self.current.as_ref()?;
+        if current.text != text {
+            return None;
+        }
+        let results = |lint: &Lint| -> Vec<Vec<char>> {
+            lint.suggestions
+                .iter()
+                .map(|suggestion| {
+                    let mut result = text.chars().collect();
+                    suggestion.apply(lint.span, &mut result);
+                    result
+                })
+                .collect()
+        };
+        let local = results(lint);
+        current
+            .latest
+            .as_ref()?
+            .lints
+            .iter()
+            .filter(|ai| ai.span.overlaps_with(lint.span))
+            .find(|ai| results(ai).iter().any(|result| local.contains(result)))
+            .cloned()
+    }
+
     /// Aborts any request and discards its results. Cached sentences are kept.
     pub fn cancel(&mut self) {
         self.current = None;

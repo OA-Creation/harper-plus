@@ -218,6 +218,54 @@ fn the_close_button_closes_the_popup_and_frees_its_area() {
     );
 }
 
+#[test]
+fn the_popup_of_a_local_lint_adds_the_ai_reason_when_it_arrives() {
+    let answer = Rc::new(RefCell::new(None));
+    let ai = answer.clone();
+    let mut state = state(vec![lint_at(100.0)]);
+    state.matching_ai_lint = Box::new(move |text, lint| {
+        assert_eq!((text, lint.span), ("teh word", Span::new(0, 3)));
+        ai.borrow().clone()
+    });
+    state.open_popup(Some(0), || None);
+    let mut overlay = Overlay::new(state);
+    assert!(overlay.shows("Example message"));
+    assert!(!overlay.shows("AI → the"));
+
+    let mut lint = lint_at(100.0).lint;
+    lint.suggestions = vec![Suggestion::ReplaceWith("the".chars().collect())];
+    lint.message = "The \"h\" comes before the \"e\".\n字母 h 在 e 前面。".to_owned();
+    *answer.borrow_mut() = Some(lint.clone());
+    // An AI lint for another word arrives too, before the lint of the popup.
+    let lints = || {
+        let mut other = lint_at(200.0);
+        other.rule_name = LLM_ORIGIN_TAG.to_owned();
+        other.lint.span = Span::new(4, 8);
+        vec![other, lint_at(100.0)]
+    };
+    assert!(overlay.state.set_lints(lints()));
+    assert!(!overlay.state.set_lints(lints()));
+    assert_eq!(overlay.state.highlighted_lint, Some(1));
+
+    for text in ["Example message", "AI → the", &lint.message] {
+        assert!(overlay.shows(text), "{text}");
+    }
+    overlay.click("×");
+    assert!(overlay.state.ai_lint.is_none());
+}
+
+#[test]
+fn the_popup_of_an_ai_lint_shows_its_reason_once() {
+    let mut lint = lint_at(100.0);
+    lint.rule_name = LLM_ORIGIN_TAG.to_owned();
+    let mut state = state(vec![lint]);
+    state.matching_ai_lint = Box::new(|_, lint| Some(lint.clone()));
+
+    state.open_popup(Some(0), || None);
+
+    assert!(state.ai_lint.is_none());
+}
+
 const TEXT: &str = "你好 👩‍💻 teh dog runz.";
 const REASON: &str = "The verb does not agree (一致) with \"dog\" \
                       (主谓一致：主语是单数，动词也要用单数形式).";

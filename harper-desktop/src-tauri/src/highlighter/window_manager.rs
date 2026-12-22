@@ -13,11 +13,11 @@ use super::DisableRule;
 use super::Error;
 use super::IgnoreLint;
 use super::OpenSettings;
-use super::PlanFixAll;
 use super::RefreshConfig;
 use super::render_state::{HitTarget, RenderState};
 use super::window::Window;
 use super::{CancelChecks, SendChecks};
+use super::{MatchingAiLint, PlanFixAll};
 use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
@@ -67,6 +67,7 @@ pub struct WindowManager {
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
     plan_fix_all: PlanFixAll,
+    matching_ai_lint: MatchingAiLint,
     send_checks: SendChecks,
     cancel_checks: CancelChecks,
     ignore_lint: IgnoreLint,
@@ -80,6 +81,8 @@ pub struct WindowManagerCallbacks {
     pub lint_text: LintText,
     /// Plans "Fix all" for the text of the open popup.
     pub plan_fix_all: PlanFixAll,
+    /// Finds the AI lint that makes the same change as a local lint of the text.
+    pub matching_ai_lint: MatchingAiLint,
     /// Sends the background checks prepared by earlier reads.
     pub send_checks: SendChecks,
     /// Stops background checks because no editor can be linted now.
@@ -111,6 +114,7 @@ impl WindowManager {
             os_broker,
             lint_text: callbacks.lint_text,
             plan_fix_all: callbacks.plan_fix_all,
+            matching_ai_lint: callbacks.matching_ai_lint,
             send_checks: callbacks.send_checks,
             cancel_checks: callbacks.cancel_checks,
             ignore_lint: callbacks.ignore_lint,
@@ -149,6 +153,7 @@ impl WindowManager {
             WindowManagerCallbacks {
                 lint_text: self.lint_text,
                 plan_fix_all: self.plan_fix_all,
+                matching_ai_lint: self.matching_ai_lint,
                 send_checks: self.send_checks,
                 cancel_checks: self.cancel_checks,
                 ignore_lint: self.ignore_lint,
@@ -253,6 +258,7 @@ impl WindowManagerApp {
                 callbacks.disable_rule,
                 callbacks.open_settings,
                 callbacks.plan_fix_all,
+                callbacks.matching_ai_lint,
             ),
             os_broker,
             lint_text: callbacks.lint_text,
@@ -837,6 +843,7 @@ mod tests {
                     Default::default()
                 }),
                 plan_fix_all: Box::new(|_, _| FixAllPlan::Wait),
+                matching_ai_lint: Box::new(|_, _| None),
                 send_checks: Box::new(|| {}),
                 cancel_checks: Box::new(move || cancelled.borrow_mut().push("cancel")),
                 ignore_lint: Box::new(|_, _| {}),

@@ -7,7 +7,10 @@ mod tips;
 use std::time::Instant;
 
 use egui_commonmark::CommonMarkCache;
-use harper_core::{Document, linting::LintKind};
+use harper_core::{
+    Document,
+    linting::{Lint, LintKind},
+};
 use harper_llm::{LLM_ORIGIN_TAG, fix_all::VisibleLint};
 
 use self::{
@@ -19,7 +22,7 @@ use self::{
         row_count, sidebar_target,
     },
 };
-use super::{AddToDictionary, DisableRule, IgnoreLint, OpenSettings, PlanFixAll};
+use super::{AddToDictionary, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll};
 use crate::{
     fix_all::FixAllPlan,
     lint_kind_color::lint_kind_color,
@@ -57,6 +60,10 @@ pub struct RenderState {
     /// not a request to reroll on the next frame; `highlighted_lint` identifies the session.
     current_tip: Option<&'static str>,
 
+    /// The AI lint that makes the same change as the local lint of the open popup, which shows its
+    /// reason too.
+    ai_lint: Option<Lint>,
+
     /// Actual card bounds from the owning window, translated into screen coordinates.
     rendered_popup: Option<PopupLayout>,
 
@@ -93,6 +100,8 @@ pub struct RenderState {
     open_settings: OpenSettings,
 
     plan_fix_all: PlanFixAll,
+
+    matching_ai_lint: MatchingAiLint,
 }
 
 impl RenderState {
@@ -105,6 +114,7 @@ impl RenderState {
         disable_rule: DisableRule,
         open_settings: OpenSettings,
         plan_fix_all: PlanFixAll,
+        matching_ai_lint: MatchingAiLint,
     ) -> Self {
         let mut state = Self {
             last_lints: None,
@@ -113,6 +123,7 @@ impl RenderState {
             highlighted_lint: None,
             shown_suggestion: None,
             current_tip: None,
+            ai_lint: None,
             rendered_popup: None,
             fix_all: None,
             fix_all_opened: (Instant::now(), 0),
@@ -128,6 +139,7 @@ impl RenderState {
             disable_rule,
             open_settings,
             plan_fix_all,
+            matching_ai_lint,
         };
         state.set_lints(rects);
         state
@@ -135,8 +147,8 @@ impl RenderState {
 
     /// Saves successful accessibility reads while retaining the previous lints after a failed read.
     ///
-    /// Preserves the tip through geometry-only refreshes, but closes the popup if its index no
-    /// longer refers to the same rule, span, and source text. Forget the shown suggestion when the
+    /// Preserves the tip through geometry-only refreshes, but closes the popup if no lint
+    /// has the same rule, span, and source text any more. Forget the shown suggestion when the
     /// refreshed lint has fewer rows. Conservatively closing on source changes prevents a popup
     /// (and its tip) from silently moving to another occurrence after an edit or lint reordering.
     ///
@@ -150,19 +162,21 @@ impl RenderState {
             self.invalidate_popup_bounds();
         }
         let popup_before = (self.highlighted_lint, self.shown_suggestion);
-        let same_lint = self.highlighted_lint.is_some_and(|index| {
-            self.lints()
-                .get(index)
-                .zip(lints.get(index))
-                .is_some_and(|(old, new)| {
+        // Lints are sorted by rule name, so AI lints that arrive can move the others.
+        let same_lint = self.highlighted_lint.and_then(|index| {
+            let old = self.lints().get(index)?;
+            std::iter::once(index).chain(0..lints.len()).find(|index| {
+                lints.get(*index).is_some_and(|new| {
                     old.rule_name == new.rule_name
                         && old.lint.span == new.lint.span
                         && old.source_text == new.source_text
                 })
+            })
         });
-        if !same_lint {
+        if same_lint.is_none() {
             self.close_popup();
         }
+        self.highlighted_lint = same_lint;
         self.last_lints = Some(lints);
 
         let row_count = self
@@ -172,8 +186,22 @@ impl RenderState {
         self.shown_suggestion = self
             .shown_suggestion
             .filter(|index| row_count.is_some_and(|row_count| *index < row_count));
+        let new_ai_lint = self.update_ai_lint();
 
-        changed || popup_before != (self.highlighted_lint, self.shown_suggestion)
+        changed || new_ai_lint || popup_before != (self.highlighted_lint, self.shown_suggestion)
+    }
+
+    /// Looks up the AI lint for the open popup, which can arrive while it is open. Returns whether
+    /// it changed.
+    fn update_ai_lint(&mut self) -> bool {
+        let ai_lint = self
+            .highlighted_lint
+            .and_then(|index| self.last_lints.as_ref()?.get(index))
+            .filter(|item| item.rule_name != LLM_ORIGIN_TAG)
+            .and_then(|item| (self.matching_ai_lint)(&item.source_text, &item.lint));
+        let changed = self.ai_lint != ai_lint;
+        self.ai_lint = ai_lint;
+        changed
     }
 
     // Keep paint only across brief AX failures. Drop every callback and hit region immediately.
@@ -233,6 +261,7 @@ impl RenderState {
         self.invalidate_popup_bounds();
         self.fix_all = None;
         self.highlighted_lint = highlighted_lint;
+        self.update_ai_lint();
         self.shown_suggestion = None;
         self.current_sidebar_position = FIRST_ROW_OFFSET;
         self.last_render = None;
@@ -244,6 +273,7 @@ impl RenderState {
         self.highlighted_lint = None;
         self.shown_suggestion = None;
         self.current_tip = None;
+        self.ai_lint = None;
         self.fix_all = None;
         self.current_sidebar_position = FIRST_ROW_OFFSET;
     }
@@ -423,6 +453,7 @@ impl RenderState {
                 layout,
                 &lint,
                 positioned_lint.rule_name == LLM_ORIGIN_TAG,
+                self.ai_lint.as_ref(),
                 &source_text,
                 self.shown_suggestion,
                 can_fix_all,
@@ -575,10 +606,7 @@ mod tests {
     mod interaction;
 
     use super::*;
-    use harper_core::{
-        Span,
-        linting::{Lint, Suggestion},
-    };
+    use harper_core::{Span, linting::Suggestion};
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     fn lint_at(x: f64) -> ActionableLint {
@@ -607,6 +635,7 @@ mod tests {
             Box::new(|_| {}),
             Box::new(|| {}),
             Box::new(|_, _| FixAllPlan::Wait),
+            Box::new(|_, _| None),
         )
     }
 

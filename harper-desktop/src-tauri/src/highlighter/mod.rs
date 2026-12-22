@@ -17,6 +17,7 @@ use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
 type PlanFixAll = Box<dyn FnMut(&str, &[VisibleLint]) -> FixAllPlan>;
+type MatchingAiLint = Box<dyn FnMut(&str, &Lint) -> Option<Lint>>;
 type SendChecks = Box<dyn FnMut()>;
 type CancelChecks = Box<dyn FnMut()>;
 type IgnoreLint = Box<dyn FnMut(&Lint, &Document)>;
@@ -40,6 +41,7 @@ impl Highlighter {
         os_broker: impl OsBroker + 'static,
         lint_text: impl FnMut(&str, &str) -> BTreeMap<String, Vec<Lint>> + 'static,
         plan_fix_all: impl FnMut(&str, &[VisibleLint]) -> FixAllPlan + 'static,
+        matching_ai_lint: impl FnMut(&str, &Lint) -> Option<Lint> + 'static,
         send_checks: impl FnMut() + 'static,
         cancel_checks: impl FnMut() + 'static,
         ignore_lint: impl FnMut(&Lint, &Document) + 'static,
@@ -50,6 +52,7 @@ impl Highlighter {
     ) -> Result<Self, Error> {
         let lint_text: LintText = Box::new(lint_text);
         let plan_fix_all: PlanFixAll = Box::new(plan_fix_all);
+        let matching_ai_lint: MatchingAiLint = Box::new(matching_ai_lint);
         let send_checks: SendChecks = Box::new(send_checks);
         let cancel_checks: CancelChecks = Box::new(cancel_checks);
         let ignore_lint: IgnoreLint = Box::new(ignore_lint);
@@ -64,6 +67,7 @@ impl Highlighter {
                 WindowManagerCallbacks {
                     lint_text,
                     plan_fix_all,
+                    matching_ai_lint,
                     send_checks,
                     cancel_checks,
                     ignore_lint,
