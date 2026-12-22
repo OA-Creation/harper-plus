@@ -46,7 +46,7 @@ onMount(() => {
 	void loadDialect();
 	void loadLaunchAtStartup();
 	void loadAutoUpdate();
-	void loadUpdateVersions();
+	loadUpdateVersions();
 	void loadDebounceMs();
 
 	const refreshSettings = () => {
@@ -63,7 +63,7 @@ onMount(() => {
 		}
 
 		if (!isCheckingForUpdates) {
-			void loadUpdateVersions();
+			loadUpdateVersions();
 		}
 
 		if (!isDebounceSaving) {
@@ -169,17 +169,27 @@ async function setAutoUpdate(enabled: boolean) {
 	}
 }
 
-async function loadUpdateVersions() {
-	try {
-		const [current, latest] = await Promise.all([
-			Client.getCurrentVersion(),
-			Client.getLatestVersion(),
-		]);
-		currentVersion = current;
-		latestVersion = latest;
-	} catch (error) {
-		console.error('Unable to load update versions.', error);
-	}
+// Loaded separately so that a failed or slow release lookup never hides the running version.
+// A failed refresh keeps the last value that was read.
+function loadUpdateVersions() {
+	void Client.getCurrentVersion().then(
+		(version) => {
+			currentVersion = version;
+		},
+		(error) => {
+			console.error('Unable to load current version.', error);
+			currentVersion ||= 'unavailable';
+		},
+	);
+	void Client.getLatestVersion().then(
+		(version) => {
+			latestVersion = version;
+		},
+		(error) => {
+			console.error('Unable to load latest version.', error);
+			latestVersion ||= 'unavailable';
+		},
+	);
 }
 
 async function checkForUpdates() {
