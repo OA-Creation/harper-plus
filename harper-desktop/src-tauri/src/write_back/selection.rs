@@ -1,5 +1,4 @@
-use super::TextResult;
-use core_foundation::base::CFRange;
+use super::{CFRange, TextResult};
 use harper_core::linting::Suggestion;
 use std::ops::Range;
 

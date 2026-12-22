@@ -11,7 +11,7 @@ impl Default for RoutingTextHandler {
     fn default() -> Self {
         let mut handlers: HashMap<_, Box<dyn TextHandler>> = HashMap::new();
         for id in ["com.google.Chrome", "com.anthropic.claudefordesktop"] {
-            handlers.insert(id, Box::new(chromium::ChromiumTextHandler));
+            handlers.insert(id, Box::new(ChromiumTextHandler));
         }
         handlers.insert("com.hnc.Discord", Box::new(DiscordTextHandler));
         Self {

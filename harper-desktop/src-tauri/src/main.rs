@@ -67,6 +67,8 @@ mod mac_broker;
 
 #[cfg(target_os = "windows")]
 mod windows_broker;
+#[cfg(any(target_os = "macos", test))]
+mod write_back;
 
 #[derive(Debug, Clone, Serialize)]
 struct IntegrationView {

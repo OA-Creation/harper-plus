@@ -1,6 +1,6 @@
 //! AX handles and input sources belong to the overlay event loop. Advance at
 //! most one step per turn, even if the next step is already ready.
-use super::{TextResult, TextTarget, write_guard::focus_ready};
+use super::{Editor, TextResult};
 use std::{
     cell::RefCell,
     time::{Duration, Instant},
@@ -40,20 +40,17 @@ pub fn schedule(
     })
 }
 
-pub fn schedule_write(
-    target: TextTarget,
-    write: impl FnOnce(&TextTarget) -> TextResult<()> + 'static,
-) {
+pub fn schedule_write<E: Editor>(target: E, write: impl FnOnce(&E) -> TextResult<()> + 'static) {
     let deadline = Instant::now() + Duration::from_millis(150);
     let mut activate = true;
     let mut write = Some(write);
     if let Err(error) = schedule(deadline, move || {
-        target.guard.check()?;
-        let _timeout = super::write_guard::limit_wait(&target.element)?;
-        if !focus_ready(&target, std::mem::take(&mut activate))? {
+        target.check_guard()?;
+        let _timeout = target.limit_wait()?;
+        if !target.focus_ready(std::mem::take(&mut activate))? {
             return Ok(false);
         }
-        target.guard.check()?;
+        target.check_guard()?;
         check_deadline(deadline)?;
         write.take().ok_or("edit already attempted")?(&target)?;
         Ok(true)

@@ -1,0 +1,385 @@
+use super::chromium::{apply_native_edit, apply_native_edits};
+use super::discord::discord_range;
+use super::pending::{next_write, poll_write, schedule_write};
+use super::replace::{replace_edit, replace_edits};
+use super::{CFRange, Editor, TextResult};
+use harper_core::{Span, linting::Suggestion};
+use harper_llm::fix_all::TextEdit;
+use std::cell::{RefCell, RefMut};
+use std::rc::Rc;
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Guard,
+    Focus,
+    Read,
+    Range,
+    Select,
+    SelectedText,
+    /// A key press or a whole-text write.
+    Write,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    TypeKey,
+    FocusOther,
+    MoveCaret,
+    EditText,
+}
+
+/// A fake app. It handles posted keys between two polls, like a real app on its own thread.
+#[derive(Default)]
+struct App {
+    text: Vec<u16>,
+    selection: (usize, usize),
+    keys: Vec<String>,
+    focus_moved: bool,
+    keyboard_used: bool,
+    ops: Vec<Op>,
+    change: Option<(usize, Change)>,
+    /// Like Discord: AXValue has line breaks that selections do not count.
+    hides_newlines: bool,
+}
+
+impl App {
+    fn text(&self) -> String {
+        String::from_utf16(&self.text).expect("a surrogate pair was split")
+    }
+
+    fn index(&self, offset: usize) -> usize {
+        if !self.hides_newlines {
+            return offset;
+        }
+        let mut visible = (0..self.text.len()).filter(|&i| self.text[i] != u16::from(b'\n'));
+        visible.nth(offset).unwrap_or(self.text.len())
+    }
+
+    fn slice(&self, (start, end): (usize, usize)) -> Option<String> {
+        let units = self.text.get(self.index(start)..self.index(end))?;
+        let hidden = |unit: &u16| self.hides_newlines && *unit == u16::from(b'\n');
+        let units: Vec<u16> = units.iter().copied().filter(|u| !hidden(u)).collect();
+        String::from_utf16(&units).ok()
+    }
+
+    fn insert(&mut self, text: &str) {
+        if self.focus_moved {
+            return; // The keys go to another field, such as a password field.
+        }
+        let (start, end) = self.selection;
+        let range = self.index(start)..self.index(end);
+        self.text.splice(range, text.encode_utf16());
+        let caret = start + text.encode_utf16().count();
+        self.selection = (caret, caret);
+    }
+
+    fn handle_keys(&mut self) {
+        for text in std::mem::take(&mut self.keys) {
+            self.insert(&text);
+        }
+    }
+
+    fn apply(&mut self, change: Change) {
+        match change {
+            Change::TypeKey => {
+                self.keyboard_used = true;
+                self.insert("X");
+            }
+            Change::FocusOther => self.focus_moved = true,
+            Change::MoveCaret => self.selection = (2, 2),
+            Change::EditText => self.text.extend(" more".encode_utf16()),
+        }
+    }
+
+    fn writes(&self) -> usize {
+        self.ops.iter().filter(|op| **op == Op::Write).count()
+    }
+}
+
+#[derive(Clone)]
+struct Fake(Rc<RefCell<App>>);
+
+impl Fake {
+    fn new(text: &str) -> Self {
+        Self::with(text, |_| {})
+    }
+
+    fn with(text: &str, setup: impl FnOnce(&mut App)) -> Self {
+        let mut app = App {
+            text: text.encode_utf16().collect(),
+            ..App::default()
+        };
+        setup(&mut app);
+        Self(Rc::new(RefCell::new(app)))
+    }
+
+    /// Records the call, after the planned change if this is its moment.
+    fn op(&self, op: Op) -> RefMut<'_, App> {
+        let mut app = self.0.borrow_mut();
+        let call = app.ops.len();
+        if let Some((_, change)) = app.change.take_if(|(at, _)| *at == call) {
+            app.apply(change);
+        }
+        app.ops.push(op);
+        app
+    }
+
+    fn text(&self) -> String {
+        self.0.borrow().text()
+    }
+}
+
+impl Editor for Fake {
+    type Events = String;
+
+    fn check_guard(&self) -> TextResult<()> {
+        match self.op(Op::Guard).keyboard_used {
+            true => Err("keyboard".into()),
+            false => Ok(()),
+        }
+    }
+    fn keyboard_unchanged(&self) -> bool {
+        !self.0.borrow().keyboard_used
+    }
+    fn check_focus(&self) -> TextResult<()> {
+        match self.op(Op::Focus).focus_moved {
+            true => Err("focus".into()),
+            false => Ok(()),
+        }
+    }
+    fn focus_ready(&self, _activate: bool) -> TextResult<bool> {
+        self.check_focus().map(|()| true)
+    }
+    fn limit_wait(&self) -> TextResult<impl Sized + '_> {
+        Ok(())
+    }
+    fn read_text(&self) -> TextResult<String> {
+        Ok(self.op(Op::Read).text())
+    }
+    fn replace_text(&self, text: &str) -> TextResult<()> {
+        self.op(Op::Write).text = text.encode_utf16().collect();
+        Ok(())
+    }
+    fn selected_range(&self) -> TextResult<CFRange> {
+        let (start, end) = self.op(Op::Range).selection;
+        Ok(CFRange {
+            location: start as isize,
+            length: (end - start) as isize,
+        })
+    }
+    fn set_selected_range(&self, range: CFRange) -> TextResult<()> {
+        let start = range.location as usize;
+        self.op(Op::Select).selection = (start, start + range.length as usize);
+        Ok(())
+    }
+    fn selected_text(&self) -> TextResult<Option<String>> {
+        let app = self.op(Op::SelectedText);
+        Ok(app.slice(app.selection))
+    }
+    fn string_for_range(&self, range: CFRange) -> Option<String> {
+        let start = range.location as usize;
+        self.0
+            .borrow()
+            .slice((start, start + range.length as usize))
+    }
+    fn typing_events(text: &str) -> TextResult<String> {
+        Ok(text.to_owned())
+    }
+    fn post(&self, text: &String) {
+        self.op(Op::Write).keys.push(text.clone());
+    }
+}
+
+/// The write path of an app.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Path {
+    Replace,
+    Native,
+    Discord,
+}
+
+const ALL: [Path; 3] = [Path::Replace, Path::Native, Path::Discord];
+
+fn click(app: &Fake, path: Path, snapshot: &str, edits: Vec<TextEdit>) {
+    let snapshot = snapshot.to_owned();
+    schedule_write(app.clone(), move |target| match path {
+        Path::Replace => replace_edits(target, &snapshot, edits),
+        Path::Native => apply_native_edits(target, &snapshot, edits, None, |_, _, _, _, r| Ok(r)),
+        Path::Discord => apply_native_edits(target, &snapshot, edits, None, discord_range),
+    });
+}
+
+/// Runs the event loop until the write ends.
+fn finish(app: &Fake) -> TextResult<()> {
+    while next_write().is_some() {
+        poll_write(true)?;
+        app.0.borrow_mut().handle_keys();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+fn write(app: &Fake, path: Path, edits: &[TextEdit]) -> TextResult<()> {
+    click(app, path, &app.text(), edits.to_vec());
+    finish(app)
+}
+
+/// Replaces each `(old, new)`, in text order.
+fn edits(text: &str, changes: &[(&str, &str)]) -> Vec<TextEdit> {
+    let edit = |(old, new): &(&str, &str)| {
+        let start = text[..text.find(old).unwrap()].chars().count();
+        TextEdit {
+            span: Span::new(start, start + old.chars().count()),
+            text: (*new).to_owned(),
+        }
+    };
+    changes.iter().map(edit).collect()
+}
+
+const TEXT: &str = "😃 teh cat 你好 recieve it";
+
+fn two_fixes() -> Vec<TextEdit> {
+    edits(
+        TEXT,
+        &[("teh", "the"), ("recieve", "receive and then keep all of")],
+    )
+}
+
+const FIXED: &str = "😃 the cat 你好 receive and then keep all of it";
+
+#[test]
+fn fix_all_keeps_emoji_chinese_and_long_text() {
+    let long = "句子😃 fine. ".repeat(2000);
+    for (before, after) in [("", ""), (long.as_str(), long.as_str())] {
+        let text = format!("{before}{TEXT}{after}");
+        let offset = before.chars().count();
+        let mut fixes = two_fixes();
+        for fix in &mut fixes {
+            fix.span.push_by(offset);
+        }
+        for path in ALL {
+            let app = Fake::new(&text);
+            write(&app, path, &fixes).unwrap();
+            assert_eq!(app.text(), format!("{before}{FIXED}{after}"), "{path:?}");
+        }
+    }
+}
+
+#[test]
+fn single_suggestions_change_only_their_span() {
+    let text = "👩‍👩‍👧 好 the the end";
+    let span = Span::new(8, 11);
+    for (suggestion, expected) in [
+        (
+            Suggestion::ReplaceWith("一😃".chars().collect()),
+            "👩‍👩‍👧 好 一😃 the end",
+        ),
+        (Suggestion::InsertAfter(vec![',']), "👩‍👩‍👧 好 the, the end"),
+        (Suggestion::Remove, "👩‍👩‍👧 好  the end"),
+    ] {
+        for native in [false, true] {
+            let app = Fake::new(text);
+            let suggestion = suggestion.clone();
+            schedule_write(app.clone(), move |target| {
+                if native {
+                    apply_native_edit(target, text, span, &suggestion, None, Ok, |_, _| Ok(true))
+                } else {
+                    replace_edit(target, text, span, &suggestion)
+                }
+            });
+            finish(&app).unwrap();
+            assert_eq!(app.text(), expected);
+        }
+    }
+}
+
+/// Makes one change before each call into the app in turn. After the first call that can see the
+/// change, nothing more may be written.
+#[test]
+fn a_change_at_any_moment_stops_all_later_writes() {
+    for path in ALL {
+        let clean = Fake::new(TEXT);
+        write(&clean, path, &two_fixes()).unwrap();
+        let clean = clean.0.borrow().ops.clone();
+        for (change, sees) in [
+            (Change::TypeKey, Op::Guard),
+            (Change::FocusOther, Op::Focus),
+            (Change::MoveCaret, Op::Range),
+            (Change::EditText, Op::Read),
+        ] {
+            // Until the first look at the selection, the user may move the caret.
+            let first = match change {
+                Change::MoveCaret if path == Path::Replace => continue,
+                Change::MoveCaret => clean.iter().position(|op| *op == Op::Range).unwrap() + 1,
+                _ => 0,
+            };
+            for at in first..clean.len() {
+                let app = Fake::with(TEXT, |app| app.change = Some((at, change)));
+                let _ = write(&app, path, &two_fixes());
+                let app = app.0.borrow();
+                let later = &app.ops[at..];
+                // Selecting the word overrides a caret move that no call saw.
+                let seen = later
+                    .iter()
+                    .position(|op| *op == sees || change == Change::MoveCaret && *op == Op::Select);
+                if let Some(seen) = seen.filter(|&seen| later[seen] == sees) {
+                    assert!(
+                        !later[seen..].contains(&Op::Write),
+                        "{path:?} {change:?} before call {at}: {later:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_last_calls_before_a_write_check_text_selection_focus_and_keyboard() {
+    let typed = [Op::SelectedText, Op::Range, Op::Focus, Op::Guard].as_slice();
+    for (path, last_calls) in [
+        (Path::Replace, [Op::Read, Op::Focus, Op::Guard].as_slice()),
+        (Path::Native, typed),
+        (Path::Discord, typed),
+    ] {
+        let app = Fake::new(TEXT);
+        write(&app, path, &two_fixes()).unwrap();
+        let ops = &app.0.borrow().ops;
+        for at in 1..ops.len() {
+            if ops[at] == Op::Write && ops[at - 1] != Op::Write {
+                assert!(ops[..at].ends_with(last_calls), "{path:?}: {ops:?}");
+                let selected = ops[..at].iter().rposition(|op| *op == Op::Select);
+                assert!(ops[selected.unwrap_or(0)..at].contains(&Op::Read));
+            }
+        }
+    }
+}
+
+#[test]
+fn discord_maps_layout_newlines_and_refuses_an_edit_across_them() {
+    let text = "hi\n😃\nteh cat";
+    let app = Fake::with(text, |app| app.hides_newlines = true);
+    write(&app, Path::Discord, &edits(text, &[("teh", "the")])).unwrap();
+    assert_eq!(app.text(), "hi\n😃\nthe cat");
+
+    // The plain Chromium path would select the wrong text here, so it must refuse.
+    for (path, old) in [(Path::Native, "teh"), (Path::Discord, "😃\nteh")] {
+        let app = Fake::with(text, |app| app.hides_newlines = true);
+        assert!(write(&app, path, &edits(text, &[(old, "x")])).is_err());
+        assert_eq!(app.text(), text);
+    }
+}
+
+#[test]
+fn pausing_before_the_keys_restores_the_selection() {
+    let app = Fake::with(TEXT, |app| app.selection = (4, 6));
+    click(&app, Path::Native, TEXT, two_fixes());
+    while !app.0.borrow().ops.contains(&Op::Select) {
+        poll_write(true).unwrap();
+    }
+    assert_ne!(app.0.borrow().selection, (4, 6));
+    assert!(poll_write(false).is_err());
+    assert_eq!(app.0.borrow().selection, (4, 6));
+    assert_eq!(app.0.borrow().writes(), 0);
+    assert_eq!(app.text(), TEXT);
+}
