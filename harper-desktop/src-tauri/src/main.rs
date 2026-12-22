@@ -438,11 +438,8 @@ pub fn run_highlighter(has_parent: bool) {
         organized_lints
     };
     let fix_llm_worker = llm_worker.clone();
-    let fix_ignored_lints = ignored_lints.clone();
     let plan_fix_all = move |text: &str, visible: &[VisibleLint]| {
-        let llm = fix_llm_worker
-            .borrow_mut()
-            .fix_state(text, &fix_ignored_lints.borrow());
+        let llm = fix_llm_worker.borrow().fix_state(text);
         fix_all::plan(text, visible, &llm)
     };
     let send_llm_worker = llm_worker.clone();

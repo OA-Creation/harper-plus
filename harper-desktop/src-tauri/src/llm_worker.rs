@@ -189,22 +189,13 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     }
 
     /// What the AI check knows about `text`, for "Fix all". A failed request leaves its sentences
-    /// without AI fixes, so that they are not waited for.
-    pub fn fix_state(&mut self, text: &str, ignored: &IgnoredLints) -> LlmState {
-        let Some(current) = self.current.as_mut().filter(|current| current.text == text) else {
+    /// without AI fixes, so that they are not waited for. A result that [`Self::lints`] has not
+    /// returned yet is not on the screen, so its sentences count as not checked.
+    pub fn fix_state(&self, text: &str) -> LlmState {
+        let Some(current) = self.current.as_ref().filter(|current| current.text == text) else {
             return LlmState::Unavailable;
         };
-        if let Some(check) = &current.check
-            && let Some(checked) = check.results.try_iter().last()
-        {
-            current.latest = Some(checked);
-        }
         let document = Document::new_markdown_default_curated(text);
-        let mut lints = Vec::new();
-        if let Some(checked) = &current.latest {
-            lints = checked.lints.clone();
-            ignored.remove_ignored(&mut lints, &checked.document);
-        }
         let sentences = sentences(&document, &self.config)
             .into_iter()
             .map(|sentence| LlmSentence {
@@ -216,7 +207,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 text: sentence.text,
             })
             .collect();
-        LlmState::Available { sentences, lints }
+        LlmState::Available { sentences }
     }
 
     /// Aborts any request and discards its results. Cached sentences are kept.
