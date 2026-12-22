@@ -240,7 +240,7 @@ def control(line):
             time.sleep(0.06)
     elif op == "open":
         actions = {
-            "ax": "open x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            "ax": "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'",
             "wechat": "open https://z.weixin.qq.com/",
             "text": "open -a TextEdit",
             "chrome": "open https://www.google.com/chrome/",
