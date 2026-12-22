@@ -1,4 +1,4 @@
-"""Run release-macos.sh against fake Apple tools and a fake GitHub."""
+"""Run release-macos.sh and merge-pr.sh against fake Apple tools and a fake GitHub."""
 
 import json
 import os
@@ -10,8 +10,9 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 CONFIG = "harper-desktop/src-tauri/tauri.conf.json"
-TOOLS = ("cargo-about", "codesign", "ditto", "gh", "mac-ci-turn", "minisign", "plutil", "pnpm", "spctl",
-         "stat", "xcrun")
+TOOLS = ("cargo-about", "codesign", "ditto", "gh", "mac-ci-turn", "minisign", "plutil", "pnpm",
+         "security", "spctl", "stat", "xcrun")
+IDENTITY = "Developer ID Application: JIANWEI LI (TEAMID0000)"
 VERSION = "3.4.1000"
 TAG = f"plus-v{VERSION}"
 BUILD = "mac-ci-turn --build bash"
@@ -48,7 +49,11 @@ class Release(unittest.TestCase):
         self.git("add", ".")
         self.commit()
 
-        self.set(releases={})
+        gate = (SCRIPTS / "require-checks.sh").read_text()
+        names = gate.split("required='")[1].split("'")[0].splitlines()
+        self.set(sha=self.head(), macos="success", identities=[IDENTITY], releases={},
+                 checks=[{"name": name, "status": "completed", "conclusion": "success"}
+                         for name in names])
 
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd or self.repo, check=True, text=True,
@@ -92,15 +97,89 @@ class Release(unittest.TestCase):
                           in self.state()["releases"].items()], [(TAG, False)])
         self.assertIn(TAG, self.tags())
 
+    def assert_stopped_before_build(self, result, message):
+        self.assertNotEqual(result[0], 0, result[1])
+        self.assertIn(message, result[1])
+        self.assertNotIn(BUILD, result[2])
+        self.assertNotIn("gh release", result[2])
+
     def test_publish(self):
         self.assert_published(self.publish())
 
+    def write_notes(self, text):
+        path = self.repo / f"docs/harper-plus/release-notes-{VERSION}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        self.git("add", ".")
+        self.commit()
+        self.set(sha=self.head())
+
+    def test_release_notes_come_from_the_repository(self):
+        name = f"docs/harper-plus/release-notes-{VERSION}.md"
+        self.write_notes((SCRIPTS.parents[1] / name).read_text())
+        self.assert_published(self.publish())
+        body = self.state()["releases"][TAG]["body"]
+        self.assertIn("## 使用前要知道", body)
+        self.assertNotIn("description:", body)
+        self.assertNotIn(f"# Harper Plus {VERSION}", body)
+
+    def test_resumed_draft_gets_the_current_notes(self):
+        self.write_notes("# Title\n\nold")
+        self.assertNotEqual(self.publish(FAKE_FAIL="gh release upload")[0], 0)
+        self.write_notes("# Title\n\nnew")
+        self.assert_published(self.publish())
+        self.assertEqual(self.state()["releases"][TAG]["body"].strip(), "new")
+
+    def test_unfinished_release_notes_stop_before_build(self):
+        for text, message in (("# 标题\n\n草稿", "draft"), ("# 标题\n\n[安装](./install.md)", "draft"),
+                              ("没有标题", "empty")):
+            with self.subTest(text):
+                self.write_notes(text)
+                self.assert_stopped_before_build(self.publish(), message)
+
     def test_dry_run_stays_local(self):
+        self.set(macos="pending")
         code, output, calls = self.run_script("release-macos.sh", "--dry-run", VERSION)
         self.assertEqual(code, 0, output)
         self.assertIn(BUILD, calls)
         self.assertNotIn("notarytool submit", calls)
         self.assertNotIn("gh ", calls)
+
+    def test_unfinished_or_failed_checks_stop_before_build(self):
+        checks = self.state()["checks"]
+        first = checks[0]
+        for changed, message in (
+            ([{**first, "conclusion": "failure"}, *checks[1:]], "Not passed on"),
+            ([{**first, "status": "queued", "conclusion": None}, *checks[1:]], "Not passed on"),
+            (checks[1:], f"Required check has not passed on {self.head()}: {first['name']}"),
+            ([], "Required check has not passed"),
+        ):
+            with self.subTest(message=message, checks=len(changed)):
+                self.set(checks=changed)
+                self.assert_stopped_before_build(self.publish(), message)
+
+    def test_macos_check_must_pass_on_this_commit(self):
+        for macos in ("pending", "failure"):
+            with self.subTest(macos):
+                self.set(macos=macos)
+                self.assert_stopped_before_build(self.publish(), f"macOS (local) is {macos}")
+        self.set(macos="success")
+        self.commit()
+        self.assert_stopped_before_build(self.publish(), "macOS (local) is missing")
+
+    def test_signing_setup_is_checked_before_build(self):
+        for identities, message in (
+            ([], "No valid signing certificate"),
+            (["Developer ID Application: SOMEONE ELSE (TEAMID0000)"], "No valid signing certificate"),
+            ([IDENTITY, IDENTITY], "More than one signing certificate"),
+        ):
+            with self.subTest(identities):
+                self.set(identities=identities)
+                self.assert_stopped_before_build(self.publish(), message)
+        self.set(identities=[IDENTITY])
+        self.assert_stopped_before_build(self.publish(FAKE_FAIL="^security"), "No valid signing")
+        self.assert_stopped_before_build(
+            self.publish(FAKE_FAIL="notarytool history"), "notarization profile moments-notary")
 
     def test_failed_step_publishes_nothing_and_can_be_retried(self):
         for step in ("^mac-ci-turn --build bash", "^codesign --force", "notarytool submit",
@@ -141,6 +220,17 @@ class Release(unittest.TestCase):
         self.assertNotEqual(code, 0, output)
         self.assertIn(message, output)
         self.assertNotIn(BUILD, calls)
+
+    def test_merge_uses_the_same_checks(self):
+        self.set(macos="pending")
+        code, output, _ = self.run_script("merge-pr.sh", "7", "squash")
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("Run scripts/harper-plus/macos-check.sh 7", output)
+        self.assertNotIn("merged", self.state())
+        self.set(macos="success")
+        code, output, _ = self.run_script("merge-pr.sh", "7", "squash")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.state()["merged"])
 
 
 if __name__ == "__main__":
