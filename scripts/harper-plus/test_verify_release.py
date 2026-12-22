@@ -69,7 +69,9 @@ class Verify(unittest.TestCase):
         resources = json.loads((folder / "tauri.conf.json").read_text())["bundle"]["resources"]
         for source in resources:
             self.assertTrue((folder / source).is_file(), source)
-        self.assertCountEqual(resources.values(), [f"licenses/{name}" for name in gate.LICENSES])
+        # release-macos.sh generates and adds the dependency licenses.
+        self.assertCountEqual([*resources.values(), "licenses/THIRD_PARTY_LICENSES.txt"],
+                              [f"licenses/{name}" for name in gate.LICENSES])
 
     def test_manifest_mismatch(self):
         for field in ("url", "signature"):

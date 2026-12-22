@@ -33,14 +33,16 @@ def show(value):
 def build(config):
     app = Path(os.environ["CARGO_TARGET_DIR"],
                "aarch64-apple-darwin/release/bundle/macos/Harper.app/Contents")
-    resources = json.loads(Path("harper-desktop/src-tauri/tauri.conf.json").read_text())
-    for target in resources["bundle"]["resources"].values():
+    config = json.loads(config)
+    settings = json.loads(Path("harper-desktop/src-tauri/tauri.conf.json").read_text())
+    resources = settings["bundle"]["resources"] | config["bundle"].get("resources", {})
+    for target in resources.values():
         path = app / "Resources" / target
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("license")
     (app / "Info.plist").write_bytes(plistlib.dumps({
         "CFBundleIdentifier": "com.klaragraff.harper",
-        "CFBundleShortVersionString": json.loads(config)["version"]}))
+        "CFBundleShortVersionString": config["version"]}))
 
 
 def github():

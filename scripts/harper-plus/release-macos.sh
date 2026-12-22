@@ -13,6 +13,7 @@ root=$PWD
 fail() { echo "$*" >&2; exit 1; }
 [[ $# == 2 && ($1 == --dry-run || $1 == --publish) ]] || fail "Usage: $0 --dry-run|--publish MAJOR.MINOR.PATCH"
 command -v minisign >/dev/null || fail "Install minisign to verify updater signatures"
+command -v cargo-about >/dev/null || fail "cargo-about is not on PATH. Install it with: cargo install --locked cargo-about --features cli"
 mode=$1
 version=$2
 [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || fail "Expected a numeric release version"
@@ -58,21 +59,24 @@ fi
 
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_SIGNING_PRIVATE_KEY_PATH
 export CARGO_TARGET_DIR="$root/harper-desktop/src-tauri/target"
+out="$root/target/harper-plus/$tag"
+mkdir -p "$out"
+licenses="$out/THIRD_PARTY_LICENSES.txt"
 # Create updater artifacts ourselves after signing and stapling the final .app.
 mac-ci-turn --build bash -euc '
     export DISABLE_WASM_OPT=1
     just build-harperjs build-harper-editor
     cd harper-desktop
     pnpm install --frozen-lockfile
-    pnpm exec tauri build --no-sign --target "$1" --bundles app --config "$2"
-' _ "$target" "{\"version\":\"$version\",\"bundle\":{\"createUpdaterArtifacts\":false}}"
+    python3 ../scripts/harper-plus/third-party-licenses.py "$2"
+    pnpm exec tauri build --no-sign --target "$1" --bundles app --config "$3"
+' _ "$target" "$licenses" "{\"version\":\"$version\",\"bundle\":{\"createUpdaterArtifacts\":false,
+    \"resources\":{\"$licenses\":\"licenses/THIRD_PARTY_LICENSES.txt\"}}}"
 
 app="$CARGO_TARGET_DIR/$target/release/bundle/macos/Harper.app"
 info="$app/Contents/Info.plist"
 [[ $(plutil -extract CFBundleIdentifier raw "$info") == com.klaragraff.harper ]] || fail "Wrong bundle ID"
 [[ $(plutil -extract CFBundleShortVersionString raw "$info") == "$version" ]] || fail "Wrong bundle version"
-out="$root/target/harper-plus/$tag"
-mkdir -p "$out"
 archive="$out/Harper.app.tar.gz"
 codesign --force --options runtime --timestamp --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
