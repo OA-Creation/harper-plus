@@ -67,7 +67,8 @@ log="$work/$sha.log"
 echo "Logging to $log"
 # An empty home keeps the tests away from the real Harper settings.
 mkdir "$work/lock/home"
-if mac-ci-turn --build env HOME="$work/lock/home" \
+# GitHub's setup-rust-toolchain action sets the same RUSTFLAGS.
+if mac-ci-turn --build env HOME="$work/lock/home" RUSTFLAGS="-D warnings" \
     CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
     just test-desktop-macos > "$log" 2>&1; then
     echo "$key" >> "$work/passed"

@@ -14,7 +14,7 @@ scripts/harper-plus/macos-check.sh master   # 合并后，在 Mac 上运行
 - 脚本把 PR 最新提交合进当前 master，在 `~/.cache/harper-plus-macos-check` 的独立工作区里检查，不动当前工作区。测试使用空的临时主目录，不读真实的 Harper 配置。
 - 结果以 `macOS (local)` 状态记在被检查的提交上，显示在 PR 的检查列表里。PR 有新提交就要重跑。文件内容和 Rust 版本都与上次通过时相同则直接记为通过，所以合并后的 master 通常不用重新编译。
 - `Local macOS Check` 工作流给还没有结果的提交标上“等待”。
-- 仓库没有分支保护，所以一律用 `merge-pr.sh` 合并，不点网页上的合并按钮。它要求最新提交的本机 macOS 检查和 GitHub 检查全部通过，否则拒绝合并。
+- 仓库没有分支保护，所以一律用 `merge-pr.sh` 合并，不点网页上的合并按钮。它要求最新提交的本机 macOS 检查和 GitHub 检查全部通过，否则拒绝合并。每个 PR 必跑的 GitHub 检查按名字列在脚本里，缺一项也拒绝；增删或改名这些检查时同步改列表。
 - 脚本拒绝运行来自 fork 的 PR。不要在本仓库安装自托管 runner：仓库公开，外人的 PR 可能借此在 Mac 上执行代码。
 
 ## Harper Desktop 虚拟机验收
