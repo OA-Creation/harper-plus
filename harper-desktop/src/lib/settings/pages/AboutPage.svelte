@@ -4,8 +4,8 @@ import { Button, Logo } from 'components';
 import { onMount } from 'svelte';
 import { Client } from '$lib/client';
 
-const SOURCE_URL = 'https://github.com/Automattic/harper';
-const ISSUE_URL = 'https://github.com/Automattic/harper/issues/new/choose';
+const SOURCE_URL = 'https://github.com/OA-Creation/harper-plus';
+const ISSUE_URL = 'https://github.com/OA-Creation/harper-plus/issues/new/choose';
 
 let currentVersion = '';
 
@@ -36,7 +36,7 @@ async function loadCurrentVersion() {
             unstyled
             class="button"
             type="button"
-            on:click={() => void openUrl('https://github.com/Automattic/harper/releases/latest')}
+            on:click={() => void openUrl('https://github.com/OA-Creation/harper-plus/releases/latest')}
           >Release notes</Button>
           <Button unstyled class="button" type="button" on:click={() => void openUrl(SOURCE_URL)}>Source on GitHub</Button>
           <Button unstyled class="button" type="button" on:click={() => void openUrl(ISSUE_URL)}>Report an issue</Button>
