@@ -203,7 +203,10 @@ impl RenderState {
             return;
         }
         if self.highlighted_lint != highlighted_lint {
-            self.current_tip = choose_tip();
+            // Some tips describe local checking and disabling rules, which AI fixes do not have.
+            let from_ai = highlighted_lint
+                .is_some_and(|index| self.lints()[index].rule_name == LLM_ORIGIN_TAG);
+            self.current_tip = if from_ai { None } else { choose_tip() };
         }
         self.invalidate_popup_bounds();
         self.highlighted_lint = highlighted_lint;
@@ -531,6 +534,7 @@ mod tests {
         assert!(painted.contains(&reason.to_owned()), "{painted:?}");
         assert!(painted.contains(&"AI · Grammar".to_owned()), "{painted:?}");
         assert!(!painted.contains(&"Disable this rule".to_owned()));
+        assert!(!painted.contains(&"A tip".to_owned()));
     }
 
     #[test]
@@ -542,6 +546,7 @@ mod tests {
             "{painted:?}"
         );
         assert!(painted.contains(&"Grammar".to_owned()), "{painted:?}");
+        assert!(painted.contains(&"A tip".to_owned()), "{painted:?}");
         assert!(!painted.contains(&"Use *their*.".to_owned()));
     }
 
@@ -561,7 +566,7 @@ mod tests {
         lint.lint.lint_kind = LintKind::Grammar;
         lint.lint.message = message.to_owned();
         let mut state = state(vec![lint]);
-        state.open_popup(Some(0), || None);
+        state.open_popup(Some(0), || Some("A tip"));
         let context = super::super::fonts::context();
         let mut texts = Vec::new();
         // The first frame of a new card is a hidden sizing pass.
