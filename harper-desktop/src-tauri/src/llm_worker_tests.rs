@@ -88,8 +88,8 @@ fn worker(
     })
 }
 
-fn tick_with(
-    worker: &mut LlmWorker<FakeTransport>,
+fn tick_with<T: LlmTransport + 'static>(
+    worker: &mut LlmWorker<T>,
     app_id: &str,
     target_id: usize,
     input_source_version: u64,
@@ -113,7 +113,11 @@ fn tick_with(
     })
 }
 
-fn tick(worker: &mut LlmWorker<FakeTransport>, text: &str, enabled: bool) -> Vec<Lint> {
+fn tick<T: LlmTransport + 'static>(
+    worker: &mut LlmWorker<T>,
+    text: &str,
+    enabled: bool,
+) -> Vec<Lint> {
     tick_with(
         worker,
         "org.example.Editor",
@@ -135,7 +139,7 @@ fn target_key(app_id: &str, target_id: usize) -> TargetKey {
     }
 }
 
-fn make_due(worker: &mut LlmWorker<FakeTransport>, app_id: &str, target_id: usize) {
+fn make_due<T: LlmTransport + 'static>(worker: &mut LlmWorker<T>, app_id: &str, target_id: usize) {
     worker
         .states
         .get_mut(&target_key(app_id, target_id))
@@ -143,7 +147,7 @@ fn make_due(worker: &mut LlmWorker<FakeTransport>, app_id: &str, target_id: usiz
         .first_seen = Instant::now() - SENTENCE_DEBOUNCE;
 }
 
-fn start_now(worker: &mut LlmWorker<FakeTransport>, text: &str) {
+fn start_now<T: LlmTransport + 'static>(worker: &mut LlmWorker<T>, text: &str) {
     tick(worker, text, true);
     make_due(worker, "org.example.Editor", 1);
     tick(worker, text, true);
@@ -167,14 +171,14 @@ fn wait_for_cancellations(cancelled: &AtomicUsize, expected: usize) {
     }
 }
 
-fn poll_one(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+fn poll_one<T: LlmTransport + 'static>(worker: &mut LlmWorker<T>, text: &str) -> Vec<Lint> {
     worker.begin_pass();
     let lints = tick(worker, text, true);
     worker.complete_pass();
     lints
 }
 
-fn wait_for_lints(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+fn wait_for_lints<T: LlmTransport + 'static>(worker: &mut LlmWorker<T>, text: &str) -> Vec<Lint> {
     for _ in 0..1_000 {
         let lints = poll_one(worker, text);
         if !lints.is_empty() {
