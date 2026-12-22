@@ -12,8 +12,8 @@
 //! "Ystrday" as "Yesterday". Now the model also fixes misspelled words. Its spelling fixes
 //! are not shown twice: integrations drop LLM lints that overlap Harper's lints.
 //!
-//! The reasons are for readers whose first language is Chinese: simple English, with the
-//! Chinese meaning in parentheses after a hard word or a grammar term.
+//! This project also asks for the reasons in simple English, with the Chinese meaning in
+//! parentheses after a hard word or a grammar term.
 
 use harper_core::Dialect;
 
