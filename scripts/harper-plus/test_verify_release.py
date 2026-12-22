@@ -64,6 +64,14 @@ class Verify(unittest.TestCase):
               self.assertRaisesRegex(SystemExit, "absent")):
             self.verify()
 
+    def test_scripts_use_the_packaged_app_name(self):
+        scripts = Path(__file__).resolve().parent
+        config = scripts.parents[1] / "harper-desktop/src-tauri/tauri.macos.conf.json"
+        self.assertEqual(gate.APP, json.loads(config.read_text())["productName"] + ".app")
+        # The fake build has its own copy of the name, so the release test alone can't notice a rename.
+        for script in ("release-macos.sh", "fake_release_tool.py"):
+            self.assertIn(f"/release/bundle/macos/{gate.APP}", (scripts / script).read_text())
+
     def test_licenses_are_bundled_from_existing_files(self):
         folder = Path(__file__).resolve().parents[2] / "harper-desktop/src-tauri"
         resources = json.loads((folder / "tauri.conf.json").read_text())["bundle"]["resources"]
