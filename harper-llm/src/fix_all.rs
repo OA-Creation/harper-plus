@@ -57,6 +57,8 @@ pub struct TextEdit {
 pub struct Fix {
     pub edit: TextEdit,
     pub reason: String,
+    /// The spans of the lints that this fix settles: its own, and those that lost to it.
+    pub settles: Vec<Span<char>>,
 }
 
 /// The edit of one line: the range from the first to the last fix of the line, with all its
@@ -368,15 +370,18 @@ impl Candidate {
             fix: Fix {
                 edit,
                 reason: lint.message.clone(),
+                settles: vec![lint.span],
             },
             rank,
         })
     }
 
-    /// Whether the two candidates fix the same text: their lints overlap or their edits change the same text.
-    fn conflicts_with(&self, other: &Self) -> bool {
+    /// Whether the two candidates fix the same text: their lints overlap, their edits change the
+    /// same text, or both would write the same words next to each other.
+    fn conflicts_with(&self, other: &Self, chars: &[char]) -> bool {
         self.lint_span.overlaps_with(other.lint_span)
             || conflicts(self.fix.edit.span, other.fix.edit.span)
+            || repeats_words(chars, &self.fix.edit, &other.fix.edit)
     }
 }
 
@@ -408,8 +413,12 @@ fn resolve_overlaps(text: &str, mut candidates: Vec<Candidate>) -> Vec<Fix> {
         .into_iter()
         .filter(|candidate| is_safe(&chars, &candidate.fix.edit))
         .fold(Vec::new(), |mut kept: Vec<Candidate>, candidate| {
-            if !kept.iter().any(|other| other.conflicts_with(&candidate)) {
-                kept.push(candidate);
+            match kept
+                .iter_mut()
+                .find(|other| other.conflicts_with(&candidate, &chars))
+            {
+                Some(winner) => winner.fix.settles.push(candidate.lint_span),
+                None => kept.push(candidate),
             }
             kept
         })
@@ -450,6 +459,42 @@ fn conflicts(a: Span<char>, b: Span<char>) -> bool {
         (false, true) => a.start < b.start && b.start < a.end,
         (false, false) => a.start < b.end && b.start < a.end,
     }
+}
+
+/// Whether two edits with only whitespace between them write the same words twice. A Harper lint
+/// inserts a missing word after the word before it, but an LLM lint puts it on the word after it
+/// (see [`crate::diff::anchor_insertion`]): "want" + " to" and "go" -> "to go".
+fn repeats_words(chars: &[char], a: &TextEdit, b: &TextEdit) -> bool {
+    let (first, second) = if (a.span.start, a.span.end) <= (b.span.start, b.span.end) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let Some(gap) = chars.get(first.span.end..second.span.start) else {
+        return false;
+    };
+    if !gap.iter().all(|c| c.is_whitespace()) {
+        return false;
+    }
+
+    let words =
+        |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_lowercase).collect() };
+    let old = |edit: &TextEdit| -> Vec<String> {
+        words(
+            &chars[edit.span.start..edit.span.end]
+                .iter()
+                .collect::<String>(),
+        )
+    };
+    let repeats = |first: &[String], second: &[String], count: usize| {
+        first.len() >= count && second.len() >= count && first.ends_with(&second[..count])
+    };
+    let (first_new, second_new) = (words(&first.text), words(&second.text));
+    let (first_old, second_old) = (old(first), old(second));
+
+    (1..=first_new.len()).any(|count| {
+        repeats(&first_new, &second_new, count) && !repeats(&first_old, &second_old, count)
+    })
 }
 
 /// Whether a visible lint at `lint` is part of the sentence at `sentence`.
@@ -613,7 +658,62 @@ mod tests {
             Choice::Ready(vec![Fix {
                 edit: edit(Span::new(7, 7), ","),
                 reason: "Harper reason".to_owned(),
+                settles: vec![Span::new(0, 7), Span::new(7, 7)],
             }])
+        );
+    }
+
+    /// The text after a Harper lint on `before` inserts `inserted` and an LLM lint replaces
+    /// `after` with `replacement`.
+    fn fixed_around_a_gap(
+        text: &str,
+        (before, inserted): (&str, &str),
+        (after, replacement): (&str, &str),
+    ) -> String {
+        let visible = [
+            harper(
+                span_of(text, before, 0),
+                vec![Suggestion::InsertAfter(inserted.chars().collect())],
+            ),
+            visible_llm(span_of(text, after, 0), replacement),
+        ];
+        let llm_state = LlmState::Available {
+            sentences: whole(text, true),
+        };
+        fixed(text, &visible, &llm_state)
+    }
+
+    #[test]
+    fn a_missing_word_is_inserted_once() {
+        for replacement in ["to go", "to going"] {
+            assert_eq!(
+                fixed_around_a_gap(
+                    "I want go home with you.",
+                    ("want", " to"),
+                    ("go", replacement)
+                ),
+                "I want to go home with you."
+            );
+        }
+        assert_eq!(
+            fixed_around_a_gap(
+                "I know how fix the old car.",
+                ("how", " to"),
+                ("fix", "to fix")
+            ),
+            "I know how to fix the old car."
+        );
+    }
+
+    #[test]
+    fn different_fixes_on_both_sides_of_a_space_are_both_applied() {
+        assert_eq!(
+            fixed_around_a_gap("However wee left.", ("However", ","), ("wee", "we")),
+            "However, we left."
+        );
+        assert_eq!(
+            fixed_around_a_gap("I want go home.", ("want", " to"), ("go", "drive")),
+            "I want to drive home."
         );
     }
 

@@ -44,17 +44,19 @@ pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState) -> FixAllPlan {
             reason: fix.reason.clone(),
         })
         .collect();
-    let edits: Vec<TextEdit> = fixes.into_iter().map(|fix| fix.edit).collect();
     let left = visible
         .iter()
         .filter(|visible| {
             let lint = visible.lint.span;
-            !edits.iter().any(|edit| {
-                edit.span.overlaps_with(lint)
-                    || edit.span.is_empty() && (lint.start..=lint.end).contains(&edit.span.start)
+            !fixes.iter().any(|fix| {
+                let edit = fix.edit.span;
+                fix.settles.contains(&lint)
+                    || edit.overlaps_with(lint)
+                    || edit.is_empty() && (lint.start..=lint.end).contains(&edit.start)
             })
         })
         .count();
+    let edits: Vec<TextEdit> = fixes.into_iter().map(|fix| fix.edit).collect();
 
     FixAllPlan::Ready {
         sentences: preview(text, &line_edits(text, &edits)),
@@ -262,6 +264,18 @@ mod tests {
         assert_eq!(written, "We goed home today.");
         assert_eq!(changes.len(), 1);
         assert_eq!(left, 1);
+    }
+
+    #[test]
+    fn a_missing_word_that_both_checks_insert_is_one_change() {
+        let mut local = visible("Local", 2, 6, &[]);
+        local.lint.suggestions = vec![Suggestion::InsertAfter(" to".chars().collect())];
+
+        let (written, changes, left) = fixed("I want go home.", local, &[(7, 9, "to go")]);
+
+        assert_eq!(written, "I want to go home.");
+        assert_eq!(changes, [(String::new(), "Reason for Local.".to_owned())]);
+        assert_eq!(left, 0);
     }
 
     #[test]
