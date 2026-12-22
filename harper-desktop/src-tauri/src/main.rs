@@ -153,7 +153,7 @@ pub fn run_tauri() {
             eprintln!("Harper stopped before starting checks or updates: {error}");
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("/usr/bin/osascript")
-                .args(["-e", r#"display alert "Harper could not load settings" message "Harper stopped checking and updating. Fix config.json and dictionary.txt, or copy them back from the backup (备份) you made before Harper Plus. Then open Harper again." buttons {"Quit", "Show Folder"} default button "Quit""#,
+                .args(["-e", r#"display alert "Harper could not load settings" message "Harper stopped checking and updating. Fix config.json and dictionary.txt, or copy them back from the pre-Plus backup (备份) folder that Harper saved, if it is there. Then open Harper again." buttons {"Quit", "Show Folder"} default button "Quit""#,
                        "-e", r#"if button returned of result is "Show Folder" then tell application "Finder" to open folder "harper-desktop" of (path to application support from user domain)"#])
                 .status();
             return;
