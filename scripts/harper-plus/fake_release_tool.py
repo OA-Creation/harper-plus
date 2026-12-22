@@ -46,6 +46,20 @@ def build(config):
 
 
 def github():
+    if args[0] == "api":
+        path = next(arg for arg in args if arg.startswith("repos/"))
+        if path.endswith("/merge"):
+            state["merged"] = True
+        elif "/pulls/" in path:
+            show({"state": "open", "draft": False, "base": {"ref": "master"},
+                  "head": {"sha": state["sha"]}})
+        elif "/status" in path:
+            known = state["sha"] in path
+            show({"statuses": [{"context": "macOS (local)", "state": state["macos"]}] if known else []})
+        else:
+            known = state["sha"] in path and path.endswith("&page=1")
+            show({"check_runs": state["checks"] if known else []})
+        return
     command, tag, assets = args[1], args[2], root / "assets"
     if command == "list":
         show(list(releases.values()))
@@ -54,10 +68,13 @@ def github():
     elif command == "create":
         assert tag not in releases
         releases[tag] = {"tagName": tag, "isDraft": True, "isPrerelease": False, "databaseId": 1,
-                         "targetCommitish": option("--target")}
+                         "targetCommitish": option("--target"),
+                         "body": option("--notes") if "--notes" in args else "generated"}
     elif command == "edit":
         if "--target" in args:
             releases[tag]["targetCommitish"] = option("--target")
+        if "--notes" in args:
+            releases[tag]["body"] = option("--notes")
         if "--draft=false" in args:
             releases[tag]["isDraft"] = False
             subprocess.run(["git", "--git-dir", root / "origin.git", "tag", tag,
@@ -85,6 +102,9 @@ elif name == "mac-ci-turn":
         build(args[-1])
     else:
         os.execvp(args[1], args[1:])
+elif name == "security":
+    for number, identity in enumerate(state["identities"], 1):
+        print(f'  {number}) {number:040X} "{identity}"')
 elif name == "xcrun" and args[:2] == ["notarytool", "submit"]:
     print('{"status": "Accepted", "id": "fake"}')
 elif name == "stat":

@@ -55,7 +55,22 @@ if [[ $mode == --publish ]]; then
     [[ $version == "$next" ]] || fail "Expected release version $next"
     upstream=$(git ls-remote --tags --refs upstream "refs/tags/v$version")
     [[ -z $upstream ]] || fail "Version already used by upstream"
+    notes=(--generate-notes)
+    if [[ -f docs/harper-plus/release-notes-$version.md ]]; then
+        # Drop the front matter and the title, which GitHub shows itself.
+        body=$(awk 'title; /^# / { title = 1 }' "docs/harper-plus/release-notes-$version.md")
+        [[ -n $body ]] || fail "The release notes are empty"
+        ! grep -Eq '草稿|\]\(\.' <<< "$body" || fail "The release notes are a draft or have relative links"
+        notes=(--notes "$body")
+    fi
+    scripts/harper-plus/require-checks.sh "$commit" master
 fi
+
+certificates=$(security find-identity -v -p codesigning | grep -F "\"$identity (" | awk '{print $2}' | sort -u || true)
+[[ -n $certificates ]] || fail "No valid signing certificate: $identity"
+[[ $(wc -l <<< "$certificates") -eq 1 ]] || fail "More than one signing certificate: $identity"
+xcrun notarytool history --keychain-profile moments-notary >/dev/null ||
+    fail "Cannot use the notarization profile moments-notary"
 
 unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD TAURI_SIGNING_PRIVATE_KEY_PATH
 export CARGO_TARGET_DIR="$root/harper-desktop/src-tauri/target"
@@ -119,10 +134,6 @@ python3 scripts/harper-plus/verify-release.py "$out" "$version"
 echo "Signed release files in $out"
 if [[ $mode == --publish ]]; then
     [[ $(git rev-parse HEAD) == "$commit" ]] && git diff --quiet HEAD || fail "Checkout changed during build"
-    notes=(--generate-notes)
-    if [[ $version == 3.4.1000 ]]; then
-        notes=(--notes "Harper Plus 首个 Apple Silicon 版本。支持按输入法启用检查、配置 AI 语法服务，并从本仓库接收签名更新。")
-    fi
     drafts=$(gh release list -R OA-Creation/harper-plus --limit 1000 --json tagName,isDraft \
         --jq '.[] | select(.isDraft) | .tagName')
     if grep -Fxq "$tag" <<< "$drafts"; then
@@ -130,7 +141,9 @@ if [[ $mode == --publish ]]; then
             --jq 'select(.isDraft) | .databaseId')
         [[ -n $draft ]] || fail "Expected an unpublished draft"
         echo "Resuming draft $draft for $tag"
-        gh release edit "$tag" -R OA-Creation/harper-plus --target "$commit"
+        changes=(--target "$commit")
+        [[ ${notes[0]} == --generate-notes ]] || changes+=("${notes[@]}")
+        gh release edit "$tag" -R OA-Creation/harper-plus "${changes[@]}"
     else
         gh release create "$tag" -R OA-Creation/harper-plus --target "$commit" --draft \
             --title "Harper Plus $version" "${notes[@]}"
