@@ -27,8 +27,9 @@ async function loadCurrentVersion() {
         <h1>Harper for Mac</h1>
         <p class="muted">Version {currentVersion || 'unknown'}</p>
         <p>
-          An open-source grammar checker that runs entirely on your device. No accounts, no
-          telemetry, no cloud.
+          An open-source grammar checker with rules that run on your device. When AI checking is on
+          and a key is set, sentences from the text you are editing are also sent to the AI service
+          you selected. No accounts, no telemetry.
         </p>
         <div class="actions-row center">
           <Button

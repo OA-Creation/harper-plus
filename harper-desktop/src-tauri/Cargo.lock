@@ -3833,6 +3833,7 @@ version = "3.4.0"
 dependencies = [
  "accessibility",
  "accessibility-sys",
+ "anyhow",
  "base64 0.23.1",
  "cached",
  "clap",
@@ -3848,6 +3849,7 @@ dependencies = [
  "harper-ai-client",
  "harper-core",
  "harper-dictionary-wordlist",
+ "harper-llm",
  "is-macro",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
@@ -3882,6 +3884,19 @@ dependencies = [
  "harper-core",
  "itertools 0.14.0",
  "tokio",
+]
+
+[[package]]
+name = "harper-llm"
+version = "3.4.0"
+dependencies = [
+ "anyhow",
+ "harper-core",
+ "lru",
+ "pulldown-cmark",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
