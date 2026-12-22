@@ -1,16 +1,14 @@
 use crate::windows_broker::automation_service::AutomationService;
 use crate::{
-    os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker},
+    os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker},
     rect::ActionableLint,
 };
 use cached::cached;
 use egui::Pos2;
-use harper_core::linting::Lint;
 use std::ffi::{OsString, c_void};
 use std::os::windows::ffi::OsStringExt;
 use std::process::Command;
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -44,18 +42,20 @@ impl WindowsBroker {
         }
     }
 
-    pub fn should_lint_focused_window(&mut self) -> Option<bool> {
+    /// Returns the path of the focused app, or `Some(None)` when it must not be linted now.
+    pub fn focused_app_to_lint(&mut self) -> Option<Option<String>> {
         let mut service = self.service.lock().ok()?;
         let focused_window = service.resolve_focused_window()?;
         let path = get_window_path(focused_window).ok()?;
         drop(service);
+        let path = path.to_string_lossy().into_owned();
 
-        if !(self.is_integration_enabled)(&path.to_string_lossy()) {
-            return Some(false);
+        if !(self.is_integration_enabled)(&path) {
+            return Some(None);
         }
 
         match window_is_moving(HWND(focused_window as *mut c_void)) {
-            Ok(is_moving) => Some(!is_moving),
+            Ok(is_moving) => Some((!is_moving).then_some(path)),
             Err(error) => {
                 eprintln!(
                     "Unable to determine whether the focused Windows window is moving: {error}"
@@ -84,22 +84,17 @@ impl OsBroker for WindowsBroker {
         })
     }
 
-    fn get_boxes(
-        &mut self,
-        lint_text: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
-    ) -> Option<Vec<ActionableLint>> {
-        match self.should_lint_focused_window() {
-            Some(true) => {}
-            Some(false) => return Some(Vec::new()),
-            None => return None,
-        }
+    fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
+        let Some(app_path) = self.focused_app_to_lint()? else {
+            return Some(Vec::new());
+        };
 
         let text = self.service.lock().ok()?.get_text()?;
         if text.len() > 16_000 {
             return Some(Vec::new());
         }
 
-        let lints = lint_text(&text);
+        let lints = lint_text(&app_path, &text);
         let rects = self
             .service
             .lock()

@@ -1,10 +1,8 @@
-use std::collections::BTreeMap;
-
 use egui::Pos2;
 use harper_core::Span;
 use harper_core::linting::{Lint, Suggestion};
 
-use crate::os_broker::{AccessibilityPermissionStatus, OsBroker};
+use crate::os_broker::{AccessibilityPermissionStatus, LintCallback, OsBroker};
 use crate::rect::ActionableLint;
 
 /// A broker that allows one to mock an operating system for testing or debugging purposes.
@@ -16,10 +14,7 @@ impl OsBroker for DebugBroker {
         false
     }
 
-    fn get_boxes(
-        &mut self,
-        _: &mut dyn FnMut(&str) -> BTreeMap<String, Vec<Lint>>,
-    ) -> Option<Vec<ActionableLint>> {
+    fn get_boxes(&mut self, _: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
         Some(vec![ActionableLint::new(
             crate::rect::Rect::new(100.0, 100.0, 50.0, 25.0),
             "ExampleRule".to_string(),

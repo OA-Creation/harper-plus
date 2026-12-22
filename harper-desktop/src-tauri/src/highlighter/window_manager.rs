@@ -9,6 +9,7 @@ use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 use winit::window::WindowId;
 
 use super::AddToDictionary;
+use super::CancelChecks;
 use super::DisableRule;
 use super::Error;
 use super::IgnoreLint;
@@ -64,6 +65,7 @@ pub struct WindowManager {
     rects: Vec<ActionableLint>,
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
+    cancel_checks: CancelChecks,
     ignore_lint: IgnoreLint,
     add_to_dictionary: AddToDictionary,
     disable_rule: DisableRule,
@@ -73,6 +75,8 @@ pub struct WindowManager {
 
 pub struct WindowManagerCallbacks {
     pub lint_text: LintText,
+    /// Stops background checks because no editor can be linted now.
+    pub cancel_checks: CancelChecks,
     pub ignore_lint: IgnoreLint,
     pub add_to_dictionary: AddToDictionary,
     pub disable_rule: DisableRule,
@@ -99,6 +103,7 @@ impl WindowManager {
             rects: Vec::new(),
             os_broker,
             lint_text: callbacks.lint_text,
+            cancel_checks: callbacks.cancel_checks,
             ignore_lint: callbacks.ignore_lint,
             add_to_dictionary: callbacks.add_to_dictionary,
             disable_rule: callbacks.disable_rule,
@@ -134,6 +139,7 @@ impl WindowManager {
             self.os_broker,
             WindowManagerCallbacks {
                 lint_text: self.lint_text,
+                cancel_checks: self.cancel_checks,
                 ignore_lint: self.ignore_lint,
                 add_to_dictionary: self.add_to_dictionary,
                 disable_rule: self.disable_rule,
@@ -203,6 +209,7 @@ struct WindowManagerApp {
     render_state: RenderState,
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
+    cancel_checks: CancelChecks,
     last_config_poll: Instant,
     next_os_poll: Instant,
     #[cfg(target_os = "macos")]
@@ -236,6 +243,7 @@ impl WindowManagerApp {
             ),
             os_broker,
             lint_text: callbacks.lint_text,
+            cancel_checks: callbacks.cancel_checks,
             last_config_poll: Instant::now(),
             next_os_poll: Instant::now(),
             #[cfg(target_os = "macos")]
@@ -270,7 +278,17 @@ impl WindowManagerApp {
             self.last_ax_read = Some(Instant::now());
         }
 
-        let changed = match self.os_broker.get_boxes(self.lint_text.as_mut()) {
+        let mut linted = false;
+        let boxes = self.os_broker.get_boxes(&mut |app_id, text| {
+            linted = true;
+            (self.lint_text)(app_id, text)
+        });
+        // A failed read (`None`) is transient, so background checks may continue.
+        if boxes.is_some() && !linted {
+            (self.cancel_checks)();
+        }
+
+        let changed = match boxes {
             Some(lints) => self.render_state.set_lints(lints),
             #[cfg(target_os = "macos")]
             None => {
@@ -324,6 +342,8 @@ impl WindowManagerApp {
         self.next_os_poll = Instant::now();
         if hidden {
             self.repaints.deadlines.clear();
+            // No editor is read while the overlay is hidden.
+            (self.cancel_checks)();
         }
 
         // Empty geometry also closes the popup. Do not resurrect an old selection or stale
