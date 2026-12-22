@@ -123,6 +123,11 @@ def boot():
 def install():
     guest(f'mkdir -p {config} && cd {config} && touch dictionary.txt && cat > config.json',
           json.dumps(legacy).encode())
+    # VNC screenshots time out on a black or still screen. These run only in the guest.
+    guest("defaults write com.apple.menuextra.clock ShowSeconds -bool true && "
+          "defaults -currentHost write com.apple.screensaver idleTime 0 && "
+          "{ killall ControlCenter SystemUIServer || true; "
+          "nohup caffeinate -dimsu </dev/null >/dev/null 2>&1 & }")
     with sp.Popen(["tar", "-C", str(app.parent), "-cf", "-", app.name],
                   stdout=sp.PIPE) as archive:
         sp.run(ssh + [target, "mkdir -p ~/Applications && tar -xf - -C ~/Applications"],
@@ -229,7 +234,7 @@ def control(line):
             screen.keyPress(key)
     elif op == "paste":
         guest("pbcopy", line[6:].encode())
-        screen.keyPress("meta-v")
+        screen.keyPress("alt-v")  # alt is Command in Tart's VNC
     elif op in ("local", "ai", "pinyin", "type"):
         phrase = {"local": local, "ai": original, "pinyin": "jiu'xiang'zhe'yang"}.get(op, line[5:])
         for char in phrase:
@@ -237,7 +242,7 @@ def control(line):
             time.sleep(0.06)
     elif op == "open":
         actions = {
-            "ax": "open x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+            "ax": "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'",
             "wechat": "open https://z.weixin.qq.com/",
             "text": "open -a TextEdit",
             "chrome": "open https://www.google.com/chrome/",
@@ -256,9 +261,9 @@ def control(line):
 
 def read_selection():
     guest("pbcopy", b"")
-    screen.keyPress("meta-a")
+    screen.keyPress("alt-a")
     time.sleep(0.3)
-    screen.keyPress("meta-c")
+    screen.keyPress("alt-c")
     time.sleep(0.5)
     return guest("pbpaste").decode()
 
@@ -266,7 +271,8 @@ def read_selection():
 def full():
     guest("cat >/tmp/messages.py", mock.encode())
     guest("nohup /usr/bin/python3 /tmp/messages.py </dev/null >/tmp/checks 2>/dev/null &"
-          " sleep 2; nc -z 127.0.0.1 18761")
+          " deadline=$((SECONDS + 30)); until nc -z 127.0.0.1 18761; do"
+          " [ $SECONDS -lt $deadline ] || exit 1; sleep 0.5; done", timeout=60)
     routes = {"default": "com.apple.TextEdit", "chrome": "com.google.Chrome",
               "claude": "com.anthropic.claudefordesktop", "discord": "com.hnc.Discord",
               "alternative": "com.microsoft.VSCode"}
@@ -297,13 +303,13 @@ def full():
             if not line:
                 continue
             verdict, _, note = line.partition(" ")
-            if verdict == "skip" and label in routes:
+            if verdict == "skip":
                 verdict = "未验证"
             if verdict in ("pass", "fail", "未验证") and note:
                 shot(label)
-                if label == "migration" and not migration():
+                if label == "migration" and verdict != "未验证" and not migration():
                     verdict, note = "fail", "Persisted config mismatch. " + note
-                if label == "reason":
+                if label == "reason" and verdict != "未验证":
                     checks = guest("cat /tmp/checks").splitlines()
                     if b"MATCH" not in checks or b"INVALID" in checks:
                         verdict, note = "fail", "Messages request check failed. " + note
