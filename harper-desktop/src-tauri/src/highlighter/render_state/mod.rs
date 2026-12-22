@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use egui_commonmark::CommonMarkCache;
 use harper_core::{Document, linting::LintKind};
+use harper_llm::LLM_ORIGIN_TAG;
 
 use self::{
     draw_highlight::draw_highlight,
@@ -320,6 +321,7 @@ impl RenderState {
                 ui,
                 layout,
                 &lint,
+                positioned_lint.rule_name == LLM_ORIGIN_TAG,
                 &source_text,
                 self.shown_suggestion,
                 tip_layout.as_ref(),
@@ -519,6 +521,67 @@ mod tests {
             |ui| state.render(ui, &SCREENS, window),
         );
         output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn popup_shows_the_ai_reason_as_written() {
+        let reason = "Use *their*, see [this](https://example.com).";
+        let painted = popup_text(LLM_ORIGIN_TAG, reason);
+
+        assert!(painted.contains(&reason.to_owned()), "{painted:?}");
+        assert!(painted.contains(&"AI · Grammar".to_owned()), "{painted:?}");
+        assert!(!painted.contains(&"Disable this rule".to_owned()));
+    }
+
+    #[test]
+    fn popup_keeps_harper_rules_disableable() {
+        let painted = popup_text("ExampleRule", "Use *their*.");
+
+        assert!(
+            painted.contains(&"Disable this rule".to_owned()),
+            "{painted:?}"
+        );
+        assert!(painted.contains(&"Grammar".to_owned()), "{painted:?}");
+        assert!(!painted.contains(&"Use *their*.".to_owned()));
+    }
+
+    /// The text that the popup of one lint paints.
+    fn popup_text(rule_name: &str, message: &str) -> Vec<String> {
+        fn collect(shape: &egui::Shape, texts: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(text) => texts.push(text.galley.text().to_owned()),
+                egui::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| collect(shape, texts));
+                }
+                _ => {}
+            }
+        }
+        let mut lint = lint_at(100.0);
+        lint.rule_name = rule_name.to_owned();
+        lint.lint.lint_kind = LintKind::Grammar;
+        lint.lint.message = message.to_owned();
+        let mut state = state(vec![lint]);
+        state.open_popup(Some(0), || None);
+        let context = super::super::fonts::context();
+        let mut texts = Vec::new();
+        // The first frame of a new card is a hidden sizing pass.
+        for _ in 0..3 {
+            let output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        SCREENS[0].size(),
+                    )),
+                    ..Default::default()
+                },
+                |ui| state.render(ui, &SCREENS, 0),
+            );
+            texts.clear();
+            for clipped in &output.shapes {
+                collect(&clipped.shape, &mut texts);
+            }
+        }
+        texts
     }
 
     #[test]
