@@ -432,6 +432,19 @@ fn ai_service(settings: &AiSettings) -> Result<Service, String> {
         .map_err(|_| "Enter a valid HTTPS service address or local HTTP address.".to_owned())
 }
 
+/// The saved service, if it is still the one shown where the key was typed.
+#[cfg(any(target_os = "macos", test))]
+fn ai_service_for_key(
+    settings: &AiSettings,
+    provider: AiProvider,
+    service_address: &str,
+) -> Result<Service, String> {
+    if settings.provider != provider || settings.service_address != service_address {
+        return Err("The saved AI service has changed. Reopen Settings and try again.".to_owned());
+    }
+    ai_service(settings)
+}
+
 #[tauri::command]
 async fn get_ai_settings(config: State<'_, Arc<Mutex<Config>>>) -> Result<AiSettings, String> {
     Ok(config.lock().await.ai_settings.clone())
@@ -471,10 +484,12 @@ async fn get_ai_key_configured(config: State<'_, Arc<Mutex<Config>>>) -> Result<
 #[tauri::command]
 async fn save_ai_api_key(
     api_key: String,
+    provider: AiProvider,
+    service_address: String,
     config: State<'_, Arc<Mutex<Config>>>,
 ) -> Result<(), String> {
     let settings = config.lock().await.ai_settings.clone();
-    let service = ai_service(&settings)?;
+    let service = ai_service_for_key(&settings, provider, &service_address)?;
     let key = ApiKey::new(&api_key).map_err(|_| "The API key is invalid.".to_owned())?;
     Keychain
         .write(&service, &key)
@@ -722,4 +737,27 @@ fn search_apps(
         .read()
         .map_err(|error| format!("Failed to read platform broker: {error}"))?
         .search_apps(&query)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ai_service_for_key;
+    use crate::config::{AiProvider, AiSettings};
+
+    #[test]
+    fn a_key_is_only_accepted_for_the_saved_service() {
+        let settings = AiSettings {
+            service_address: "http://127.0.0.1:8080".to_owned(),
+            ..AiSettings::default()
+        };
+        let account = |provider, address| {
+            ai_service_for_key(&settings, provider, address).map(|service| service.account())
+        };
+        assert_eq!(
+            account(AiProvider::Anthropic, "http://127.0.0.1:8080").unwrap(),
+            "anthropic:http://127.0.0.1:8080"
+        );
+        assert!(account(AiProvider::Anthropic, "https://api.anthropic.com").is_err());
+        assert!(account(AiProvider::OpenAiCompatible, "http://127.0.0.1:8080").is_err());
+    }
 }

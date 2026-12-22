@@ -227,8 +227,9 @@ async function loadDebounceMs() {
 	debounceError = '';
 
 	try {
+		const edited = String(debounceMsInput) !== String(debounceMs);
 		debounceMs = await Client.getDebounceMs();
-		debounceMsInput = String(debounceMs);
+		if (!edited) debounceMsInput = String(debounceMs);
 	} catch (error) {
 		debounceError = `Unable to load debounce delay: ${error}`;
 	} finally {

@@ -14,7 +14,7 @@ const DEFAULT_SETTINGS: AiSettings = {
 
 let visible = false;
 let settings: AiSettings = DEFAULT_SETTINGS;
-let draft: AiSettings = DEFAULT_SETTINGS;
+let draft: AiSettings = { ...DEFAULT_SETTINGS };
 let keyConfigured = false;
 let apiKey = '';
 let loading = true;
@@ -38,17 +38,22 @@ async function refresh() {
 	loading = true;
 	error = '';
 	try {
-		const [next, configured] = await Promise.all([
-			Client.getAiSettings(),
-			Client.getAiKeyConfigured(),
-		]);
-		settings = next;
-		draft = next;
-		keyConfigured = configured;
-	} catch (reason) {
-		error = `Unable to load AI settings: ${reason}`;
-	} finally {
+		settings = await Client.getAiSettings();
+		draft = { ...settings };
+		await loadKeyStatus();
 		loading = false;
+	} catch (reason) {
+		// Stay disabled: saving now would overwrite the real settings with the defaults.
+		error = `Unable to load AI settings: ${reason}`;
+	}
+}
+
+async function loadKeyStatus() {
+	keyConfigured = false;
+	try {
+		keyConfigured = await Client.getAiKeyConfigured();
+	} catch (reason) {
+		error = `Unable to read API key status: ${reason}`;
 	}
 }
 
@@ -71,9 +76,13 @@ async function persistSettings(next: AiSettings, refreshKey = false) {
 	status = '';
 	try {
 		await Client.setAiSettings(next);
+		// A key typed for the previous service must not be saved for the new one.
+		if (next.provider !== settings.provider || next.service_address !== settings.service_address) {
+			apiKey = '';
+		}
 		settings = next;
-		draft = next;
-		if (refreshKey) keyConfigured = await Client.getAiKeyConfigured();
+		draft = { ...next };
+		if (refreshKey) await loadKeyStatus();
 	} catch (reason) {
 		error = `Unable to save AI settings: ${reason}`;
 	} finally {
@@ -91,7 +100,7 @@ async function saveApiKey() {
 	error = '';
 	status = '';
 	try {
-		await Client.saveAiApiKey(apiKey);
+		await Client.saveAiApiKey(apiKey, settings);
 		apiKey = '';
 		keyConfigured = true;
 		status = 'API key saved in Harper’s keychain.';
@@ -221,13 +230,15 @@ async function checkModel() {
 			{/if}
 		</div>
 
-		{#if !loading && !keyConfigured}
+		{#if dirty}
+			<p class="result-summary" role="status">请先保存服务设置，再填写 API 密钥。</p>
+		{:else if !loading && !keyConfigured && !error}
 			<p class="result-summary" role="status">尚未配置 API 密钥。Harper 只使用本地规则。</p>
 		{/if}
-		{#if loading}
-			<p class="result-summary">Loading AI settings…</p>
-		{:else if error}
+		{#if error}
 			<p class="result-summary" role="alert">{error}</p>
+		{:else if loading}
+			<p class="result-summary">Loading AI settings…</p>
 		{:else if status}
 			<p class="result-summary" role="status">{status}</p>
 		{/if}

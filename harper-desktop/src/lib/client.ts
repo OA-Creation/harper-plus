@@ -289,8 +289,13 @@ export class Client {
 		return await invoke<boolean>('get_ai_key_configured');
 	}
 
-	static async saveAiApiKey(apiKey: string): Promise<void> {
-		await invoke('save_ai_api_key', { apiKey });
+	/** Rejected unless `service` is still the saved service, so a key never goes to another one. */
+	static async saveAiApiKey(apiKey: string, service: AiSettings): Promise<void> {
+		await invoke('save_ai_api_key', {
+			apiKey,
+			provider: service.provider,
+			serviceAddress: service.service_address,
+		});
 	}
 
 	static async deleteAiApiKey(): Promise<void> {
