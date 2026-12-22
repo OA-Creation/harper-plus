@@ -97,6 +97,11 @@ pub fn current_id(main_thread: MainThreadMarker) -> Option<String> {
     LATEST.confirm(local_id(main_thread))
 }
 
+/// Whether the watcher still reports `id`. Works on any thread.
+pub fn is_latest(id: &str) -> bool {
+    LATEST.is(id)
+}
+
 /// Keeps a watcher process running. While there is none, `current_id` returns nothing.
 pub fn start_watcher() {
     static START: Once = Once::new();
