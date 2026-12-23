@@ -420,7 +420,7 @@ pub fn run_highlighter(has_parent: bool) {
                     lint_ignored_lints.borrow().remove_ignored(lints, &doc);
                 }
 
-                debounce_state.store_lints(text, debounce_ms, &organized_lints);
+                debounce_state.store_lints(text, &organized_lints);
 
                 organized_lints
             }
@@ -755,6 +755,66 @@ mod tests {
         assert!(ai_enabled_for_app(&state, "org.example.On"));
         for app_id in ["org.example.AiOff", "org.example.Off", "org.example.New"] {
             assert!(!ai_enabled_for_app(&state, app_id), "{app_id}");
+        }
+    }
+
+    /// Unchanged text keeps its lints, so every setting that they depend on must be noticed.
+    #[test]
+    fn a_changed_setting_clears_the_lints_of_unchanged_text() {
+        type Change = fn(&mut Config);
+        // The default dialect follows the system language.
+        let new_config = || {
+            let mut config = Config::new();
+            config.dialect = harper_core::Dialect::American;
+            config
+        };
+        let base = new_config();
+        let cases: [(&str, Change); 7] = [
+            ("dictionary", |config| {
+                config
+                    .mutable_dictionary
+                    .append_word_str("exampleword", DictWordMetadata::default());
+            }),
+            ("dialect", |config| {
+                config.dialect = harper_core::Dialect::British
+            }),
+            ("rule switch", |config| {
+                config.lint_config.set_rule_enabled("SpellCheck", false);
+            }),
+            ("ignored lint", |config| config.ignored_lints.ignore_hash(1)),
+            ("input sources", |config| config.input_source_ids.clear()),
+            ("AI", |config| config.ai_settings.enabled = false),
+            ("delay", |config| config.debounce_ms = 300),
+        ];
+        let ignored_lints = Rc::new(RefCell::new(base.ignored_lints.clone()));
+        let snapshot = Rc::new(RefCell::new(new_config()));
+        let dictionary = Rc::new(RefCell::new(base.create_dictionary()));
+        let integrations = Arc::new(StdMutex::new(IntegrationState {
+            integrations: Vec::new(),
+            auto_enable_new_apps: true,
+        }));
+        let debounce_ms = Rc::new(RefCell::new(0));
+        let linter = Rc::new(RefCell::new(base.create_linter()));
+        let apply = |config: Config| {
+            apply_highlighter_config(
+                config,
+                &ignored_lints,
+                &snapshot,
+                &dictionary,
+                &integrations,
+                &debounce_ms,
+                &linter,
+            )
+        };
+        for (name, change) in cases {
+            let changed = || {
+                let mut config = new_config();
+                change(&mut config);
+                config
+            };
+            assert!(apply(changed()), "{name}");
+            assert!(!apply(changed()), "{name} did not change again");
+            apply(new_config());
         }
     }
 }
