@@ -444,7 +444,6 @@ function settingsValueToDialect(value: string): Dialect {
 
         <InputSources />
 
-
         <div class="stanza">
           <div class="eyebrow">{$t('Writing')}</div>
           <p class="section-copy">

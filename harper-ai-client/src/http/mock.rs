@@ -463,3 +463,29 @@ fn a_local_server_is_not_reached_through_a_proxy() {
     let output = String::from_utf8_lossy(&output.stdout);
     assert!(output.contains("1 passed"), "{output}");
 }
+
+#[tokio::test]
+async fn redirects_are_not_followed() {
+    for provider in PROVIDERS {
+        for status in [307, 308] {
+            let (listener, service) = listen(provider).await;
+            let (other, target) = listen(provider).await;
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_request(&mut socket).await.unwrap();
+                let response = format!(
+                    "HTTP/1.1 {status} Mock\r\nLocation: {}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    target.base
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let client = client(service);
+            tokio::select! {
+                result = client.complete("s", "u") => {
+                    assert_eq!(result.unwrap_err().kind, Failure::Request);
+                }
+                _ = other.accept() => panic!("followed a redirect"),
+            }
+        }
+    }
+}
