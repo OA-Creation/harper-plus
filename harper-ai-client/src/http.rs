@@ -85,11 +85,18 @@ pub struct AiClient {
     level: Option<String>,
 }
 
-fn http_client() -> Result<&'static Client, Failure> {
-    static CLIENT: OnceLock<Result<Client, Failure>> = OnceLock::new();
-    CLIENT
+/// A service on this computer gets requests directly, because a proxy could be on another one.
+fn http_client(service: &Service) -> Result<&'static Client, Failure> {
+    static LOCAL: OnceLock<Result<Client, Failure>> = OnceLock::new();
+    static REMOTE: OnceLock<Result<Client, Failure>> = OnceLock::new();
+    let (client, builder) = if service.is_local() {
+        (&LOCAL, Client::builder().no_proxy())
+    } else {
+        (&REMOTE, Client::builder())
+    };
+    client
         .get_or_init(|| {
-            Client::builder()
+            builder
                 .connect_timeout(Duration::from_secs(15))
                 .pool_idle_timeout(Duration::from_secs(90))
                 .tcp_keepalive(Duration::from_secs(30))

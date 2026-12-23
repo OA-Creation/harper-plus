@@ -5,6 +5,7 @@ import { t, uiLanguage } from '$lib/i18n';
 import SettingsSidebar from './SettingsSidebar.svelte';
 import './settings.css';
 import AboutPage from './pages/AboutPage.svelte';
+import AiCheckingPage from './pages/AiCheckingPage.svelte';
 import DictionaryPage from './pages/DictionaryPage.svelte';
 import GeneralPage from './pages/GeneralPage.svelte';
 import GettingStartedPage from './pages/GettingStartedPage.svelte';
@@ -23,6 +24,7 @@ let onboardingError = '';
 
 const titleMap: Record<SectionId, string> = {
 	general: 'General',
+	ai: 'AI checking',
 	writing: 'Writing',
 	dictionary: 'Dictionary',
 	shortcuts: 'Shortcuts',
@@ -92,6 +94,8 @@ $: if (contentEl && active) {
     <main bind:this={contentEl} class="content" aria-label={title}>
       {#if active === "general"}
         <GeneralPage onRestartOnboarding={restartOnboarding} />
+      {:else if active === "ai"}
+        <AiCheckingPage />
       {:else if active === "writing"}
         <WritingPage />
       {:else if active === "dictionary"}

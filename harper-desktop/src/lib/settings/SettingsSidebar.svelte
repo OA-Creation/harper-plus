@@ -8,12 +8,14 @@ import {
 	KeyIcon,
 	PackageIcon,
 	QuillIcon,
+	SparkleIcon,
 } from 'components';
 import { t } from '$lib/i18n';
 import { FOOTER_NAV_ITEMS, MAIN_NAV_ITEMS, type SectionId } from './settings-data';
 
 const SECTION_ICONS: Record<SectionId, typeof GearIcon> = {
 	general: GearIcon,
+	ai: SparkleIcon,
 	writing: QuillIcon,
 	dictionary: BookIcon,
 	shortcuts: KeyIcon,

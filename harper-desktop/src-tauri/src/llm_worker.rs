@@ -393,6 +393,7 @@ impl LlmTransport for AiTransport {
 }
 
 /// Builds a client for the selected service. Its key is read in the background for each request.
+/// Without a key, only a service on this computer gets requests.
 pub fn platform_transport() -> impl Fn(&AiSettings) -> Option<AiTransport> {
     let keys = platform_key_store();
     move |settings| {
@@ -402,6 +403,7 @@ pub fn platform_transport() -> impl Fn(&AiSettings) -> Option<AiTransport> {
         };
         let service = Service::new(provider, &settings.service_address).ok()?;
         let client = AiClient::new(service, settings.model.clone(), keys.clone()?)
+            .key_optional()
             .with_level(settings.level.clone());
         Some(AiTransport(client))
     }

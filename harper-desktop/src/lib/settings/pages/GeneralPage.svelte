@@ -4,7 +4,6 @@ import type { Dialect } from 'harper.js';
 import { onMount } from 'svelte';
 import { Client } from '$lib/client';
 import { t, uiLanguage } from '$lib/i18n';
-import AiSettingsSection from '../components/AiSettingsSection.svelte';
 import InputSources from '../components/InputSources.svelte';
 import UiLanguageSection from '../components/UiLanguageSection.svelte';
 import { DIALECT_OPTIONS } from '../settings-data';
@@ -444,8 +443,6 @@ function settingsValueToDialect(value: string): Dialect {
         <div class="divider"></div>
 
         <InputSources />
-
-        <AiSettingsSection />
 
         <div class="stanza">
           <div class="eyebrow">{$t('Writing')}</div>

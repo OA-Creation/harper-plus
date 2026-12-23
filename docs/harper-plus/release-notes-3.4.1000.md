@@ -18,7 +18,7 @@ Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper
 - **127 条常见的自带规则配了一句中文说明。** 其余规则只有英文。
 - **界面可以选中文或英文。** 在“通用”页最上面切换。第一次打开时，系统首选语言是中文就显示中文，否则显示英文。规则名称仍是英文。
 - **单独的“AI 检查”页。** 列出了 Anthropic、OpenAI、DeepSeek、Ollama 和 LM Studio，也能填自己的服务。能获取模型列表，模型支持时可以选推理强度。“测试”按钮只发一句示例英文。
-- **可以用在这台 Mac 上运行的模型**（Ollama、LM Studio），不需要密钥。
+- **可以用在这台 Mac 上运行的模型**（Ollama、LM Studio 等），不需要密钥。
 - **一次全部修改（Fix all）。** 先给你看预览，你确认后才改。
 - **每个应用单独开关 AI。**
 - **跳过密码框。**

@@ -40,7 +40,7 @@ description: 从官方 Harper 换成 Harper Plus for Mac 的步骤，设置和�
    - “通用”（`General`）页：“英语类型”（`English dialect`）和原来一样。“等待时间”（`Debounce delay`）在这一页最底下，也和原来一样。
    - “通用”页的“输入法”（`Input sources`）：勾上你打英文用的那个。
    - “应用”（`Integrations`）页：应用列表没有少。Chrome、Claude、VS Code 这类应用如果原来不在列表里，要自己添加。
-8. 要用 AI 时，在“AI 检查”（`AI checking`）页选服务，填密钥，再选模型。在这台 Mac 上运行的服务（Ollama、LM Studio）不用密钥。不想发送内容的应用，在“应用”页关掉它的 AI 开关。
+8. 要用 AI 时，在“AI 检查”（`AI checking`）页选服务，填密钥，再选模型。在这台 Mac 上运行的服务（Ollama、LM Studio 等）不用密钥。不想发送内容的应用，在“应用”页关掉它的 AI 开关。
 
 Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dictionary.txt` 复制到设置文件夹里的 `pre-Plus` 子文件夹。它只建一次，以后不更新。
 
@@ -48,7 +48,7 @@ Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dic
 
 ## 退回官方版
 
-1. 以后不再用 AI 的话，先在 Harper Plus 的“AI 检查”页点密钥旁边的“删除”（`Delete`）。每个服务的密钥分开存，用过几个就删几个。
+1. 以后不再用 AI 的话，先在 Harper Plus 的“AI 检查”页点密钥旁边的“删除”（`Delete`）。每个服务的密钥分开存，用过几个就逐个选中、逐个删。
 2. 开着“登录时启动 Harper”（`Launch Harper at startup`）的话，先关掉。退出 Harper Plus，把 `/Applications/Harper Plus for Mac.app` 移到废纸篓。
 3. 解开 `~/Harper-official-backup.zip`，把里面的 `Harper.app` 放回“应用程序”。
 4. 设置可以二选一：
