@@ -4,11 +4,11 @@
 
 use crate::commands::ai_service_at;
 use crate::config::AiProvider;
-use crate::llm_worker::{AiTransport, platform_key_store};
-use harper_ai_client::{AiClient, Failure, KeyStore, Service};
+use crate::llm_worker::platform_key_store;
+use harper_ai_client::{AiClient, Failure, KeyStore, Service, Transport};
 use harper_core::Dialect;
-use harper_llm::{LlmChecker, LlmConfig};
-use std::{sync::Arc, time::Instant};
+use harper_llm::{LlmChecker, LlmConfig, LlmTransport};
+use std::sync::Arc;
 
 const SAMPLE: &str = "She go to school every day.";
 
@@ -110,20 +110,25 @@ async fn list_models(service: Service, keys: Arc<dyn KeyStore>) -> Result<Vec<Ai
         .collect())
 }
 
+struct TestTransport<'a>(&'a AiClient);
+
+impl LlmTransport for TestTransport<'_> {
+    async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
+        Ok(self.0.complete(system, user).await?)
+    }
+}
+
 async fn test_model(
     service: Service,
     model: String,
     level: Option<String>,
     keys: Arc<dyn KeyStore>,
 ) -> Result<AiTestResult, AiFailure> {
-    let client = || {
-        AiClient::new(service.clone(), model.clone(), keys.clone())
-            .key_optional()
-            .with_level(level.clone())
-    };
-    let start = Instant::now();
+    let client = AiClient::new(service, model, keys)
+        .key_optional()
+        .with_level(level);
     LlmChecker::new(
-        AiTransport(client()),
+        TestTransport(&client),
         LlmConfig::default(),
         Dialect::American,
     )
@@ -135,8 +140,8 @@ async fn test_model(
             .map_or(AiFailure::Response, |error| error.kind.into())
     })?;
     Ok(AiTestResult {
-        milliseconds: start.elapsed().as_millis() as u64,
-        level_rejected: client().level_rejected().await,
+        milliseconds: client.request_time().as_millis() as u64,
+        level_rejected: client.level_rejected().await,
     })
 }
 
@@ -144,7 +149,7 @@ async fn test_model(
 mod tests {
     use super::*;
     use harper_ai_client::{ApiKey, StoreError};
-    use std::sync::Mutex;
+    use std::{sync::Mutex, time::Duration};
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
@@ -154,6 +159,22 @@ mod tests {
 
     impl KeyStore for NoKeys {
         fn read(&self, _: &Service) -> Result<Option<ApiKey>, StoreError> {
+            Ok(None)
+        }
+        fn write(&self, _: &Service, _: &ApiKey) -> Result<(), StoreError> {
+            Err(StoreError::Unavailable)
+        }
+        fn delete(&self, _: &Service) -> Result<(), StoreError> {
+            Err(StoreError::Unavailable)
+        }
+    }
+
+    /// Waits, as a keychain does while it asks for the password.
+    struct SlowKeys;
+
+    impl KeyStore for SlowKeys {
+        fn read(&self, _: &Service) -> Result<Option<ApiKey>, StoreError> {
+            std::thread::sleep(Duration::from_secs(1));
             Ok(None)
         }
         fn write(&self, _: &Service, _: &ApiKey) -> Result<(), StoreError> {
@@ -188,6 +209,7 @@ mod tests {
                     }
                 };
                 seen.lock().unwrap().push(request);
+                tokio::time::sleep(Duration::from_millis(20)).await;
                 let body = body.to_string();
                 let answer = format!(
                     "HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -234,6 +256,14 @@ mod tests {
         let (result, requests) = test(answers, Some("high")).await;
         assert!(result.unwrap().level_rejected);
         assert!(!requests[1].contains("reasoning_effort"));
+    }
+
+    #[tokio::test]
+    async fn a_test_does_not_time_the_key() {
+        let (service, _) = serve(vec![answer(r#"{"fixes":[]}"#)]).await;
+        let result = test_model(service, "writer".to_owned(), None, Arc::new(SlowKeys)).await;
+        let milliseconds = result.unwrap().milliseconds;
+        assert!((20..1000).contains(&milliseconds), "{milliseconds}");
     }
 
     #[tokio::test]

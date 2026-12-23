@@ -13,8 +13,8 @@ use reqwest::{Client, RequestBuilder, header::HeaderValue};
 use serde_json::{Value, json};
 use std::{
     fmt,
-    sync::{Arc, OnceLock},
-    time::Duration,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +83,7 @@ pub struct AiClient {
     timeout: Duration,
     key_optional: bool,
     level: Option<String>,
+    request_time: Mutex<Duration>,
 }
 
 /// A service on this computer gets requests directly, because a proxy could be on another one.
@@ -157,7 +158,13 @@ impl AiClient {
             timeout: Duration::from_secs(60),
             key_optional: false,
             level: None,
+            request_time: Mutex::default(),
         }
+    }
+
+    /// How long the last answered request of this client took, without reading the key.
+    pub fn request_time(&self) -> Duration {
+        *self.request_time.lock().unwrap()
     }
 
     /// Asks the model to think at this level. Without a level, the service uses its default.
@@ -260,9 +267,9 @@ impl AiClient {
                 Failure::Offline
             }
         };
-        let mut response = self
-            .authorize(request)
-            .await?
+        let request = self.authorize(request).await?;
+        let start = Instant::now();
+        let mut response = request
             .timeout(self.timeout)
             .send()
             .await
@@ -296,7 +303,9 @@ impl AiClient {
             }
             bytes.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&bytes).map_err(|_| Failure::Response)
+        let value = serde_json::from_slice(&bytes).map_err(|_| Failure::Response)?;
+        *self.request_time.lock().unwrap() = start.elapsed();
+        Ok(value)
     }
 
     fn parse(&self, value: &Value) -> Result<String, Failure> {

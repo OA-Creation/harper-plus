@@ -387,6 +387,24 @@ async fn every_rejected_level_is_remembered() {
 }
 
 #[tokio::test]
+async fn each_client_times_its_own_requests() {
+    let (listener, service) = listen(Provider::Anthropic).await;
+    let (first, second) = (client(service.clone()), client(service));
+    tokio::spawn(async move {
+        for delay in [300, 0] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            read_request(&mut socket).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+            reply(&mut socket, 200, &answer()).await;
+        }
+    });
+    let (slow, fast) = tokio::join!(first.complete("s", "u"), second.complete("s", "u"));
+    assert!(slow.is_ok() && fast.is_ok());
+    assert!(first.request_time() >= Duration::from_millis(300));
+    assert!(second.request_time() < Duration::from_millis(300));
+}
+
+#[tokio::test]
 async fn other_errors_keep_the_level() {
     let (client, requests) = mock_all(
         Provider::Anthropic,
