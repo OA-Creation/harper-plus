@@ -358,7 +358,38 @@ fn explained_fixes(
                 why,
             }
         })
-        .collect()
+        .fold(Vec::new(), |mut fixes: Vec<SentenceFix>, fix| {
+            match fixes.last_mut() {
+                // Text inserted before and after one word: both fixes replace that word.
+                Some(last) if (last.start, last.end) == (fix.start, fix.end) => {
+                    let word: String = original_chars[fix.start..fix.end].iter().collect();
+                    let after = fix.replacement.strip_prefix(&word).unwrap_or_default();
+                    last.replacement.push_str(after);
+                    last.why = join_reasons(&last.why, &fix.why);
+                }
+                _ => fixes.push(fix),
+            }
+            fixes
+        })
+}
+
+/// Joins two reasons that can each have a Chinese line. Without one of them, the fix counts as
+/// unexplained.
+fn join_reasons(first: &str, second: &str) -> String {
+    if first == second {
+        return first.to_owned();
+    }
+    if [first, second]
+        .iter()
+        .any(|why| why.is_empty() || says_no_error(why))
+    {
+        return String::new();
+    }
+    let (first, first_zh) = first.split_once('\n').unwrap_or((first, ""));
+    let (second, second_zh) = second.split_once('\n').unwrap_or((second, ""));
+    format!("{first} {second}\n{first_zh}{second_zh}")
+        .trim_end()
+        .to_owned()
 }
 
 fn non_empty_or(value: &str, fallback: &str) -> String {
@@ -828,5 +859,39 @@ mod tests {
             };
             assert_eq!(apply_fixes(original, &fixes), expected);
         }
+    }
+
+    #[test]
+    fn insertions_before_and_after_one_word_are_one_fix() {
+        let check = |sentence: &str, text: &str, changes: Value| {
+            let fix = serde_json::from_value(json!({"id": 1, "text": text, "changes": changes}));
+            evaluate(sentence, &mask(sentence), &fix.unwrap(), 1.0)
+        };
+        let sentence = "We read book but they left.";
+        let text = "We read a book, but they left.";
+        let article = json!({"old": "book", "new": "a book", "why": "One book.", "zh": "缺冠词。"});
+        let comma = json!({"old": "book", "new": "book,", "why": "Two clauses.", "zh": "缺逗号。"});
+
+        let outcome = check(sentence, text, json!([article, comma]));
+        assert_eq!(apply(sentence, &outcome), text);
+        let Outcome::Fixed(fixes) = outcome else {
+            panic!("not fixed");
+        };
+        assert_eq!(fixes.len(), 1);
+        assert_eq!((fixes[0].start, fixes[0].end), (8, 12));
+        assert_eq!(fixes[0].replacement, "a book,");
+        assert_eq!(fixes[0].why, "One book. Two clauses.\n缺冠词。缺逗号。");
+
+        let outcome = check(sentence, text, json!([article]));
+        assert_eq!(outcome, Outcome::Rejected(Rejection::MissingReason));
+
+        let brackets = json!([{"old": "cat", "new": "(cat)", "why": "An aside."}]);
+        let Outcome::Fixed(fixes) = check("I like cat a lot.", "I like (cat) a lot.", brackets)
+        else {
+            panic!("not fixed");
+        };
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(fixes[0].replacement, "(cat)");
+        assert_eq!(fixes[0].why, "An aside.");
     }
 }
