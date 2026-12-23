@@ -126,7 +126,7 @@ mod tests {
     fn system_prompt_example_has_chinese_only_in_reasons() {
         let prompt = system_prompt(Dialect::American);
         let (_, example) = prompt.split_once("Example output:\n").unwrap();
-        let fixes = crate::response::parse_fixes(example).unwrap();
+        let fixes = crate::response::parse_answer(example).unwrap().fixes;
 
         let has_chinese = |text: &str| text.chars().any(|c| ('一'..='鿿').contains(&c));
         assert!(fixes.iter().all(|fix| !has_chinese(&fix.text)));

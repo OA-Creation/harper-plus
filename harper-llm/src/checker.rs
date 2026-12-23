@@ -1,7 +1,7 @@
 //! Sentence selection, batching, caching and conversion to Harper lints.
 use crate::LlmConfig;
 use crate::check::{Outcome, apply_fixes, combine, interpret, prepare};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use harper_core::linting::{Lint, LintKind, Suggestion};
 use harper_core::{Dialect, Document, Span, Token, TokenStringExt};
 use lru::LruCache;
@@ -74,13 +74,21 @@ impl<T: LlmTransport> LlmChecker<T> {
 
     /// Pass the missing texts from lookup. Dropping this future leaves
     /// unfinished batches eligible for a later request.
+    /// It fails after the last batch when an answer stopped early. The sentences
+    /// without an answer then stay missing.
     pub async fn check_missing(&mut self, missing: Vec<String>) -> Result<()> {
+        let mut cut_off = false;
         for batch in batches(&self.config, missing) {
             let outcomes = self.check_batch(&batch).await?;
             for (text, outcome) in batch.into_iter().zip(outcomes) {
-                self.cache.put(text, outcome);
+                if outcome == Outcome::Unanswered {
+                    cut_off = true;
+                } else {
+                    self.cache.put(text, outcome);
+                }
             }
         }
+        ensure!(!cut_off, "The LLM answer stopped early.");
         Ok(())
     }
 
@@ -348,7 +356,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
-    struct Fake(Mutex<VecDeque<&'static str>>);
+    struct Fake(Mutex<VecDeque<String>>);
     impl LlmTransport for Fake {
         async fn complete(&self, system: &str, user: &str) -> Result<String> {
             assert!(system.contains("each separate change"));
@@ -358,8 +366,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .pop_front()
-                .expect("unexpected request")
-                .to_owned())
+                .expect("unexpected request"))
         }
     }
 
@@ -443,7 +450,7 @@ mod tests {
 
     #[tokio::test]
     async fn retries_parse_errors_and_reuses_one_result_at_multiple_offsets() {
-        let fake = Fake(Mutex::new(["", PAST].into()));
+        let fake = Fake(Mutex::new(["", PAST].map(str::to_owned).into()));
         let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
         let doc = Document::new_plain_english_curated(
             "Yesterday we go to the office. Yesterday we go to the office.",
@@ -467,12 +474,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sentences_after_a_cut_off_answer_stay_missing() {
+        let cut = format!(
+            r#"{},{{"id":2,"text":"Today they"#,
+            PAST.strip_suffix("]}").unwrap()
+        );
+        let doc = Document::new_plain_english_curated(
+            "Yesterday we go to the office. Today they goes to the office. We like the office.",
+        );
+        let first = "Yesterday we go to the office.";
+        let second = "Today they goes to the office.";
+        for (answer, lints, still_missing) in [
+            (cut.as_str(), 1, vec![second]),
+            (&cut[..30], 0, vec![first, second]),
+        ] {
+            let answers = [answer.to_owned(), r#"{"fixes":[]}"#.to_owned()];
+            let fake = Fake(Mutex::new(answers.into()));
+            let config = LlmConfig {
+                batch_size: 2,
+                ..Default::default()
+            };
+            let mut checker = LlmChecker::new(fake, config, Dialect::American);
+            let missing = checker.lookup(&doc).missing;
+            assert_eq!(missing.len(), 3);
+            assert!(checker.check_missing(missing).await.is_err());
+            let result = checker.lookup(&doc);
+            assert_eq!(result.lints.len(), lints);
+            assert_eq!(result.missing, still_missing);
+        }
+    }
+
+    #[tokio::test]
     async fn optional_retry_resolves_an_echo() {
         let fake = Fake(Mutex::new(
             [
                 r#"{"fixes":[{"id":1,"text":"Yesterday we go to the office."}]}"#,
                 PAST,
             ]
+            .map(str::to_owned)
             .into(),
         ));
         let checker = LlmChecker::new(
@@ -495,7 +534,7 @@ mod tests {
         let fake = Fake(Mutex::new([
             r#"{"fixes":[{"id":1,"text":"We were ready and she go home.","why":"Plural subject."}]}"#,
             r#"{"fixes":[{"id":1,"text":"We were ready and she went home.","why":"Past tense."}]}"#
-        ].into()));
+        ].map(str::to_owned).into()));
         let checker = LlmChecker::new(
             fake,
             LlmConfig {
