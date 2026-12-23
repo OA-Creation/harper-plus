@@ -9,6 +9,7 @@ use std::{
 struct Pending {
     deadline: Instant,
     next: Instant,
+    optional: bool,
     step: Box<dyn FnMut() -> TextResult<bool>>,
 }
 
@@ -27,6 +28,23 @@ pub fn schedule(
     deadline: Instant,
     step: impl FnMut() -> TextResult<bool> + 'static,
 ) -> TextResult<()> {
+    schedule_step(deadline, false, step)
+}
+
+/// For a step after a confirmed write. It is dropped when it fails, times out or is paused,
+/// because the write itself did not fail.
+pub fn schedule_optional(
+    deadline: Instant,
+    step: impl FnMut() -> TextResult<bool> + 'static,
+) -> TextResult<()> {
+    schedule_step(deadline, true, step)
+}
+
+fn schedule_step(
+    deadline: Instant,
+    optional: bool,
+    step: impl FnMut() -> TextResult<bool> + 'static,
+) -> TextResult<()> {
     WRITE.with_borrow_mut(|slot| {
         if slot.is_some() {
             return Err("another edit is pending".into());
@@ -34,6 +52,7 @@ pub fn schedule(
         *slot = Some(Pending {
             deadline,
             next: Instant::now(),
+            optional,
             step: Box::new(step),
         });
         Ok(())
@@ -64,9 +83,19 @@ pub fn next_write() -> Option<Instant> {
 }
 
 pub fn poll_write(allowed: bool) -> TextResult<()> {
-    let Some(mut pending) = WRITE.take() else {
+    let Some(pending) = WRITE.take() else {
         return Ok(());
     };
+    let optional = pending.optional;
+    let result = advance(pending, allowed);
+    if optional && let Err(error) = result {
+        eprintln!("Unable to finish after a suggestion: {error}");
+        return Ok(());
+    }
+    result
+}
+
+fn advance(mut pending: Pending, allowed: bool) -> TextResult<()> {
     if !allowed {
         return Err("checking paused".into());
     }

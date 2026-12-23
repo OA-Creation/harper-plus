@@ -633,7 +633,7 @@ fn the_caret_stays_when_the_user_or_the_app_changes_something_first() {
         let typed = ops.iter().position(|op| *op == Op::Write).unwrap();
         let last = ops.iter().rposition(|op| *op == Op::Select).unwrap();
         assert!(last > typed);
-        assert!(ops[..last].ends_with(&[Op::Range, Op::Focus, Op::Guard]));
+        assert!(ops[..last].ends_with(&[Op::Focus, Op::Range, Op::Guard]));
         for (change, sees) in [
             (Change::TypeKey, Op::Guard),
             (Change::PressShortcut, Op::Guard),
@@ -654,11 +654,34 @@ fn the_caret_stays_when_the_user_or_the_app_changes_something_first() {
     }
 }
 
+#[test]
+fn a_click_after_the_last_focus_check_keeps_the_new_caret() {
+    let fixes = edits(TEXT, &[("teh", "the the")]);
+    let start = |change| {
+        Fake::with(TEXT, |app| {
+            app.selection = (24, 24);
+            app.change = change;
+        })
+    };
+    let clean = start(None);
+    write(&clean, Path::Native, &fixes).unwrap();
+    let ops = clean.0.borrow().ops.clone();
+    let focus = ops.iter().rposition(|op| *op == Op::Focus).unwrap();
+    let app = start(Some((focus + 1, Change::MoveCaret)));
+    write(&app, Path::Native, &fixes).unwrap();
+    assert_eq!(app.0.borrow().selection, (2, 2));
+}
+
 /// The text is already fixed, so the user must not see a warning.
 #[test]
 fn a_caret_that_cannot_return_is_not_a_failed_write() {
     let fixes = edits(TEXT, &[("teh", "the the")]);
-    for change in [Change::TypeKey, Change::FocusOther, Change::MoveCaret] {
+    for change in [
+        None,
+        Some(Change::TypeKey),
+        Some(Change::FocusOther),
+        Some(Change::MoveCaret),
+    ] {
         let app = Fake::with(TEXT, |app| app.selection = (24, 24));
         click(&app, Path::Native, TEXT, fixes.clone());
         while app.0.borrow().text() == TEXT {
@@ -667,7 +690,16 @@ fn a_caret_that_cannot_return_is_not_a_failed_write() {
         }
         poll_write(true).unwrap();
         assert!(next_write().is_some());
-        app.0.borrow_mut().apply(change);
-        finish(&app).unwrap();
+        let calls = app.0.borrow().ops.len();
+        if let Some(change) = change {
+            app.0.borrow_mut().apply(change);
+            finish(&app).unwrap();
+        } else {
+            // Checking is paused, for example by another input source.
+            poll_write(false).unwrap();
+            assert_eq!(app.0.borrow().ops.len(), calls);
+        }
+        assert!(next_write().is_none());
+        assert!(!app.0.borrow().ops[calls..].contains(&Op::Select));
     }
 }

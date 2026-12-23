@@ -90,19 +90,13 @@ fn edit_suggestion(edit: &TextEdit) -> Suggestion {
     }
 }
 
-/// The suggestion is already in the text, so a caret that cannot move is not a failed write.
 fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<bool> {
     if caret.now != caret.home {
         let target = target.clone();
         let text = text.to_owned();
-        let give_up = Instant::now() + Duration::from_millis(200);
-        // The later deadline lets this step give up by itself, without a warning.
-        super::pending::schedule(give_up + Duration::from_secs(1), move || {
-            let moved = move_caret_home(&target, &text, caret).unwrap_or_else(|error| {
-                eprintln!("Unable to return the caret: {error}");
-                true
-            });
-            Ok(moved || Instant::now() >= give_up)
+        let deadline = Instant::now() + Duration::from_millis(200);
+        super::pending::schedule_optional(deadline, move || {
+            move_caret_home(&target, &text, caret)
         })?;
     }
     Ok(true)
@@ -111,10 +105,11 @@ fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<b
 fn move_caret_home(target: &impl Editor, text: &str, caret: Caret) -> TextResult<bool> {
     let _timeout = target.limit_wait()?;
     verify(target, text)?;
+    target.check_focus()?;
+    // The guard does not see mouse clicks, so look at the caret after the slower focus check.
     if target.selected_range()? != caret.now {
         return Ok(false);
     }
-    target.check_focus()?;
     target.check_guard()?;
     target.set_selected_range(caret.home)?;
     Ok(true)
