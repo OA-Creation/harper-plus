@@ -420,7 +420,7 @@ pub fn run_highlighter(has_parent: bool) {
                     lint_ignored_lints.borrow().remove_ignored(lints, &doc);
                 }
 
-                debounce_state.store_lints(text, debounce_ms, &organized_lints);
+                debounce_state.store_lints(text, &organized_lints);
 
                 organized_lints
             }
