@@ -1,4 +1,4 @@
-use super::chromium::{apply_native_edit, apply_native_edits};
+use super::chromium::{apply_native_edits, apply_native_suggestion};
 use super::discord::discord_range;
 use super::pending::{next_write, poll_write, schedule_write};
 use super::replace::{replace_edit, replace_edits};
@@ -332,7 +332,7 @@ fn single_suggestions_change_only_their_span() {
             let suggestion = suggestion.clone();
             schedule_write(app.clone(), move |target| {
                 if native {
-                    apply_native_edit(target, text, span, &suggestion, None, Ok, |_, _| Ok(true))
+                    apply_native_suggestion(target, text, span, &suggestion, |_, _, _, _, r| Ok(r))
                 } else {
                     replace_edit(target, text, span, &suggestion)
                 }
@@ -571,5 +571,135 @@ fn a_cancelled_write_restores_only_its_own_selection_in_the_same_editor() {
             }
         }
         assert!(cancelled > 0, "{change:?}");
+    }
+}
+
+fn selection_after(path: Path, text: &str, selection: (usize, usize), fixes: &[TextEdit]) -> App {
+    let app = Fake::with(text, |app| {
+        app.selection = selection;
+        app.hides_newlines = path == Path::Discord;
+        app.late_selection = Some([selection; 2]);
+    });
+    write(&app, path, fixes).unwrap();
+    app.0.take()
+}
+
+#[test]
+fn the_caret_returns_to_where_the_user_had_it() {
+    // UTF-16 offsets: "teh" is 3..6, "recieve" is 14..21, and the text ends at 24.
+    let one = edits(TEXT, &[("teh", "the the")]);
+    let two = two_fixes();
+    for path in TYPED {
+        for (fixes, before, after) in [
+            (&one, (24, 24), (28, 28)),
+            (&one, (0, 0), (0, 0)),
+            (&one, (3, 3), (3, 3)),
+            (&one, (4, 4), (10, 10)),
+            (&one, (6, 6), (10, 10)),
+            (&one, (7, 10), (11, 14)),
+            (&two, (24, 24), (45, 45)),
+            (&two, (8, 8), (8, 8)),
+            (&two, (0, 24), (0, 45)),
+        ] {
+            let app = selection_after(path, TEXT, before, fixes);
+            assert_eq!(app.selection, after, "{path:?} from {before:?}");
+        }
+    }
+    let text = "hi\n😃\nteh cat";
+    let app = selection_after(
+        Path::Discord,
+        text,
+        (11, 11),
+        &edits(text, &[("teh", "them")]),
+    );
+    assert_eq!(app.text(), "hi\n😃\nthem cat");
+    assert_eq!(app.selection, (12, 12));
+}
+
+#[test]
+fn the_caret_stays_when_the_user_or_the_app_changes_something_first() {
+    let end = (24, 24);
+    let fixes = edits(TEXT, &[("teh", "the the")]);
+    for path in TYPED {
+        let start = |change| {
+            Fake::with(TEXT, |app| {
+                app.selection = end;
+                app.change = change;
+            })
+        };
+        let clean = start(None);
+        write(&clean, path, &fixes).unwrap();
+        let ops = clean.0.borrow().ops.clone();
+        let typed = ops.iter().position(|op| *op == Op::Write).unwrap();
+        let last = ops.iter().rposition(|op| *op == Op::Select).unwrap();
+        assert!(last > typed);
+        assert!(ops[..last].ends_with(&[Op::Focus, Op::Range, Op::Guard]));
+        for (change, sees) in [
+            (Change::TypeKey, Op::Guard),
+            (Change::PressShortcut, Op::Guard),
+            (Change::FocusOther, Op::Focus),
+            (Change::BecomePassword, Op::Focus),
+            (Change::MoveCaret, Op::Range),
+            (Change::EditText, Op::Read),
+        ] {
+            for at in typed + 1..last {
+                let app = start(Some((at, change)));
+                let _ = write(&app, path, &fixes);
+                let app = app.0.borrow();
+                let seen = ops[at..last].contains(&sees);
+                let moved = app.ops[typed..].contains(&Op::Select);
+                assert_eq!(moved, !seen, "{path:?} {change:?} before call {at}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_click_after_the_last_focus_check_keeps_the_new_caret() {
+    let fixes = edits(TEXT, &[("teh", "the the")]);
+    let start = |change| {
+        Fake::with(TEXT, |app| {
+            app.selection = (24, 24);
+            app.change = change;
+        })
+    };
+    let clean = start(None);
+    write(&clean, Path::Native, &fixes).unwrap();
+    let ops = clean.0.borrow().ops.clone();
+    let focus = ops.iter().rposition(|op| *op == Op::Focus).unwrap();
+    let app = start(Some((focus + 1, Change::MoveCaret)));
+    write(&app, Path::Native, &fixes).unwrap();
+    assert_eq!(app.0.borrow().selection, (2, 2));
+}
+
+/// The text is already fixed, so the user must not see a warning.
+#[test]
+fn a_caret_that_cannot_return_is_not_a_failed_write() {
+    let fixes = edits(TEXT, &[("teh", "the the")]);
+    for change in [
+        None,
+        Some(Change::TypeKey),
+        Some(Change::FocusOther),
+        Some(Change::MoveCaret),
+    ] {
+        let app = Fake::with(TEXT, |app| app.selection = (24, 24));
+        click(&app, Path::Native, TEXT, fixes.clone());
+        while app.0.borrow().text() == TEXT {
+            poll_write(true).unwrap();
+            app.0.borrow_mut().handle_keys();
+        }
+        poll_write(true).unwrap();
+        assert!(next_write().is_some());
+        let calls = app.0.borrow().ops.len();
+        if let Some(change) = change {
+            app.0.borrow_mut().apply(change);
+            finish(&app).unwrap();
+        } else {
+            // Checking is paused, for example by another input source.
+            poll_write(false).unwrap();
+            assert_eq!(app.0.borrow().ops.len(), calls);
+        }
+        assert!(next_write().is_none());
+        assert!(!app.0.borrow().ops[calls..].contains(&Op::Select));
     }
 }
