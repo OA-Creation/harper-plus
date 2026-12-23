@@ -133,8 +133,8 @@ fn chinese(text: &str) -> Option<&'static str> {
         "Use the settings button in this popup to open Harper’s preferences." => {
             "点弹窗里的设置按钮，可以打开 Harper 设置。"
         }
-        "Harper’s own rules run on your device. If AI checking is on and you saved an API key, your sentences also go to your AI service." => {
-            "Harper 自带的规则在你的设备上运行。打开 AI 检查并保存 API 密钥后，句子还会发给你选的 AI 服务。"
+        "Harper’s own rules run on your device. If AI checking is on and set up, your sentences also go to the AI service you chose." => {
+            "Harper 自带的规则在你的设备上运行。打开并设置好 AI 检查后，句子还会发给你选的 AI 服务。"
         }
         "Read a sentence aloud to catch awkward phrasing." => {
             "把句子读出来，更容易发现不通顺的地方。"

@@ -38,7 +38,7 @@ impl AiClient {
         if !self.service.is_local() {
             return None;
         }
-        let ollama = http_client()
+        let ollama = http_client(&self.service)
             .ok()?
             .post(self.service.at_root("api/show"))
             .json(&json!({ "model": self.model }));
@@ -52,7 +52,7 @@ impl AiClient {
     }
 
     async fn get(&self, url: String) -> Result<Value, Failure> {
-        self.limited(http_client()?.get(url)).await
+        self.limited(http_client(&self.service)?.get(url)).await
     }
 }
 

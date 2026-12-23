@@ -220,6 +220,17 @@ mod tests {
             assert!(Service::new(Provider::Anthropic, url).is_err());
         }
         assert!(Service::new(Provider::OpenAiCompatible, "http://127.0.0.1:1234").is_ok());
+        for host in ["localhost.example.org", "127.0.0.1.example.org"] {
+            assert!(Service::new(Provider::Anthropic, &format!("http://{host}")).is_err());
+            let service = Service::new(Provider::Anthropic, &format!("https://{host}"));
+            assert!(!service.unwrap().is_local());
+        }
+        for url in [
+            "http://localhost@example.org",
+            "https://localhost@example.org",
+        ] {
+            assert!(Service::new(Provider::Anthropic, url).is_err());
+        }
         for input in [" ", "a b", "a\nb"] {
             assert!(ApiKey::new(input).is_err());
         }

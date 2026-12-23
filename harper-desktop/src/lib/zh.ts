@@ -247,8 +247,8 @@ export const zh: Record<string, string> = {
 	// About
 	'Version {version}': '版本 {version}',
 	unknown: '未知',
-	'An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is on and you save an API key (密钥), Harper also sends sentences from the text you are editing to your AI service. No accounts, no telemetry.':
-		'开源的英语语法检查工具，自带规则在你的设备上运行。打开 AI 检查并保存 API 密钥后，Harper 还会把你正在编辑的句子发给你选的 AI 服务。不需要账号，不收集使用数据。',
+	'An open-source (开源) grammar checker. Its rules run on your device (设备). If AI checking is on and you save an API key (密钥) or choose a model on your Mac, Harper also sends sentences from the text you are editing to your AI service. No accounts, no telemetry.':
+		'开源的英语语法检查工具，自带规则在你的设备上运行。打开 AI 检查，并保存 API 密钥或选了在这台 Mac 上运行的模型后，Harper 还会把你正在编辑的句子发给你选的 AI 服务。不需要账号，不收集使用数据。',
 	'Release notes': '更新说明',
 	'Source on GitHub': 'GitHub 源代码',
 	'Report an issue': '反馈问题',
@@ -262,8 +262,8 @@ export const zh: Record<string, string> = {
 	'Before you can start writing with Harper, we need to do a little housekeeping.\n\nDon’t worry, this should only take a minute.':
 		'开始使用 Harper 之前，需要先做几项简单的准备。\n\n不用担心，一分钟左右就好。',
 	'You control what leaves your device': '哪些内容离开你的设备，由你决定',
-	'Harper’s own rules run on your device (设备). AI checking sends sentences to your AI service only after you add an API key (密钥). To check and fix your writing in other apps, Harper needs Accessibility (辅助功能) permission (权限).':
-		'Harper 自带的规则在你的设备上运行。只有添加了 API 密钥，AI 检查才会把句子发给你选的 AI 服务。要在其他应用里检查和修改文字，Harper 需要“辅助功能”权限。',
+	'Harper’s own rules run on your device (设备). AI checking sends sentences to your AI service only after you add an API key (密钥) or choose a model on your Mac. To check and fix your writing in other apps, Harper needs Accessibility (辅助功能) permission (权限).':
+		'Harper 自带的规则在你的设备上运行。只有添加了 API 密钥，或选了在这台 Mac 上运行的模型，AI 检查才会把句子发给你选的 AI 服务。要在其他应用里检查和修改文字，Harper 需要“辅助功能”权限。',
 	'Enable TextEdit': '打开“文本编辑”',
 	'The Harper community is constantly adding support for new text editors. If we haven’t marked a text editor as “supported” already, you can override this option yourself.\n\nLet’s try that now. Go ahead and enable “TextEdit”. Once you do, Harper will start checking your grammar in that app.':
 		'Harper 社区在不断支持更多的编辑器。还没有标为“支持”的应用，你也可以自己打开。\n\n现在来试一下：打开“文本编辑”（TextEdit），Harper 就会开始检查你在里面写的英语。',
