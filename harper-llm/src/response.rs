@@ -143,7 +143,7 @@ pub fn parse_answer(content: &str) -> Result<Answer> {
             cut_off,
         });
     }
-    // In an answer that stopped early, `{}` can be a part of the text of its last fix.
+    // After `{}`, a correction of this answer can follow and stop early.
     if !cut_off
         && objects
             .iter()
@@ -212,7 +212,10 @@ fn json_objects(content: &str) -> (Vec<Value>, bool) {
                 if value.get("fixes").is_some() {
                     open = 0;
                 }
-                objects.push(value);
+                // Inside a broken object, `{}` is a part of its text, not an answer.
+                if open <= 0 || value.as_object().is_none_or(|map| !map.is_empty()) {
+                    objects.push(value);
+                }
             }
             result => {
                 cut_off |= matches!(result, Some(Err(error)) if error.is_eof());
@@ -406,6 +409,27 @@ mod tests {
         assert_eq!(
             fixes.iter().map(|fix| fix.id).collect::<Vec<_>>(),
             vec![1, 3]
+        );
+    }
+
+    #[test]
+    fn empty_braces_in_a_broken_fix_do_not_mean_no_fixes() {
+        for text in ["Use {} here.", "Use { } here."] {
+            let broken = format!(r#"{{"id":1,"text":"{text}","why="One."}}"#);
+            let good = r#"{"id":2,"text":"C d.","why":"Two."}"#;
+
+            for list in [format!("{broken},{good}"), format!("{good},{broken}")] {
+                let fixes = parse_fixes(&format!(r#"{{"fixes":[{list}]}}"#)).unwrap();
+                assert_eq!(fixes.len(), 1, "{list}");
+                assert_eq!(fixes[0].id, 2, "{list}");
+            }
+            assert!(parse_fixes(&format!(r#"{{"fixes":[{broken}]}}"#)).is_err());
+        }
+
+        assert!(
+            parse_fixes("<think>[1] is fine.</think>{}\nNo errors.")
+                .unwrap()
+                .is_empty()
         );
     }
 
