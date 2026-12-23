@@ -129,7 +129,7 @@ impl AiClient {
 
     /// Advisory only. Relays may serve manually entered models they omit from their lists.
     pub async fn check_model(&self) -> ModelCheck {
-        let client = match http_client() {
+        let client = match http_client(&self.service) {
             Ok(c) => c,
             Err(e) => return ModelCheck::Unavailable(self.error(e)),
         };
@@ -194,7 +194,7 @@ pub fn undated(name: &str) -> &str {
 
 impl Transport for AiClient {
     async fn complete(&self, system: &str, user: &str) -> Result<String, Error> {
-        let http = http_client().map_err(|e| self.error(e))?;
+        let http = http_client(&self.service).map_err(|e| self.error(e))?;
         let send = |level| {
             let (path, body) = self.body(system, user, level);
             let request = http.post(self.service.endpoint(path)).json(&body);

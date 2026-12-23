@@ -15,7 +15,7 @@ description: 从官方 Harper 换成 Harper Plus for Mac 的步骤，设置和�
 | --- | --- |
 | 应用 | 名字是 `Harper Plus for Mac`，不会替换官方的 `/Applications/Harper.app`，要自己移走官方版。两个版本不要同时运行 |
 | 设置和词典 | 沿用。两个版本用同一个文件夹 `~/Library/Application Support/harper-desktop/`。方言、延迟、应用列表都在里面 |
-| 新增的设置 | 生效输入法默认只勾 ABC。AI 检查默认开，没填密钥不发送 |
+| 新增的设置 | 生效输入法默认只勾 ABC。AI 检查默认开，默认的服务没填密钥不发送。选了在这台 Mac 上运行的模型（Ollama、LM Studio 等）时不用密钥，句子只发给本机上的那个服务 |
 | 辅助功能权限 | **要重新给。** 应用标识从 `com.elijahpotter.harper-desktop` 换成了 `com.klaragraff.harper`，签名也不同 |
 | 开机启动 | **要重新开。** 开机启动项按应用名字保存。换之前先在官方版里关掉，换好后在 Harper Plus 里打开（未实测） |
 | AI 密钥 | 官方版没有。Harper Plus 存在钥匙串的 `com.klaragraff.harper.ai` |
@@ -40,7 +40,7 @@ description: 从官方 Harper 换成 Harper Plus for Mac 的步骤，设置和�
    - `General` 页：方言（`English dialect`）和原来一样。延迟（`Debounce delay`）在这一页最底下，也和原来一样。
    - `General` 页的 `Input sources (输入法)`：勾上你打英文用的那个。
    - `Integrations` 页：应用列表没有少。Chrome、Claude、VS Code 这类应用如果原来不在列表里，要自己添加。
-8. 要用 AI 时，在 `General` 页的 `AI checking` 里填服务地址、模型和密钥。不想发送内容的应用，在 `Integrations` 页关掉它的 AI 开关。
+8. 要用 AI 时，打开侧栏的 `AI checking` 页，选服务，填密钥，再选模型。不想发送内容的应用，在 `Integrations` 页关掉它的 AI 开关。
 
 Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dictionary.txt` 复制到设置文件夹里的 `pre-Plus` 子文件夹。它只建一次，以后不更新。
 
@@ -48,7 +48,7 @@ Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dic
 
 ## 退回官方版
 
-1. 以后不再用 AI 的话，先在 Harper Plus 的 `General` 页 `AI checking` 里点 `Delete key` 删掉密钥。每个服务地址的密钥分开存。
+1. 以后不再用 AI 的话，先在 Harper Plus 的 `AI checking` 页点密钥旁边的 `Delete` 删掉密钥。每个服务的密钥分开存，用过几个就逐个选中、逐个删。
 2. 开着 `Launch Harper at startup` 的话，先关掉。退出 Harper Plus，把 `/Applications/Harper Plus for Mac.app` 移到废纸篓。
 3. 解开 `~/Harper-official-backup.zip`，把里面的 `Harper.app` 放回“应用程序”。
 4. 设置可以二选一：

@@ -177,6 +177,37 @@ test('drops a late model list of another service', async () => {
 	expect(text()).toContain('Add a key to get models');
 });
 
+test.each([
+	['a new key', 'works'],
+	['a new key', 'fails'],
+	['a deleted key', 'works'],
+	['a deleted key', 'fails'],
+])('drops a late model list and test after %s when it %s', async (change, outcome) => {
+	const finish: (() => void)[] = [];
+	const late = (value: unknown) => () =>
+		new Promise((resolve, reject) => {
+			finish.push(() => (outcome === 'works' ? resolve(value) : reject('credentials')));
+		});
+	listModels = late([HAIKU]);
+	testModel = late({ milliseconds: 1400, level_rejected: false });
+	await open();
+	await click('Test');
+	expect(finish).toHaveLength(2);
+	listModels = () => [HAIKU, HAIKU, HAIKU];
+	if (change === 'a new key') {
+		await click('Replace');
+		await enter('ai-key', 'second-fake-key');
+	} else {
+		await click('Delete');
+	}
+	const before = text();
+	for (const answer of finish) answer();
+	await settle();
+	expect(text()).toBe(before);
+	expect(text()).not.toContain('did not accept');
+	expect(text()).not.toContain('Works');
+});
+
 test('replacing and deleting a key', async () => {
 	listModels = refuse('credentials');
 	await open();

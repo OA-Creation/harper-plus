@@ -449,3 +449,17 @@ async fn a_local_server_can_work_without_a_key() {
     let error = client.complete("s", "u").await.unwrap_err();
     assert_eq!(error.kind, Failure::Credentials);
 }
+
+#[test]
+fn a_local_server_is_not_reached_through_a_proxy() {
+    let test = "http::mock::a_local_server_can_work_without_a_key";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test, "--exact"])
+        .env("http_proxy", "http://127.0.0.1:1")
+        .env_remove("no_proxy")
+        .env_remove("NO_PROXY")
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&output.stdout);
+    assert!(output.contains("1 passed"), "{output}");
+}
