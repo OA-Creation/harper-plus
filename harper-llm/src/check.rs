@@ -12,7 +12,7 @@ use crate::fix_all::is_line_break;
 use crate::guards::{Rejection, guard_fix, says_no_error};
 use crate::mask::{Masked, mask, protected_ranges, unmask};
 use crate::prompt::{keep_words_note, system_prompt, user_prompt};
-use crate::response::{Change, Fix, parse_fixes};
+use crate::response::{Change, Fix, parse_answer};
 
 /// One suggested change inside a sentence. Offsets are `char`s, relative to the sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub enum Outcome {
     Fixed(Vec<SentenceFix>),
     /// The model changed the sentence, but a guard rejected the change.
     Rejected(Rejection),
+    /// The answer stopped before it said anything about the sentence.
+    Unanswered,
 }
 
 /// A request for one batch, and what is needed to read its answer.
@@ -96,11 +98,16 @@ pub fn interpret(
     config: &LlmConfig,
     response_body: &str,
 ) -> Result<Vec<Outcome>> {
-    let fixes = parse_fixes(response_body)?;
-    let mut outcomes = vec![Outcome::Correct; prepared.sentences.len()];
+    let answer = parse_answer(response_body)?;
+    let without_fix = if answer.cut_off {
+        Outcome::Unanswered
+    } else {
+        Outcome::Correct
+    };
+    let mut outcomes = vec![without_fix; prepared.sentences.len()];
     let mut seen = HashSet::new();
 
-    for fix in fixes {
+    for fix in answer.fixes {
         let Some(index) = fix.id.checked_sub(1).filter(|&i| i < outcomes.len()) else {
             continue;
         };
