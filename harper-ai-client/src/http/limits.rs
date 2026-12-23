@@ -1,6 +1,6 @@
 //! Adapted from Lantern ai/{rate_limit,usage,model_check,router}.rs (MIT, see LICENSE-Lantern).
 use super::*;
-use std::{collections::HashMap, sync::Mutex};
+use std::collections::HashMap;
 use tokio::{sync::Mutex as AsyncMutex, time::Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
