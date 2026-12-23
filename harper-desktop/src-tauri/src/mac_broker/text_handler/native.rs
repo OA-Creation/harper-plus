@@ -1,7 +1,7 @@
 use super::{TextHandler, TextResult, TextTarget};
 use crate::write_back::{
     Editor,
-    chromium::{apply_native_edit, apply_native_edits},
+    chromium::{apply_native_edits, apply_native_suggestion},
     discord::discord_range,
 };
 use harper_core::{Span, linting::Suggestion};
@@ -21,8 +21,8 @@ impl TextHandler for ChromiumTextHandler {
         span: Span<char>,
         suggestion: &Suggestion,
     ) -> TextResult<()> {
-        apply_native_edit(target, snapshot, span, suggestion, None, Ok, |_, _| {
-            Ok(true)
+        apply_native_suggestion(target, snapshot, span, suggestion, |_, _, _, _, range| {
+            Ok(range)
         })
     }
 
@@ -49,15 +49,7 @@ impl TextHandler for DiscordTextHandler {
         span: Span<char>,
         suggestion: &Suggestion,
     ) -> TextResult<()> {
-        apply_native_edit(
-            target,
-            snapshot,
-            span,
-            suggestion,
-            None,
-            |range| discord_range(target, snapshot, span, suggestion, range),
-            |_, _| Ok(true),
-        )
+        apply_native_suggestion(target, snapshot, span, suggestion, discord_range)
     }
 
     fn write_fixes(

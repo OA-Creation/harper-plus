@@ -9,6 +9,35 @@ use std::time::{Duration, Instant};
 /// Maps the selection of one edit: the target, the snapshot, the span, the suggestion and the range.
 pub type MapRange<E> = fn(&E, &str, Span<char>, &Suggestion, CFRange) -> TextResult<CFRange>;
 
+/// The user's selection around one edit, in the text that the edit leaves.
+#[derive(Clone, Copy)]
+pub struct Caret {
+    /// Where the typing left it.
+    now: CFRange,
+    /// Where the user had it.
+    home: CFRange,
+}
+
+/// Applies one suggestion, then returns the caret to where the user had it.
+pub fn apply_native_suggestion<E: Editor>(
+    target: &E,
+    snapshot: &str,
+    span: Span<char>,
+    suggestion: &Suggestion,
+    map_range: MapRange<E>,
+) -> TextResult<()> {
+    let next_target = target.clone();
+    apply_native_edit(
+        target,
+        snapshot,
+        span,
+        suggestion,
+        None,
+        |range| map_range(target, snapshot, span, suggestion, range),
+        move |updated, caret| return_caret(&next_target, updated, caret),
+    )
+}
+
 /// Types the edits one at a time, the last one first so that the offsets of the others stay valid.
 /// Each edit passes the same checks as a single suggestion, and the next one starts only after the
 /// editor shows the previous one, with the caret where that typing left it. Only the changed text is typed, which keeps the formatting of the
@@ -17,7 +46,7 @@ pub fn apply_native_edits<E: Editor>(
     target: &E,
     snapshot: &str,
     mut edits: Vec<TextEdit>,
-    caret: Option<CFRange>,
+    caret: Option<Caret>,
     map_range: MapRange<E>,
 ) -> TextResult<()> {
     // Refuse text that cannot be typed before the first edit, not between two.
@@ -39,10 +68,10 @@ pub fn apply_native_edits<E: Editor>(
         |range| map_range(target, snapshot, edit.span, &suggestion, range),
         move |updated, caret| {
             if edits.as_ref().is_none_or(Vec::is_empty) {
-                return Ok(true);
+                return return_caret(&next_target, updated, caret);
             }
             // An editor can show the new text before it moves the caret.
-            if next_target.selected_range()? != caret {
+            if next_target.selected_range()? != caret.now {
                 return Ok(false);
             }
             let rest = edits.take().unwrap_or_default();
@@ -58,6 +87,55 @@ fn edit_suggestion(edit: &TextEdit) -> Suggestion {
         Suggestion::InsertAfter(text)
     } else {
         Suggestion::ReplaceWith(text)
+    }
+}
+
+/// The suggestion is already in the text, so a caret that cannot move is not a failed write.
+fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<bool> {
+    if caret.now != caret.home {
+        let target = target.clone();
+        let text = text.to_owned();
+        let give_up = Instant::now() + Duration::from_millis(200);
+        // The later deadline lets this step give up by itself, without a warning.
+        super::pending::schedule(give_up + Duration::from_secs(1), move || {
+            let moved = move_caret_home(&target, &text, caret).unwrap_or_else(|error| {
+                eprintln!("Unable to return the caret: {error}");
+                true
+            });
+            Ok(moved || Instant::now() >= give_up)
+        })?;
+    }
+    Ok(true)
+}
+
+fn move_caret_home(target: &impl Editor, text: &str, caret: Caret) -> TextResult<bool> {
+    let _timeout = target.limit_wait()?;
+    verify(target, text)?;
+    if target.selected_range()? != caret.now {
+        return Ok(false);
+    }
+    target.check_focus()?;
+    target.check_guard()?;
+    target.set_selected_range(caret.home)?;
+    Ok(true)
+}
+
+/// Where a selection lands when `replaced` becomes text that ends at `end`.
+fn shift_selection(selection: CFRange, replaced: CFRange, end: isize) -> CFRange {
+    let replaced_end = replaced.location + replaced.length;
+    let shift = |offset: isize| {
+        if offset >= replaced_end {
+            offset - replaced_end + end
+        } else if offset > replaced.location {
+            end
+        } else {
+            offset
+        }
+    };
+    let start = shift(selection.location);
+    CFRange {
+        location: start,
+        length: shift(selection.location + selection.length) - start,
     }
 }
 
@@ -102,16 +180,16 @@ fn verify_selection(
 
 /// Only Discord needs to map layout newlines to selectable text.
 ///
-/// `caret` is the selection that must still be there, and `then` gets the text and the caret that
-/// the edit leaves. It returns `false` to be called again.
-pub fn apply_native_edit<E: Editor>(
+/// `caret` is what an earlier edit left and must still be there, and `then` gets the text and the
+/// caret that this edit leaves. It returns `false` to be called again.
+fn apply_native_edit<E: Editor>(
     target: &E,
     snapshot: &str,
     span: Span<char>,
     suggestion: &Suggestion,
-    caret: Option<CFRange>,
+    caret: Option<Caret>,
     map_range: impl FnOnce(CFRange) -> TextResult<CFRange>,
-    mut then: impl FnMut(&str, CFRange) -> TextResult<bool> + 'static,
+    mut then: impl FnMut(&str, Caret) -> TextResult<bool> + 'static,
 ) -> TextResult<()> {
     target.check_guard()?;
     target.check_focus()?;
@@ -120,7 +198,9 @@ pub fn apply_native_edit<E: Editor>(
     let (range, text) = checked_edit(snapshot, &current, span.start..span.end, suggestion)?;
     let range = map_range(range)?;
     if range.length == 0 && text.is_empty() {
-        then(snapshot, target.selected_range()?)?;
+        let now = target.selected_range()?;
+        let home = caret.map_or(now, |caret| caret.home);
+        then(snapshot, Caret { now, home })?;
         return Ok(());
     }
     // Prepare every event before touching the user's selection.
@@ -135,7 +215,7 @@ pub fn apply_native_edit<E: Editor>(
         restore: false,
     };
     // Compare the selection that is restored and awaited below, so that no move goes unseen.
-    if caret.is_some_and(|caret| caret != selected.original) {
+    if caret.is_some_and(|caret| caret.now != selected.original) {
         return Err("selection changed between edits".into());
     }
     let start = if matches!(suggestion, Suggestion::InsertAfter(_)) {
@@ -168,9 +248,14 @@ pub fn apply_native_edit<E: Editor>(
     target.check_guard()?;
     selected.restore = true;
     target.set_selected_range(range)?;
-    let caret_after = CFRange {
-        location: range.location + text.encode_utf16().count() as isize,
-        length: 0,
+    let end = range.location + text.encode_utf16().count() as isize;
+    let home = caret.map_or(selected.original, |caret| caret.home);
+    let caret_after = Caret {
+        now: CFRange {
+            location: end,
+            length: 0,
+        },
+        home: shift_selection(home, range, end),
     };
     let mut then = Some(then);
     super::pending::schedule(deadline, move || {
