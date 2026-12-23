@@ -38,7 +38,7 @@ description: 从官方 Harper 换成 Harper Plus for Mac 的步骤，设置和�
 6. 给辅助功能权限。打开系统设置 → 隐私与安全性（Privacy & Security），进下面这一页：macOS 27 上叫 Device Control and Data Access，更早的版本叫“辅助功能”（Accessibility）。用 `+` 添加 `/Applications/Harper Plus for Mac.app` 并打开开关。列表里原来的 `Harper` 是官方版的，打开它对新版没有用；想退回官方版就先留着。几秒后仍不检查，就退出 Harper 再打开。
 7. 打开 Harper 的设置，核对：
    - “通用”（`General`）页：“英语类型”（`English dialect`）和原来一样。“等待时间”（`Debounce delay`）在这一页最底下，也和原来一样。
-   - “通用”页的“输入法”（`Input sources`）：勾上你打英文用的那个。
+   - “通用”页的“输入法”（`Input sources (输入法)`）：勾上你打英文用的那个。
    - “应用”（`Integrations`）页：应用列表没有少。Chrome、Claude、VS Code 这类应用如果原来不在列表里，要自己添加。
 8. 要用 AI 时，在“AI 检查”（`AI checking`）页选服务，填密钥，再选模型。在这台 Mac 上运行的服务（Ollama、LM Studio 等）不用密钥。不想发送内容的应用，在“应用”页关掉它的 AI 开关。
 
@@ -48,7 +48,7 @@ Harper Plus 第一次正常启动时，还会把当时的 `config.json` 和 `dic
 
 ## 退回官方版
 
-1. 以后不再用 AI 的话，先在 Harper Plus 的“AI 检查”页点密钥旁边的“删除”（`Delete`）。每个服务的密钥分开存，用过几个就逐个选中、逐个删。
+1. 以后不再用 AI 的话，先在 Harper Plus 的“AI 检查”页点密钥旁边的“删除”（`Delete`）。每个服务的密钥分开存，用过几个就逐个选中、逐个删。“自定义”（`Custom`）只记得最后一个地址，以前用过的要选对接口类型、重新填上地址，再点“删除”。也可以打开“钥匙串访问”，搜 `com.klaragraff.harper.ai`，把搜到的条目都删掉。
 2. 开着“登录时启动 Harper”（`Launch Harper at startup`）的话，先关掉。退出 Harper Plus，把 `/Applications/Harper Plus for Mac.app` 移到废纸篓。
 3. 解开 `~/Harper-official-backup.zip`，把里面的 `Harper.app` 放回“应用程序”。
 4. 设置可以二选一：

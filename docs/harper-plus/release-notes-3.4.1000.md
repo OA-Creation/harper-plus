@@ -19,7 +19,7 @@ Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper
 - **界面可以选中文或英文。** 在“通用”页最上面切换。第一次打开时，系统首选语言是中文就显示中文，否则显示英文。规则名称仍是英文。
 - **单独的“AI 检查”页。** 列出了 Anthropic、OpenAI、DeepSeek、Ollama 和 LM Studio，也能填自己的服务。能获取模型列表，模型支持时可以选推理强度。“测试”按钮只发一句示例英文。
 - **可以用在这台 Mac 上运行的模型**（Ollama、LM Studio 等），不需要密钥。
-- **一次全部修改（Fix all）。** 先给你看预览，你确认后才改。
+- **全部修复（Fix all）。** 先给你看预览，你确认后才改。
 - **每个应用单独开关 AI。**
 - **跳过密码框。**
 - **改字前多核对几次。** 应用、输入框、原文或输入法对不上，就不改。
@@ -39,9 +39,9 @@ Harper Plus for Mac 是 [Automattic/harper](https://github.com/Automattic/harper
 
 ## 还没测过
 
-划线、弹窗、真实 AI 检查和 Fix all 只在 Claude 桌面应用里实际用过，用的是较早的试用版。下面这些没有在真实环境里验证过，可能不能用或出错：
+划线、弹窗、真实 AI 检查和“全部修复”只在 Claude 桌面应用里实际用过，用的是较早的试用版。下面这些没有在真实环境里验证过，可能不能用或出错：
 
-- 在 TextEdit、Chrome、Discord、VS Code 里点建议或用 Fix all 改字。改错字的风险最值得注意，改完请看一眼。
+- 在 TextEdit、Chrome、Discord、VS Code 里点建议或用“全部修复”改字。改错字的风险最值得注意，改完请看一眼。
 - 除了实际用过的那一个 AI 服务，其他服务只用模拟服务器测过。
 - 那个试用版之后加的功能：中英双语界面、“AI 检查”页、在这台 Mac 上运行的模型、弹窗里同时显示 AI 的原因、自带规则的中文说明，以及防止丢换行的修复。
 - 微信输入法。
