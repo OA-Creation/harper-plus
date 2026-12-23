@@ -6,6 +6,8 @@ export default defineConfig({
 	resolve: { conditions: ['browser'] },
 	test: {
 		environment: 'jsdom',
+		// Node 25 and later have an empty localStorage that hides the one of jsdom.
+		execArgv: ['--no-experimental-webstorage'],
 		setupFiles: './vitest-setup.ts',
 		include: ['src/**/*.test.ts'],
 	},
