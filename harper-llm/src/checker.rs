@@ -364,6 +364,7 @@ mod tests {
         };
         for text in [
             "Please run `export DEMO=abc123",
+            "Set $HOME then run `echo $NAME DEMO",
             "Please run `first. Then run second DEMO",
             "Please read the [DEMO page",
             "Please read the [DEMO page](https://example.org",

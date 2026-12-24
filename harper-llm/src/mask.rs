@@ -157,11 +157,13 @@ pub fn may_be_cut_off(text: &str) -> bool {
         LazyLock::new(|| Regex::new(r"[`\[]|<[a-zA-Z/!]|\$[^\s\d]").unwrap());
     let masked = mask(text).text;
     let last_word = masked.split_whitespace().last().unwrap_or_default();
-    OPEN.is_match(&masked)
+    // Another protected span, like the one from `$A` to `$B`, can hide an open backtick.
+    text.matches('`').count() % 2 == 1
+        || OPEN.is_match(&masked)
         || last_word.contains(char::is_alphabetic)
             && last_word
                 .trim_end_matches(|c: char| c.is_ascii_punctuation())
-                .contains([':', '/', '@', '.', '=', '\\'])
+                .contains([':', '/', '@', '.', '=', '\\', '⟦'])
 }
 
 /// Replaces protected spans with numbered placeholders.
