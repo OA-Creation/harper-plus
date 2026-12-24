@@ -1,4 +1,5 @@
 <script lang="ts">
+import { getName } from '@tauri-apps/api/app';
 import { isTauri } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { platform } from '@tauri-apps/plugin-os';
@@ -51,6 +52,7 @@ const allSlides: OnboardingSlide[] = [
 export let initialState: Exclude<OnboardingState, 'complete'>;
 export let onComplete: () => void;
 
+let appName = 'Harper Plus for Mac';
 let step = 0;
 let isMacOS = false;
 let accessibilityStatus: AccessibilityPermissionStatus | null = null;
@@ -90,6 +92,10 @@ onMount(() => {
 	step = availableSlides.findIndex((slide) => slide.id === restoredState);
 	void prepareService();
 	void loadIntegrations();
+	if (isTauri())
+		void getName().then((name) => {
+			appName = name;
+		});
 	const permissionTimer = isMacOS ? setInterval(() => void prepareService(), 2000) : undefined;
 	return () => clearInterval(permissionTimer);
 });
@@ -278,7 +284,7 @@ async function prepareService() {
       <div class="onboarding-actions">
         <ol class="permission-steps">
           <li>{$t('Open System Settings (or use the button below).')}</li>
-          <li>{$t('Go to')} <strong>{$t('Privacy & Security → Device Control and Data Access')}</strong> {$t('and enable Harper Plus for Mac.')}</li>
+          <li>{$t('Go to')} <strong>{$t('Privacy & Security → Device Control and Data Access')}</strong> {$t('and enable {app}.', { app: appName })}</li>
           <li>{$t('Come back here to continue.')}</li>
         </ol>
         <Button color="white" on:click={openAccessibilitySettings}>{$t('Open System Settings')}</Button>
@@ -296,7 +302,7 @@ async function prepareService() {
         </span>
         <details class="permission-help">
           <summary>{$t('Having trouble?')}</summary>
-          <p>{$t('If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove Harper Plus for Mac from the permission list and add it again.')}</p>
+          <p>{$t('If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove {app} from the permission list and add it again.', { app: appName })}</p>
           {#if accessibilityStatus === 'NotGranted'}
             <button type="button" class="restart-link" disabled={isRestarting} on:click={restartHarper}>
               {isRestarting ? $t('Restarting Harper…') : $t('Restart Harper')}

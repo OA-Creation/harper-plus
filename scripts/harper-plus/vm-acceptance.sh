@@ -13,6 +13,7 @@ import json
 import os
 import pty
 import re
+import shlex
 import signal
 import subprocess as sp
 import sys
@@ -35,7 +36,7 @@ if not re.fullmatch(r"harper-test-[0-9]{8}(-[0-9]{6})?", name):
     parser.error("expected harper-test-YYYYMMDD[-HHMMSS]")
 if app.parent == Path("/Applications"):
     parser.error("use a workspace build")
-if app.name != "Harper Plus for Mac.app" or not (app / "Contents/MacOS/harper-desktop").is_file():
+if not re.fullmatch(r"Harper Plus for Mac( 测试版 .+)?\.app", app.name) or not (app / "Contents/MacOS/harper-desktop").is_file():
     parser.error("pass the built Harper Plus for Mac.app")
 key = Path(os.environ.get("HARPER_VM_SSH_KEY", "")).expanduser()
 if not key.is_file():
@@ -138,7 +139,7 @@ def install():
                stdin=archive.stdout, check=True, timeout=120)
         if archive.wait():
             sys.exit("App transfer failed")
-    guest("open ~/Applications/'Harper Plus for Mac.app' && sleep 5 && pgrep -x harper-desktop")
+    guest(f"open ~/Applications/{shlex.quote(app.name)} && sleep 5 && pgrep -x harper-desktop")
     print("Installed and running in guest")
 
 
@@ -257,7 +258,7 @@ def control(line):
             "code": "open https://code.visualstudio.com/download",
             "discord": "open https://discord.com/download",
             "field": "open -a 'Google Chrome' http://127.0.0.1:18761/field",
-            "harper": "open ~/Applications/'Harper Plus for Mac.app'",
+            "harper": f"open ~/Applications/{shlex.quote(app.name)}",
         }
         guest(actions[params[0]])
     elif op == "scroll":

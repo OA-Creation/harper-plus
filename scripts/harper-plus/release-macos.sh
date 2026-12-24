@@ -92,6 +92,10 @@ mac-ci-turn --build bash -euc '
 app="$CARGO_TARGET_DIR/$target/release/bundle/macos/Harper Plus for Mac.app"
 info="$app/Contents/Info.plist"
 [[ $(plutil -extract CFBundleIdentifier raw "$info") == com.klaragraff.harper ]] || fail "Wrong bundle ID"
+for name in CFBundleName CFBundleDisplayName; do
+    [[ $(plutil -extract $name raw "$info") == "Harper Plus for Mac" ]] ||
+        fail "A release must be named Harper Plus for Mac, without a test build suffix"
+done
 [[ $(plutil -extract CFBundleShortVersionString raw "$info") == "$version" ]] || fail "Wrong bundle version"
 archive="$out/Harper.app.tar.gz"
 codesign --force --options runtime --timestamp --sign "$identity" "$app"

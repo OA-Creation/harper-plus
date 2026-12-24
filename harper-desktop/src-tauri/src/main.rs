@@ -58,6 +58,7 @@ pub mod highlighter;
 pub mod highlighter_service;
 #[cfg(any(target_os = "macos", test))]
 mod latest_source;
+mod launch_at_login;
 pub mod lint_kind_color;
 mod os_broker;
 #[cfg(any(target_os = "macos", test))]
@@ -198,10 +199,7 @@ pub fn run_tauri() {
         .manage(desktop_updater::DesktopUpdater::default())
         .manage(RwLock::new(broker))
         .manage(async_runtime)
-        .plugin(tauri_plugin_autostart::init(
-            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
-        ))
+        .plugin(launch_at_login::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
         .invoke_handler(commands::application_message_handler())
@@ -216,6 +214,10 @@ pub fn run_tauri() {
                     .inspect_err(|err| error!("Unable to start highlighter: {err}"));
             }
             app.manage(highlighter_service);
+
+            #[cfg(target_os = "macos")]
+            let _ = launch_at_login::refresh(app.handle())
+                .inspect_err(|err| error!("Could not update the login entry: {err}"));
 
             set_up_tray_menu(app.handle())?;
             warm_app_search_cache(app.handle().clone());

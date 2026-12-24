@@ -65,6 +65,19 @@ mac-ci-turn --vm --vm-name "$name" ./scripts/harper-plus/vm-acceptance.sh "$name
 
 对单处修复、取消、确认及各应用写回，在提交 `pass` 前保持编辑区聚焦。脚本先截图，再在客体内核对前台应用的实际 bundle ID，全选复制核对完整文本（含末尾换行）。任一自动核对失败会覆盖手工通过判定。全部完成后若有失败项或必测项未验证则以非零状态退出。截图和报告仅保存在本地，勿在观察结果中输入敏感内容。
 
+## 编测试版
+
+测试版的名字带“测试版”和版本号，在访达、程序坞、窗口标题和系统设置里都能和正式版分清。两者的应用标识相同，设置、词典、密钥和开机启动项通用，一次只能运行一个。打包时覆盖名字和版本号，不要改配置文件：
+
+```sh
+version=3.4.9999-trial.4
+pnpm exec tauri build --no-sign --target aarch64-apple-darwin --bundles app --config "{
+  \"productName\": \"Harper Plus for Mac 测试版 $version\", \"version\": \"$version\",
+  \"bundle\": {\"createUpdaterArtifacts\": false}}"
+```
+
+开机启动开着时，启动项指向最后一次打开的、装在“应用程序”文件夹里的那个。发版脚本只接受不带后缀的名字。
+
 ## Harper Plus for Mac 发版
 
 在仓库根目录执行。脚本使用 Apple Silicon 的 macOS 构建机、`mac-ci-turn`、Harper 开发工具、Python 3、Xcode 和已登录的 GitHub CLI。将 `origin` 指向 OA-Creation/harper-plus，`upstream` 指向 Automattic/harper。
