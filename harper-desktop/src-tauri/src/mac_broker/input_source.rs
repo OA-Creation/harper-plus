@@ -2,6 +2,7 @@
 //! after its event loop has run. Reading another app keeps the highlighter from running its loop,
 //! so a small watcher process, which does nothing else, reports each switch as it happens.
 use crate::latest_source::{LatestSource, report};
+use crate::llm_worker::SendPermission;
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFType, CFTypeRef, TCFType},
@@ -16,6 +17,7 @@ use objc2::MainThreadMarker;
 use std::{
     collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
+    pin::Pin,
     process::{Command, Stdio},
     sync::{Once, mpsc},
     thread,
@@ -24,6 +26,8 @@ use std::{
 
 static LATEST: LatestSource = LatestSource::new();
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
+/// How long an AI request waits for the next report.
+const CONFIRM_LIMIT: Duration = Duration::from_secs(2);
 const MAX_SILENCE: Duration = Duration::from_secs(3);
 /// On a busy Mac a healthy watcher can fall silent for seconds, and a new one takes even longer.
 const GIVE_UP: Duration = Duration::from_secs(20);
@@ -101,9 +105,17 @@ pub fn current_id(main_thread: MainThreadMarker) -> Option<String> {
     LATEST.confirm(local_id(main_thread))
 }
 
-/// Whether the watcher still reports `id`. Works on any thread.
-pub fn is_latest(id: &str) -> bool {
-    LATEST.is(id)
+/// Allows sending text to the AI service while the watcher reports the source with this ID.
+pub struct WhileSource(pub String);
+
+impl SendPermission for WhileSource {
+    fn still_given(&self) -> bool {
+        LATEST.is(&self.0)
+    }
+
+    fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(LATEST.confirm_new(&self.0, SystemTime::now(), CONFIRM_LIMIT))
+    }
 }
 
 /// Keeps a watcher process running. While there is none, `current_id` returns nothing.

@@ -58,6 +58,10 @@ impl<T: LlmTransport> LlmChecker<T> {
         }
     }
 
+    pub fn transport_mut(&mut self) -> &mut T {
+        &mut self.transport
+    }
+
     /// Recompute document offsets even for repeated or moved sentences.
     pub fn lookup(&mut self, document: &Document) -> Lookup {
         let mut result = Lookup::default();

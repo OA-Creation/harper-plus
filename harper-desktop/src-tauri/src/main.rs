@@ -474,14 +474,14 @@ pub fn run_highlighter(has_parent: bool) {
     let send_llm_worker = llm_worker.clone();
     #[cfg(target_os = "macos")]
     let send_checks = {
-        use mac_broker::input_source::{allows_checking, current_id, is_latest};
+        use mac_broker::input_source::{WhileSource, allows_checking, current_id};
         let snapshot = config_snapshot.clone();
         move || {
             let current = objc2::MainThreadMarker::new().and_then(current_id);
             if allows_checking(&snapshot.borrow().input_source_ids, current.as_deref())
                 && let Some(id) = current
             {
-                send_llm_worker.borrow_mut().send(move || is_latest(&id));
+                send_llm_worker.borrow_mut().send(WhileSource(id));
             }
         }
     };

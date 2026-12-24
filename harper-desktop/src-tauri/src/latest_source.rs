@@ -1,34 +1,54 @@
 //! The input source reported by the watcher process, readable at any time from any thread.
 use std::{
-    sync::{Mutex, PoisonError, mpsc::Receiver},
+    sync::{Mutex, MutexGuard, PoisonError, mpsc::Receiver},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::Notify;
 
 /// The watcher's line for a source that it started to read at `read_at`.
 pub fn report(id: &str, read_at: SystemTime) -> String {
     let read_at = read_at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    format!("{} {id}", read_at.as_millis())
+    format!("{} {id}", read_at.as_micros())
+}
+
+struct Reading {
+    id: String,
+    read_at: SystemTime,
 }
 
 /// The source in a report, unless macOS named none or it was read more than `max_age` before `now`.
 /// A process that was stuck may deliver a source that the user has left since.
-fn reported_source(report: &str, now: SystemTime, max_age: Duration) -> Option<String> {
+fn reported_source(report: &str, now: SystemTime, max_age: Duration) -> Option<Reading> {
     let (read_at, id) = report.split_once(' ')?;
-    let read_at = UNIX_EPOCH.checked_add(Duration::from_millis(read_at.parse().ok()?))?;
+    let read_at = UNIX_EPOCH.checked_add(Duration::from_micros(read_at.parse().ok()?))?;
     let age = now.duration_since(read_at).ok()?;
-    (age <= max_age && !id.is_empty()).then(|| id.to_owned())
+    (age <= max_age && !id.is_empty()).then(|| Reading {
+        id: id.to_owned(),
+        read_at,
+    })
 }
 
 /// Empty until the watcher reports a source, and again when it ends or falls silent.
-pub struct LatestSource(Mutex<Option<String>>);
+pub struct LatestSource {
+    reading: Mutex<Option<Reading>>,
+    changed: Notify,
+}
 
 impl LatestSource {
     pub const fn new() -> Self {
-        Self(Mutex::new(None))
+        Self {
+            reading: Mutex::new(None),
+            changed: Notify::const_new(),
+        }
     }
 
-    fn set(&self, id: Option<String>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = id;
+    fn reading(&self) -> MutexGuard<'_, Option<Reading>> {
+        self.reading.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set(&self, reading: Option<Reading>) {
+        *self.reading() = reading;
+        self.changed.notify_waiters();
     }
 
     /// Follows the watcher's reports until they end or none arrives for `give_up`. The watcher
@@ -46,11 +66,26 @@ impl LatestSource {
     }
 
     pub fn is(&self, id: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_deref()
-            == Some(id)
+        self.reading()
+            .as_ref()
+            .is_some_and(|reading| reading.id == id)
+    }
+
+    /// Waits for a source that was read after `asked_at`, and returns whether it is `id`. Returns
+    /// false if there is none within `limit`.
+    pub async fn confirm_new(&self, id: &str, asked_at: SystemTime, limit: Duration) -> bool {
+        let answer = async {
+            loop {
+                let changed = self.changed.notified();
+                if let Some(reading) = &*self.reading()
+                    && reading.read_at >= asked_at
+                {
+                    return reading.id == id;
+                }
+                changed.await;
+            }
+        };
+        tokio::time::timeout(limit, answer).await.unwrap_or(false)
     }
 
     /// Returns `local` only if the watcher agrees. This process may see a switch later than the
@@ -69,6 +104,13 @@ mod tests {
     const WECHAT: &str = "com.tencent.inputmethod.wetype";
     const LONG: Duration = Duration::from_secs(600);
 
+    fn reading(id: &str) -> Reading {
+        Reading {
+            id: id.to_owned(),
+            read_at: SystemTime::now(),
+        }
+    }
+
     fn confirm(latest: &LatestSource, local: &str) -> Option<String> {
         latest.confirm(Some(local.to_owned()))
     }
@@ -83,16 +125,16 @@ mod tests {
     #[test]
     fn a_stale_local_source_is_not_confirmed() {
         let latest = LatestSource::new();
-        latest.set(Some(ABC.to_owned()));
+        latest.set(Some(reading(ABC)));
         assert_eq!(confirm(&latest, ABC).as_deref(), Some(ABC));
-        latest.set(Some(WECHAT.to_owned()));
+        latest.set(Some(reading(WECHAT)));
         assert_eq!(confirm(&latest, ABC), None);
         assert_eq!(latest.confirm(None), None);
     }
 
     fn wait_for(latest: &LatestSource, id: Option<&str>) {
         let start = Instant::now();
-        while latest.0.lock().unwrap().as_deref() != id {
+        while latest.reading().as_ref().map(|reading| reading.id.as_str()) != id {
             assert!(start.elapsed() < Duration::from_secs(60), "never {id:?}");
             thread::sleep(Duration::from_millis(1));
         }
@@ -180,19 +222,44 @@ mod tests {
         let read_at = UNIX_EPOCH + Duration::from_secs(1_000_000);
         let after = |seconds| {
             let now = read_at + Duration::from_secs(seconds);
-            reported_source(&report(ABC, read_at), now, max_age)
+            reported_source(&report(ABC, read_at), now, max_age).map(|reading| reading.id)
         };
         assert_eq!(after(0).as_deref(), Some(ABC));
         assert_eq!(after(3).as_deref(), Some(ABC));
         assert_eq!(after(4), None);
         // The clock was set back in between, so the age is unknown.
         let earlier = read_at - Duration::from_secs(1);
-        assert_eq!(
-            reported_source(&report(ABC, read_at), earlier, max_age),
-            None
-        );
+        assert!(reported_source(&report(ABC, read_at), earlier, max_age).is_none());
         for broken in ["", ABC, "soon com.apple.keylayout.ABC", "1000000000 "] {
-            assert_eq!(reported_source(broken, read_at, max_age), None);
+            assert!(reported_source(broken, read_at, max_age).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_source_read_after_the_request_confirms() {
+        let latest = LatestSource::new();
+        latest.set(Some(reading(ABC)));
+        let asked_at = SystemTime::now() + Duration::from_secs(1);
+        let short = Duration::from_millis(50);
+        assert!(latest.is(ABC));
+        assert!(!latest.confirm_new(ABC, asked_at, short).await);
+
+        for (id, confirmed) in [(ABC, true), (WECHAT, false)] {
+            let answer = async {
+                tokio::task::yield_now().await;
+                // Unknown, then still the old reading, then the answer.
+                latest.set(None);
+                tokio::task::yield_now().await;
+                latest.set(Some(reading(ABC)));
+                tokio::task::yield_now().await;
+                latest.set(Some(Reading {
+                    id: id.to_owned(),
+                    read_at: asked_at,
+                }));
+            };
+            let (result, ()) = tokio::join!(latest.confirm_new(ABC, asked_at, LONG), answer);
+            assert_eq!(result, confirmed);
+            latest.set(None);
         }
     }
 }
