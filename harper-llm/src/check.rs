@@ -391,10 +391,10 @@ fn explained_fixes(
         .filter(|(_, _, _, hunk)| hunk.start < hunk.end)
         .collect();
     let only_one = hunks.len() == 1;
-    let added: Vec<String> = hunks
+    let added: Vec<(usize, String)> = hunks
         .iter()
         .filter(|(_, _, (old, _), _)| old.is_empty())
-        .map(|(_, _, (_, new), _)| new.trim().to_owned())
+        .map(|(_, at, (_, new), _)| (*at, new.trim().to_owned()))
         .collect();
 
     hunks
@@ -408,8 +408,12 @@ fn explained_fixes(
             let addition = (raw_old.is_empty() && !split && !only_one)
                 .then(|| {
                     let text = raw_new.trim();
-                    let once = added.iter().filter(|new| *new == text).count() == 1;
-                    change_of_addition(original, at, text, once, changes)
+                    let additions: Vec<usize> = added
+                        .iter()
+                        .filter(|(_, new)| new == text)
+                        .map(|(at, _)| *at)
+                        .collect();
+                    change_of_addition(original, at, text, &additions, changes)
                 })
                 .flatten();
             let change = if split {
@@ -456,55 +460,74 @@ fn has_reason(change: &Change) -> bool {
     !change.why.trim().is_empty() && !says_no_error(&change.why)
 }
 
+/// The tokens of `text` without whitespace, each with its end in `char`s.
+fn words_with_ends(text: &str) -> Vec<(String, usize)> {
+    let mut end = 0;
+    let mut words = Vec::new();
+    for token in tokenize(text) {
+        end += token.chars().count();
+        if !token.trim().is_empty() {
+            words.push((token, end));
+        }
+    }
+    words
+}
+
 /// The change that adds `text` at `at`. Many changes can contain a short text like ",", so the
-/// place of the change decides. A change whose old words are not in the sentence counts only
-/// when `text` is added `once`. When all matching changes can belong to another place, the reason
-/// only says what is missing. `None` when no change with a reason contains `text`.
+/// place of the change decides. `additions` are the places of all such additions in the
+/// sentence. A change whose old words are not in the sentence counts only for a single addition.
+/// When all matching changes can belong to another place, the reason only says what is missing.
+/// `None` when no change with a reason contains `text`.
 fn change_of_addition(
     original: &str,
     at: usize,
     text: &str,
-    once: bool,
+    additions: &[usize],
     changes: &[Change],
 ) -> Option<Change> {
     let changes: Vec<Change> = changes.iter().filter(|c| has_reason(c)).cloned().collect();
     let matching = change_of("", text, &changes)?;
 
-    let mut words = Vec::new();
-    let mut start = 0;
-    for token in tokenize(original) {
-        let end = start + token.chars().count();
-        if !token.trim().is_empty() {
-            words.push((token.to_lowercase(), start, end));
-        }
-        start = end;
-    }
-    let before = words.iter().filter(|(_, _, end)| *end <= at).count();
-
+    let words = words_with_ends(original);
+    let words_before =
+        |words: &[(String, usize)], at: usize| words.iter().filter(|(_, end)| *end <= at).count();
     let (mut here, mut unknown) = (Vec::new(), Vec::new());
     for change in &changes {
-        let old: Vec<String> = tokenize(&change.old.to_lowercase())
+        let old = words_with_ends(&change.old);
+        let offsets: Vec<usize> = to_hunks(&change.old, &change.new)
             .into_iter()
-            .filter(|token| !token.trim().is_empty())
+            .filter(|hunk| hunk.start == hunk.end && hunk.replacement.trim() == text)
+            .map(|hunk| words_before(&old, hunk.start))
             .collect();
-        let places: Vec<usize> = words
-            .windows(old.len().max(1))
-            .enumerate()
-            .filter(|(_, window)| window.iter().map(|(word, _, _)| word).eq(&old))
-            .map(|(i, _)| i)
+        let places: Vec<usize> = (0..words.len())
+            .filter(|_| !old.is_empty())
+            .filter(|&i| {
+                words[i..].len() >= old.len()
+                    && words[i..].iter().zip(&old).all(|(a, b)| a.0 == b.0)
+            })
             .collect();
-        if places.is_empty() {
+        let adds_at = |at: usize| {
+            let before = words_before(&words, at);
+            places
+                .iter()
+                .any(|place| offsets.iter().any(|offset| place + offset == before))
+        };
+
+        if places.is_empty() && !offsets.is_empty() {
             unknown.push(change.clone());
-        } else if places
-            .iter()
-            .any(|&i| i <= before && before <= i + old.len())
+        } else if adds_at(at)
+            // Repeated words: the change can belong to any of the places.
+            && (places.len() == 1 || additions.iter().filter(|&&at| adds_at(at)).count() == 1)
         {
             here.push(change.clone());
         }
     }
 
-    let found = change_of("", text, &here)
-        .or_else(|| once.then(|| change_of("", text, &unknown)).flatten());
+    let found = change_of("", text, &here).or_else(|| {
+        (additions.len() == 1)
+            .then(|| change_of("", text, &unknown))
+            .flatten()
+    });
     Some(found.cloned().unwrap_or_else(|| Change {
         why: if text == "," {
             "A comma (逗号) is missing here.\n这里缺一个逗号。".to_owned()
@@ -991,6 +1014,38 @@ mod tests {
                 "Yes, we agree.",
                 vec![("", ","), ("agrees", "agree")],
                 vec![",", "agree"],
+            ),
+            // The changes next to the comma do not add it there.
+            (
+                "However yes we agree.",
+                "However, yes, we agree.",
+                vec![("However yes", "However, yes"), ("yes", "yes,")],
+                vec!["However, yes", "yes,"],
+            ),
+            (
+                "However yes we agree.",
+                "However, yes, we agree.",
+                vec![("yes", "yes,")],
+                vec![missing_comma, "yes,"],
+            ),
+            (
+                "Well, he say yes we agree.",
+                "Well, he says yes, we agree.",
+                vec![("Well, he say yes", "Well, he says yes")],
+                vec!["Well, he says yes", missing_comma],
+            ),
+            // Repeated words.
+            (
+                "Yes we agree but yes they left.",
+                "Yes, we agree but yes, they left.",
+                vec![("Yes", "Yes,"), ("yes", "yes,")],
+                vec!["Yes,", "yes,"],
+            ),
+            (
+                "So yes we agree but yes they left.",
+                "So yes, we agree but yes, they left.",
+                vec![("yes", "yes,")],
+                vec![missing_comma, missing_comma],
             ),
             // One change can explain two additions.
             (
