@@ -291,7 +291,20 @@ pub fn combine(
         .first()
         .map(|fix| fix.kind.as_str())
         .unwrap_or_default();
-    let fixes = explained_fixes(original, hunks, &changes, kind, "");
+    let mut fixes = explained_fixes(original, hunks, &changes, kind, "");
+    // The changes above have lost their places. A fix of either check keeps its own reason.
+    let known: Vec<SentenceFix> = second
+        .iter()
+        .filter_map(|fix| before_fixes(fix, first))
+        .chain(first.iter().cloned())
+        .collect();
+    for fix in &mut fixes {
+        if let Some(same) = known.iter().find(|known| {
+            (known.start, known.end, &known.replacement) == (fix.start, fix.end, &fix.replacement)
+        }) {
+            *fix = same.clone();
+        }
+    }
 
     if fixes.iter().any(|f| f.why.is_empty())
         || edits_protected(original, &fixes)
@@ -303,6 +316,34 @@ pub fn combine(
         Outcome::Correct
     } else {
         Outcome::Fixed(fixes)
+    })
+}
+
+/// `fix`, a fix of the sentence after `first`, with its offsets in the sentence before `first`.
+/// `None` when it changes text that `first` changed.
+fn before_fixes(fix: &SentenceFix, first: &[SentenceFix]) -> Option<SentenceFix> {
+    let (mut start, mut end) = (fix.start, fix.end);
+    // Each fix of `first`: its start in the corrected sentence, its new and its old length.
+    let mut shifted: Vec<(usize, usize, usize)> = Vec::new();
+    let (mut added, mut removed) = (0, 0);
+    for fix in first {
+        let new_len = fix.replacement.chars().count();
+        shifted.push((fix.start + added - removed, new_len, fix.end - fix.start));
+        added += new_len;
+        removed += fix.end - fix.start;
+    }
+    for (at, new_len, old_len) in shifted.into_iter().rev() {
+        if at + new_len <= start {
+            start = start - new_len + old_len;
+            end = end - new_len + old_len;
+        } else if at < end {
+            return None;
+        }
+    }
+    Some(SentenceFix {
+        start,
+        end,
+        ..fix.clone()
     })
 }
 
@@ -513,11 +554,16 @@ fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> O
         let has_same = own.iter().any(|edit| is_same(&edit));
         // The change can join this edit with the words next to it. Not for an addition: a comma
         // of the change can be an old one.
-        let covers = |(start, own_old, _): &&(usize, Vec<String>, String), offset: usize| {
-            !has_same
-                && !old.is_empty()
-                && *start <= offset
-                && offset + old.len() <= start + own_old.len()
+        let joins = |(_, own_old, own_new): &(usize, Vec<String>, String)| {
+            let edit = Change {
+                old: own_old.join(" "),
+                new: own_new.clone(),
+                ..change.clone()
+            };
+            !has_same && !old.is_empty() && change_of(&old_text, new, &[edit]).is_some()
+        };
+        let covers = |edit: &(usize, Vec<String>, String), offset: usize| {
+            joins(edit) && edit.0 <= offset && offset + old.len() <= edit.0 + edit.1.len()
         };
         let places: Vec<usize> = (0..words.len())
             .filter(|_| !change_words.is_empty())
@@ -533,11 +579,11 @@ fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> O
             places.iter().filter(|&&place| place <= at).any(|place| {
                 let offset = at - place;
                 own.iter()
-                    .any(|edit| is_same(&edit) && edit.0 == offset || covers(&edit, offset))
+                    .any(|edit| is_same(&edit) && edit.0 == offset || covers(edit, offset))
             })
         };
 
-        if places.is_empty() && (has_same || !old.is_empty()) {
+        if places.is_empty() && (has_same || own.iter().any(joins)) {
             unknown.push(change.clone());
         } else if edits_at(*at)
             // Repeated words: the change can belong to any of the places.
@@ -1108,6 +1154,43 @@ mod tests {
     }
 
     #[test]
+    fn joined_fixes_keep_the_reasons_of_their_places() {
+        for kind in ["grammar", "word"] {
+            let fixes = |sentence: &str, text: &str, changes: &[(&str, &str)]| {
+                let changes: Vec<_> = changes
+                    .iter()
+                    .map(|(old, new)| json!({ "old": old, "new": new, "kind": kind, "why": new }))
+                    .collect();
+                let fix = json!({ "id": 1, "text": text, "changes": changes });
+                let fix = serde_json::from_value(fix).unwrap();
+                match evaluate(sentence, &mask(sentence), &fix, 1.0) {
+                    Outcome::Fixed(fixes) => fixes,
+                    outcome => panic!("{outcome:?}"),
+                }
+            };
+            let original = "We need a apple and a hour and he see a owl.";
+            let corrected = "We need an apple and an hour and he see a owl.";
+            let first = fixes(
+                original,
+                corrected,
+                &[("a apple", "an apple"), ("a hour", "an hour")],
+            );
+            let second = fixes(
+                corrected,
+                "We need an apple and an hour and he sees an owl.",
+                &[("see", "sees"), ("a owl", "an owl")],
+            );
+
+            let joined = combine(original, &first, &second, 1.0).unwrap();
+            let Outcome::Fixed(joined) = joined else {
+                panic!("{joined:?}")
+            };
+            let whys: Vec<_> = joined.iter().map(|fix| fix.why.as_str()).collect();
+            assert_eq!(whys, ["an apple", "an hour", "sees", "an owl"]);
+        }
+    }
+
+    #[test]
     fn a_replacement_never_shows_the_reason_of_another_place() {
         let an = "\"a\" should be \"an\" here.\n这里应把 a 改成 an。";
         let not_the = "\"the\" is not needed here.\n这里不需要 the。";
@@ -1168,6 +1251,14 @@ mod tests {
                 "We like nature and music.",
                 vec![("the music", "music")],
                 vec![not_the, "music"],
+            ),
+            // The quote is not exact, and the change does not make the first edit.
+            (
+                "grammar",
+                "We like the nature and the cats is here.",
+                "We like nature and the cats are here.",
+                vec![("The cats is", "The cats are")],
+                vec![not_the, "The cats are"],
             ),
             // The quote is not exact, but only one edit fits.
             (
