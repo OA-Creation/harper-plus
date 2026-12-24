@@ -19,11 +19,7 @@ pub fn enable<R: Runtime>(app: &AppHandle<R>) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     if let Some(path) = path() {
         let program = std::env::current_exe()?.canonicalize()?;
-        std::fs::create_dir_all(path.parent().unwrap_or(&path))?;
-        return Ok(std::fs::write(
-            path,
-            entry(&program, &app.config().identifier),
-        )?);
+        return replace(&path, &entry(&program, &app.config().identifier));
     }
     Ok(app.autolaunch().enable()?)
 }
@@ -51,6 +47,20 @@ pub fn refresh(app: &AppHandle) -> anyhow::Result<()> {
 #[cfg(target_os = "macos")]
 fn path() -> Option<std::path::PathBuf> {
     dirs::home_dir().map(|home| home.join(format!("Library/LaunchAgents/{ENTRY}.plist")))
+}
+
+/// A failed write keeps the old entry, or none if launch at login was off.
+#[cfg(any(target_os = "macos", test))]
+fn replace(path: &Path, entry: &str) -> anyhow::Result<()> {
+    use std::io::Write;
+
+    let folder = path.parent().unwrap_or(path);
+    std::fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(entry.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path)?;
+    Ok(())
 }
 
 /// The autostart plugin cannot write `AssociatedBundleIdentifiers`. Without it, macOS lists the
@@ -126,6 +136,23 @@ mod tests {
         assert!(
             entry(Path::new("/A & <B"), "test.app").contains("<string>/A &amp; &lt;B</string>")
         );
+    }
+
+    #[test]
+    fn the_entry_is_replaced_whole_or_not_at_all() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("LaunchAgents");
+        let path = folder.join("entry.plist");
+        replace(&path, "old").unwrap();
+        replace(&path, "new").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+
+        // Replacing a folder fails after the new content was written.
+        let blocked = folder.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(replace(&blocked, "new").is_err());
+        assert!(blocked.is_dir());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
     }
 
     #[cfg(target_os = "macos")]
