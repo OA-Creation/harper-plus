@@ -1,6 +1,7 @@
 //! Sentence selection, batching, caching and conversion to Harper lints.
 use crate::LlmConfig;
 use crate::check::{Outcome, apply_fixes, combine, interpret, prepare};
+use crate::mask::may_be_cut_off;
 use anyhow::{Result, ensure};
 use harper_core::linting::{Lint, LintKind, Suggestion};
 use harper_core::{Dialect, Document, Span, Token, TokenStringExt};
@@ -34,7 +35,8 @@ pub struct Lookup {
     /// The text of the sentences that are not in the cache yet.
     pub missing: Vec<String>,
     /// The last sentence of the document, if it is not in the cache and only
-    /// [`LlmConfig::complete_sentences_only`] keeps it out of `missing`.
+    /// [`LlmConfig::complete_sentences_only`] keeps it out of `missing`. Left out when it may
+    /// stop inside code, a link or an address, which cannot be masked yet.
     pub unfinished: Option<String>,
 }
 
@@ -75,8 +77,11 @@ impl<T: LlmTransport> LlmChecker<T> {
             if let Some(outcome) = self.cache.get(&sentence.text) {
                 result.lints.extend(outcome_to_lints(&sentence, outcome));
             } else if self.config.complete_sentences_only && !sentence.complete {
-                let rest = &document.get_source()[sentence.span.end..];
-                if rest.iter().all(|c| c.is_whitespace()) {
+                let (before, rest) = document.get_source().split_at(sentence.span.end);
+                // Code and links end with their paragraph.
+                let before: String = before.iter().collect();
+                let paragraph = before.rsplit("\n\n").next().unwrap_or_default();
+                if rest.iter().all(|c| c.is_whitespace()) && !may_be_cut_off(paragraph) {
                     result.unfinished = Some(sentence.text);
                 }
             } else if seen.insert(sentence.text.clone()) {
@@ -344,6 +349,40 @@ mod tests {
             let result = checker.lookup(&Document::new_markdown_default_curated(text));
             assert_eq!(result.missing, missing, "{text}");
             assert_eq!(result.unfinished.as_deref(), unfinished, "{text}");
+        }
+    }
+
+    #[test]
+    fn half_written_code_and_links_are_never_unfinished_sentences() {
+        let fake = Fake(Mutex::default());
+        let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
+        let mut unfinished = |text: &str| {
+            checker
+                .lookup(&Document::new_markdown_default_curated(text))
+                .unfinished
+                .is_some()
+        };
+        for text in [
+            "Please run `export DEMO=abc123",
+            "Please run `first. Then run second DEMO",
+            "Please read the [DEMO page",
+            "Please read the [DEMO page](https://example.org",
+            "Please read the [[DEMO page",
+            "The result is $x + DEMO",
+            "Please use the <span DEMO",
+            "Please connect to demo:DEMO",
+            "Please set the DEMO=abc123",
+            "Please write to demo@exam",
+        ] {
+            assert!(!unfinished(text), "{text}");
+        }
+        for text in [
+            "Please run `export DEMO=abc123` now",
+            "Please run `this\n\nthen it cost $5 at 10:30",
+            "Here is the plan:",
+            "Please read https://example.org/DEMO now",
+        ] {
+            assert!(unfinished(text), "{text}");
         }
     }
 

@@ -150,6 +150,20 @@ pub fn protected_ranges(text: &str) -> Vec<Range<usize>> {
     merged
 }
 
+/// Whether protected content may have started in `text` without its end, which is still to be
+/// written: code, a link, math, a tag, or an address or password as the last word.
+pub fn may_be_cut_off(text: &str) -> bool {
+    static OPEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[`\[]|<[a-zA-Z/!]|\$[^\s\d]").unwrap());
+    let masked = mask(text).text;
+    let last_word = masked.split_whitespace().last().unwrap_or_default();
+    OPEN.is_match(&masked)
+        || last_word.contains(char::is_alphabetic)
+            && last_word
+                .trim_end_matches(|c: char| c.is_ascii_punctuation())
+                .contains([':', '/', '@', '.', '=', '\\'])
+}
+
 /// Replaces protected spans with numbered placeholders.
 pub fn mask(text: &str) -> Masked {
     let mut originals = Vec::new();

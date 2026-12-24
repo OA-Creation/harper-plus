@@ -32,7 +32,8 @@ use crate::config::{AiProvider, AiSettings};
 const CHECK_DEBOUNCE: Duration = Duration::from_millis(600);
 /// A last sentence without final punctuation may still grow, so it waits for longer.
 const UNFINISHED_DEBOUNCE: Duration = Duration::from_secs(2);
-/// The pause between two requests for the same unfinished sentence while it is being written.
+/// The time between two checks of unfinished sentences, because the same one may be sent again
+/// after each change to it.
 const UNFINISHED_INTERVAL: Duration = Duration::from_secs(8);
 /// Longer texts are not sent, to limit the cost of opening a large document.
 const MAX_TEXT_BYTES: usize = 16_000;
@@ -161,8 +162,8 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     /// Texts whose request failed since the last success. Survives `cancel`, so that switching
     /// apps during an outage does not send them again.
     failed_texts: FailedTexts,
-    /// The first words of the unfinished sentence that was sent last, and when.
-    last_unfinished: Option<(String, Instant)>,
+    /// When the last check of an unfinished sentence started.
+    last_unfinished: Option<Instant>,
 }
 
 impl<T: LlmTransport + 'static> LlmWorker<T> {
@@ -223,11 +224,11 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         }
         current.receive();
         if let Some(latest) = &current.latest
-            && let Some(sentence) = &latest.unfinished
+            && latest.unfinished.is_some()
             && settled >= UNFINISHED_DEBOUNCE.max(request.local_debounce)
-            && self.last_unfinished.as_ref().is_none_or(|(start, sent)| {
-                *start != first_words(sentence) || sent.elapsed() >= UNFINISHED_INTERVAL
-            })
+            && self
+                .last_unfinished
+                .is_none_or(|start| start.elapsed() >= UNFINISHED_INTERVAL)
         {
             current.prepared = true;
         }
@@ -253,8 +254,8 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 .latest
                 .as_mut()
                 .and_then(|checked| checked.unfinished.take());
-            if let Some(sentence) = &unfinished {
-                self.last_unfinished = Some((first_words(sentence), Instant::now()));
+            if unfinished.is_some() {
+                self.last_unfinished = Some(Instant::now());
             }
             current.check = Some(start_check(
                 &self.runtime,
@@ -451,13 +452,6 @@ fn start_check<T: LlmTransport + 'static>(
         });
     });
     Check { task, results }
-}
-
-/// Tells whether an unfinished sentence is still the same one after more typing. The word being
-/// typed can be the last one of at least three.
-fn first_words(sentence: &str) -> String {
-    let words: Vec<_> = sentence.split_whitespace().take(2).collect();
-    words.join(" ")
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {

@@ -662,23 +662,27 @@ fn finished_sentences_do_not_wait_for_an_unfinished_one() {
 }
 
 #[test]
-fn writing_on_does_not_send_the_sentence_at_every_pause() {
+fn unfinished_sentences_are_not_sent_at_every_pause() {
     let transport = FakeTransport::default();
     let mut worker = transport.worker();
-    let mut pause_at = |worker: &mut _, text: &str| {
-        read_after(worker, text, UNFINISHED_DEBOUNCE);
-        transport.requests()
-    };
-    assert_eq!(pause_at(&mut worker, "Yesterday we go"), 1);
-    assert_eq!(pause_at(&mut worker, "Yesterday we go to"), 1);
-    assert_eq!(pause_at(&mut worker, UNFINISHED), 1);
-    // Another sentence does not wait.
-    assert_eq!(pause_at(&mut worker, "They walk to the house"), 2);
+    let last = "They walks to the house";
+    // Writing on, changing the start, and going back and forth between two editors.
+    for text in [
+        "Yesterday we go",
+        "Yesterday we go to",
+        "And yesterday we go to",
+        last,
+        "Yesterday we go to the",
+        last,
+    ] {
+        read_after(&mut worker, text, UNFINISHED_DEBOUNCE);
+        assert_eq!(transport.requests(), 1, "{text}");
+    }
 
-    assert_eq!(pause_at(&mut worker, "They walk to the house now"), 2);
-    worker.last_unfinished.as_mut().unwrap().1 -= UNFINISHED_INTERVAL;
-    poll(&mut worker, "They walk to the house now");
-    wait_until("the rest is sent", || transport.requests() == 3);
+    *worker.last_unfinished.as_mut().unwrap() -= UNFINISHED_INTERVAL;
+    poll(&mut worker, last);
+    wait_until("the last text is sent", || transport.requests() == 2);
+    assert!(transport.prompts.lock().unwrap()[1].1.contains(last));
 }
 
 #[test]
