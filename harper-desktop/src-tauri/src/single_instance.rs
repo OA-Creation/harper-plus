@@ -38,6 +38,9 @@ pub fn acquire(folder: &Path, grace: Duration) -> io::Result<Option<InstanceLock
 mod tests {
     use super::*;
 
+    /// A process that a parallel test is just starting holds the lock too, until it runs its program.
+    const FREED: Duration = Duration::from_secs(60);
+
     #[test]
     fn a_second_copy_is_refused_while_the_first_runs() {
         let folder = tempfile::tempdir().unwrap();
@@ -46,7 +49,7 @@ mod tests {
         assert!(first.is_some());
         assert!(acquire(&folder, Duration::ZERO).unwrap().is_none());
         drop(first);
-        assert!(acquire(&folder, Duration::ZERO).unwrap().is_some());
+        assert!(acquire(&folder, FREED).unwrap().is_some());
     }
 
     #[test]
@@ -58,7 +61,7 @@ mod tests {
                 thread::sleep(Duration::from_millis(200));
                 drop(old);
             });
-            let new = acquire(folder.path(), Duration::from_secs(60)).unwrap();
+            let new = acquire(folder.path(), FREED).unwrap();
             assert!(new.is_some());
         });
     }
@@ -73,7 +76,7 @@ mod tests {
             .spawn()
             .unwrap();
         drop(first);
-        let second = acquire(folder.path(), Duration::ZERO).unwrap();
+        let second = acquire(folder.path(), FREED).unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
         assert!(second.is_some());
