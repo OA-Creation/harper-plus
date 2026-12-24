@@ -1,7 +1,7 @@
 //! Sentence selection, batching, caching and conversion to Harper lints.
 use crate::LlmConfig;
 use crate::check::{Outcome, apply_fixes, combine, interpret, prepare};
-use crate::mask::may_be_cut_off;
+use crate::mask::ends_in_plain_prose;
 use anyhow::{Result, ensure};
 use harper_core::linting::{Lint, LintKind, Suggestion};
 use harper_core::{Dialect, Document, Span, Token, TokenStringExt};
@@ -35,8 +35,8 @@ pub struct Lookup {
     /// The text of the sentences that are not in the cache yet.
     pub missing: Vec<String>,
     /// The last sentence of the document, if it is not in the cache and only
-    /// [`LlmConfig::complete_sentences_only`] keeps it out of `missing`. Left out when it may
-    /// stop inside code, a link or an address, which cannot be masked yet.
+    /// [`LlmConfig::complete_sentences_only`] keeps it out of `missing`. Left out unless
+    /// [`ends_in_plain_prose`], because half-written code or links cannot be masked.
     pub unfinished: Option<String>,
 }
 
@@ -78,10 +78,8 @@ impl<T: LlmTransport> LlmChecker<T> {
                 result.lints.extend(outcome_to_lints(&sentence, outcome));
             } else if self.config.complete_sentences_only && !sentence.complete {
                 let (before, rest) = document.get_source().split_at(sentence.span.end);
-                // Code and links end with their paragraph.
                 let before: String = before.iter().collect();
-                let paragraph = before.rsplit("\n\n").next().unwrap_or_default();
-                if rest.iter().all(|c| c.is_whitespace()) && !may_be_cut_off(paragraph) {
+                if rest.iter().all(|c| c.is_whitespace()) && ends_in_plain_prose(&before) {
                     result.unfinished = Some(sentence.text);
                 }
             } else if seen.insert(sentence.text.clone()) {
@@ -337,14 +335,14 @@ mod tests {
         let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
         for (text, missing, unfinished) in [
             (
-                "We has a plan\n\nHe go home. im the iron man\n",
+                "We has a plan\n\nHe go home. im the new cook\n",
                 vec!["He go home."],
-                Some("im the iron man"),
+                Some("im the new cook"),
             ),
-            ("im the iron man.", vec!["im the iron man."], None),
-            ("im the iron man\n\nHe go home.", vec!["He go home."], None),
-            ("im the iron man\n\nok", vec![], None),
-            ("im the iron man\n\n```\nlet x = 1;\n```", vec![], None),
+            ("im the new cook.", vec!["im the new cook."], None),
+            ("im the new cook\n\nHe go home.", vec!["He go home."], None),
+            ("im the new cook\n\nok", vec![], None),
+            ("im the new cook\n\n```\nlet x = 1;\n```", vec![], None),
         ] {
             let result = checker.lookup(&Document::new_markdown_default_curated(text));
             assert_eq!(result.missing, missing, "{text}");
@@ -364,24 +362,38 @@ mod tests {
         };
         for text in [
             "Please run `export DEMO=abc123",
-            "Set $HOME then run `echo $NAME DEMO",
+            "Set $HOME then run `$NAME DEMO",
+            "Set $HOME then run ``$NAME DEMO",
+            "- Open the terminal\n\n    Please run `export DEMO=abc123",
+            "- Open the page\n\n    Please read the [DEMO page",
+            "```\na\n\nb\n```\nThen please run `export DEMO=abc123",
+            "```\na\n\nb\n```\nThen please run ``export DEMO=abc123",
+            "Please run `export DEMO` now",
             "Please run `first. Then run second DEMO",
             "Please read the [DEMO page",
             "Please read the [DEMO page](https://example.org",
             "Please read the [[DEMO page",
             "The result is $x + DEMO",
+            "The result is $2x + DEMO",
+            "Please check this ```js\nlet a\n\nreturn the DEMO",
+            "Please set demo = \"DEMO\"",
+            "Please connect to 192.0.2",
             "Please use the <span DEMO",
             "Please connect to demo:DEMO",
+            "Please connect to demo1:4DEMO",
+            "Please connect to demo1:8080",
+            "Please connect to demo:%DEMO",
+            "Please connect to demo:-DEMO",
+            "Please connect to (demo:'DEMO",
             "Please set the DEMO=abc123",
             "Please write to demo@exam",
         ] {
             assert!(!unfinished(text), "{text}");
         }
         for text in [
-            "Please run `export DEMO=abc123` now",
-            "Please run `this\n\nthen it cost $5 at 10:30",
+            "Read https://example.org/DEMO first.\n\nThen it's 3.5% off at 10:30 (a well-known shop)",
             "Here is the plan:",
-            "Please read https://example.org/DEMO now",
+            "我 think this are good 😀",
         ] {
             assert!(unfinished(text), "{text}");
         }

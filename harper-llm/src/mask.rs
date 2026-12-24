@@ -150,20 +150,18 @@ pub fn protected_ranges(text: &str) -> Vec<Range<usize>> {
     merged
 }
 
-/// Whether protected content may have started in `text` without its end, which is still to be
-/// written: code, a link, math, a tag, or an address or password as the last word.
-pub fn may_be_cut_off(text: &str) -> bool {
-    static OPEN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[`\[]|<[a-zA-Z/!]|\$[^\s\d]").unwrap());
-    let masked = mask(text).text;
-    let last_word = masked.split_whitespace().last().unwrap_or_default();
-    // Another protected span, like the one from `$A` to `$B`, can hide an open backtick.
-    text.matches('`').count() % 2 == 1
-        || OPEN.is_match(&masked)
-        || last_word.contains(char::is_alphabetic)
-            && last_word
-                .trim_end_matches(|c: char| c.is_ascii_punctuation())
-                .contains([':', '/', '@', '.', '=', '\\', '⟦'])
+/// Whether the last paragraph of `text` has only plain words and numbers with punctuation around
+/// them, and no code comes before it. Anything else may be the start of code, a link, math, a tag,
+/// an address or a password, which cannot be masked before its end is written.
+pub fn ends_in_plain_prose(text: &str) -> bool {
+    // Like "well-known", "it's", "3.5" and "10:30".
+    static PLAIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[a-zA-Z0-9'\-[^\x00-\x7f]]*|\d+[.,:]\d+)$").unwrap());
+    let paragraph = text.rsplit("\n\n").next().unwrap_or_default();
+    !text.contains('`')
+        && paragraph
+            .split_whitespace()
+            .all(|word| PLAIN.is_match(word.trim_matches(|c| r#",.!?;:'"()%&-"#.contains(c))))
 }
 
 /// Replaces protected spans with numbered placeholders.
