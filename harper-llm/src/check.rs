@@ -313,9 +313,23 @@ pub fn combine(
 fn split_adjacent(chars: &[char], hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
     let old: String = chars[hunk.start..hunk.end].iter().collect();
     let explained_whole = change_of(&old, &hunk.replacement, changes).is_some();
+    let exact =
+        |before: &str, after: &str| changes.iter().any(|c| c.old == before && c.new == after);
+    let explained = |before: &str, after: &str| {
+        change_of(before, after, changes)
+            .is_some_and(|c| !c.why.trim().is_empty() && !says_no_error(&c.why))
+    };
     let old = tokenize(&old);
     let new = tokenize(&hunk.replacement);
     if old.len() < 3 || old.len() != new.len() {
+        return vec![hunk];
+    }
+    let all_pairs = |matches: &dyn Fn(&str, &str) -> bool| {
+        old.iter()
+            .zip(&new)
+            .all(|(before, after)| before == after || matches(before, after))
+    };
+    if !all_pairs(&exact) && (explained_whole || !all_pairs(&explained)) {
         return vec![hunk];
     }
     let mut start = hunk.start;
@@ -323,11 +337,7 @@ fn split_adjacent(chars: &[char], hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
     for (before, after) in old.iter().zip(new) {
         let end = start + before.chars().count();
         if *before != after {
-            if before.trim().is_empty()
-                || after.trim().is_empty()
-                || !(changes.iter().any(|c| c.old == *before && c.new == after)
-                    || !explained_whole && change_of(before, &after, changes).is_some())
-            {
+            if before.trim().is_empty() || after.trim().is_empty() {
                 return vec![hunk];
             }
             parts.push(Hunk {
@@ -735,6 +745,23 @@ mod tests {
             panic!("not fixed");
         };
         assert_eq!(fixes.len(), 2);
+
+        // Without a reason for one part, the only fix keeps the reason of the sentence.
+        let good = "A contraction.";
+        for (comma_why, word_why) in [("", good), ("No changes needed.", good), (good, "")] {
+            let sentence = "I like the house, its nice.";
+            let fix = json!({
+                "id": 1,
+                "text": "I like the house; it's nice.",
+                "why": "Two clauses.",
+                "changes": [
+                    { "old": "house,", "new": "house;", "why": comma_why },
+                    { "old": "its", "new": "it's", "why": word_why },
+                ],
+            });
+            let expected = (", its".to_owned(), String::new(), "Two clauses.".to_owned());
+            assert_eq!(reasons(sentence, fix), [expected]);
+        }
 
         for changes in [[("has", "have"), comma], [("has", "have"), word]] {
             assert_eq!(
