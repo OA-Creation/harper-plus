@@ -354,7 +354,7 @@ fn split_adjacent(original: &str, hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
         let part = anchor_insertion(original, part.clone());
         part.start < part.end
             && change_of(&slice(part.start, part.end), &part.replacement, changes)
-                .is_some_and(|c| !c.why.trim().is_empty() && !says_no_error(&c.why))
+                .is_some_and(has_reason)
     };
     if parts.iter().all(exact) || (!explained_whole && parts.iter().all(explained)) {
         parts
@@ -386,22 +386,36 @@ fn explained_fixes(
         .map(|(split, hunk)| {
             let old: String = original_chars[hunk.start..hunk.end].iter().collect();
             let raw = (old, hunk.replacement.clone());
-            (split, raw, anchor_insertion(original, hunk))
+            (split, hunk.start, raw, anchor_insertion(original, hunk))
         })
-        .filter(|(_, _, hunk)| hunk.start < hunk.end)
+        .filter(|(_, _, _, hunk)| hunk.start < hunk.end)
         .collect();
     let only_one = hunks.len() == 1;
+    let added: Vec<String> = hunks
+        .iter()
+        .filter(|(_, _, (old, _), _)| old.is_empty())
+        .map(|(_, _, (_, new), _)| new.trim().to_owned())
+        .collect();
 
     hunks
         .into_iter()
-        .map(|(split, (raw_old, raw_new), hunk)| {
+        .map(|(split, at, (raw_old, raw_new), hunk)| {
             let old: String = original_chars[hunk.start..hunk.end].iter().collect();
             let raw = || change_of(&raw_old, &raw_new, changes);
             let anchored = || change_of(&old, &hunk.replacement, changes);
             // A split needs a reason for the anchored text: "," alone also matches the change of
             // another comma.
+            let addition = (raw_old.is_empty() && !split && !only_one)
+                .then(|| {
+                    let text = raw_new.trim();
+                    let once = added.iter().filter(|new| *new == text).count() == 1;
+                    change_of_addition(original, at, text, once, changes)
+                })
+                .flatten();
             let change = if split {
                 anchored()
+            } else if addition.is_some() {
+                addition.as_ref()
             } else {
                 raw().or_else(anchored)
             };
@@ -436,6 +450,69 @@ fn explained_fixes(
             }
             fixes
         })
+}
+
+fn has_reason(change: &Change) -> bool {
+    !change.why.trim().is_empty() && !says_no_error(&change.why)
+}
+
+/// The change that adds `text` at `at`. Many changes can contain a short text like ",", so the
+/// place of the change decides. A change whose old words are not in the sentence counts only
+/// when `text` is added `once`. When all matching changes can belong to another place, the reason
+/// only says what is missing. `None` when no change with a reason contains `text`.
+fn change_of_addition(
+    original: &str,
+    at: usize,
+    text: &str,
+    once: bool,
+    changes: &[Change],
+) -> Option<Change> {
+    let changes: Vec<Change> = changes.iter().filter(|c| has_reason(c)).cloned().collect();
+    let matching = change_of("", text, &changes)?;
+
+    let mut words = Vec::new();
+    let mut start = 0;
+    for token in tokenize(original) {
+        let end = start + token.chars().count();
+        if !token.trim().is_empty() {
+            words.push((token.to_lowercase(), start, end));
+        }
+        start = end;
+    }
+    let before = words.iter().filter(|(_, _, end)| *end <= at).count();
+
+    let (mut here, mut unknown) = (Vec::new(), Vec::new());
+    for change in &changes {
+        let old: Vec<String> = tokenize(&change.old.to_lowercase())
+            .into_iter()
+            .filter(|token| !token.trim().is_empty())
+            .collect();
+        let places: Vec<usize> = words
+            .windows(old.len().max(1))
+            .enumerate()
+            .filter(|(_, window)| window.iter().map(|(word, _, _)| word).eq(&old))
+            .map(|(i, _)| i)
+            .collect();
+        if places.is_empty() {
+            unknown.push(change.clone());
+        } else if places
+            .iter()
+            .any(|&i| i <= before && before <= i + old.len())
+        {
+            here.push(change.clone());
+        }
+    }
+
+    let found = change_of("", text, &here)
+        .or_else(|| once.then(|| change_of("", text, &unknown)).flatten());
+    Some(found.cloned().unwrap_or_else(|| Change {
+        why: if text == "," {
+            "A comma (逗号) is missing here.\n这里缺一个逗号。".to_owned()
+        } else {
+            format!("\"{text}\" is missing here.\n这里缺少 {text}。")
+        },
+        ..matching.clone()
+    }))
 }
 
 /// Joins two reasons that can each have a Chinese line. Without one of them, the fix counts as
@@ -868,6 +945,74 @@ mod tests {
                 check(sentence, text, &changes, 1.0),
                 Outcome::Rejected(Rejection::MissingReason)
             );
+        }
+    }
+
+    #[test]
+    fn an_addition_never_shows_the_reason_of_another_place() {
+        let missing_comma = "A comma (逗号) is missing here.\n这里缺一个逗号。";
+        let missing_a = "\"a\" is missing here.\n这里缺少 a。";
+        for (sentence, text, changes, expected) in [
+            (
+                "In the end its nice but yes we agree.",
+                "In the end, it's nice but yes, we agree.",
+                vec![("end", "end,"), ("its", "it's"), ("yes", "yes,")],
+                vec!["end,", "it's", "yes,"],
+            ),
+            // Nothing explains the second comma.
+            (
+                "In the end its nice but yes we agree.",
+                "In the end, it's nice but yes, we agree.",
+                vec![("end", "end,"), ("its", "it's")],
+                vec!["end,", "it's", missing_comma],
+            ),
+            // The comma in the first change is not new.
+            (
+                "Well, he go home and yes we agree.",
+                "Well, he goes home and yes, we agree.",
+                vec![("Well, he go", "Well, he goes")],
+                vec!["Well, he goes", missing_comma],
+            ),
+            (
+                "He has cat and she has dog.",
+                "He has a cat and she has a dog.",
+                vec![("dog", "a dog")],
+                vec![missing_a, "a dog"],
+            ),
+            // The model does not say which place it means.
+            (
+                "Yes we agree but no they left.",
+                "Yes, we agree but no, they left.",
+                vec![("", ",")],
+                vec![missing_comma, missing_comma],
+            ),
+            (
+                "Yes we agrees.",
+                "Yes, we agree.",
+                vec![("", ","), ("agrees", "agree")],
+                vec![",", "agree"],
+            ),
+            // One change can explain two additions.
+            (
+                "My friend who is tall left and he go home.",
+                "My friend, who is tall, left and he goes home.",
+                vec![
+                    ("friend who is tall", "friend, who is tall,"),
+                    ("go", "goes"),
+                ],
+                vec!["friend, who is tall,", "friend, who is tall,", "goes"],
+            ),
+        ] {
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|(old, new)| json!({ "old": old, "new": new, "why": new }))
+                .collect();
+            let fix = json!({ "id": 1, "text": text, "changes": changes });
+            let whys: Vec<_> = reasons(sentence, fix)
+                .into_iter()
+                .map(|(_, _, why)| why)
+                .collect();
+            assert_eq!(whys, expected, "{sentence}");
         }
     }
 
