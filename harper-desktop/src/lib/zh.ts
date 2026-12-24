@@ -44,6 +44,8 @@ export const zh: Record<string, string> = {
 	'Check for updates': '检查更新',
 	'Checking for updates...': '正在检查更新……',
 	'Harper is up to date.': 'Harper 已是最新版本。',
+	'This is a test build. Install a release to get updates.':
+		'这是测试版，不会自动更新。要更新请安装正式版。',
 	'Unable to check for updates: {error}': '无法检查更新：{error}',
 	'Loading update setting...': '正在读取更新设置……',
 	'Saving update setting...': '正在保存更新设置……',
@@ -281,7 +283,7 @@ export const zh: Record<string, string> = {
 	'Go to': '进入',
 	'Privacy & Security → Device Control and Data Access':
 		'隐私与安全性 → 辅助功能（Device Control and Data Access）',
-	'and enable Harper Plus for Mac.': '打开 Harper Plus for Mac 的开关。',
+	'and enable {app}.': '打开 {app} 的开关。',
 	'Come back here to continue.': '回到这里继续。',
 	'Open System Settings': '打开“系统设置”',
 	'Permission granted': '已获得权限',
@@ -289,8 +291,8 @@ export const zh: Record<string, string> = {
 	'Permission check unavailable': '无法检查权限',
 	'Checking permission…': '正在检查权限……',
 	'Having trouble?': '遇到问题？',
-	'If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove Harper Plus for Mac from the permission list and add it again.':
-		'如果已经授权但 Harper 没有识别到，请重启 Harper。仍然不行的话，把 Harper Plus for Mac 从权限列表里移除，再重新添加。',
+	'If you’ve already granted permission and Harper isn’t detecting it, try restarting Harper. If that doesn’t help, remove {app} from the permission list and add it again.':
+		'如果已经授权但 Harper 没有识别到，请重启 Harper。仍然不行的话，把 {app} 从权限列表里移除，再重新添加。',
 	'Unable to set up Accessibility: {error}': '无法设置辅助功能权限：{error}',
 	'Unable to open System Settings: {error}': '无法打开“系统设置”：{error}',
 	'Loading integration state...': '正在读取应用设置……',

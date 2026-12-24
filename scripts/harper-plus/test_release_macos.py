@@ -55,6 +55,7 @@ class Release(unittest.TestCase):
         gate = (SCRIPTS / "require-checks.sh").read_text()
         names = gate.split("required='")[1].split("'")[0].splitlines()
         self.set(sha=self.head(), macos="success", identities=[IDENTITY], releases={},
+                 app_name="Harper Plus for Mac",
                  checks=[{"name": name, "status": "completed", "conclusion": "success"}
                          for name in names])
 
@@ -108,6 +109,16 @@ class Release(unittest.TestCase):
 
     def test_publish(self):
         self.assert_published(self.publish())
+
+    def test_a_test_build_name_is_never_released(self):
+        self.set(app_name=f"Harper Plus for Mac 测试版 {VERSION}")
+        for mode in ("--dry-run", "--publish"):
+            with self.subTest(mode):
+                code, output, calls = self.run_script("release-macos.sh", mode, VERSION)
+                self.assertNotEqual(code, 0, output)
+                self.assertIn("must be named Harper Plus for Mac", output)
+                self.assertNotIn("codesign --force", calls)
+                self.assertNotIn("gh release", calls)
 
     def write_notes(self, text):
         path = self.repo / f"docs/harper-plus/release-notes-{VERSION}.md"

@@ -41,6 +41,7 @@ def build(config):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("license")
     (app / "Info.plist").write_bytes(plistlib.dumps({
+        "CFBundleName": state["app_name"], "CFBundleDisplayName": state["app_name"],
         "CFBundleIdentifier": "com.klaragraff.harper",
         "CFBundleShortVersionString": config["version"]}))
 

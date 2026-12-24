@@ -1,4 +1,5 @@
 <script lang="ts">
+import { getName } from '@tauri-apps/api/app';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Button, Logo } from 'components';
 import { onMount } from 'svelte';
@@ -8,6 +9,7 @@ import { t } from '$lib/i18n';
 const SOURCE_URL = 'https://github.com/OA-Creation/harper-plus';
 const ISSUE_URL = 'https://github.com/OA-Creation/harper-plus/issues/new/choose';
 
+let appName = 'Harper Plus for Mac';
 let currentVersion = '';
 
 onMount(() => {
@@ -16,6 +18,7 @@ onMount(() => {
 
 async function loadCurrentVersion() {
 	try {
+		appName = await getName();
 		currentVersion = await Client.getCurrentVersion();
 	} catch (error) {
 		console.error('Unable to load Harper Desktop version.', error);
@@ -25,7 +28,7 @@ async function loadCurrentVersion() {
 
 <section class="about">
         <div class="about-mark" aria-hidden="true"><Logo /></div>
-        <h1>Harper Plus for Mac</h1>
+        <h1>{appName}</h1>
         <p class="muted">{$t('Version {version}', { version: currentVersion || $t('unknown') })}</p>
         <p>
           {$t(
