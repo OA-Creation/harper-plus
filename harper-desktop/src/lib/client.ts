@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart';
+import { disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import type {
 	Dialect,
 	Lint,
@@ -274,7 +274,7 @@ export class Client {
 
 	static async setLaunchAtStartup(enabled: boolean): Promise<void> {
 		if (enabled) {
-			await enable();
+			await invoke('enable_launch_at_login');
 		} else {
 			await disable();
 		}
