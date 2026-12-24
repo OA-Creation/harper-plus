@@ -3,7 +3,6 @@ mod accessibility_activation;
 mod accessibility_text;
 mod app_catalog;
 mod app_icons;
-pub mod app_nap;
 mod core_foundation_utilities;
 mod estimated_bounds;
 mod focused_target;

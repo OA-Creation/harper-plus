@@ -365,7 +365,6 @@ pub fn run_highlighter(has_parent: bool) {
     #[cfg(target_os = "macos")]
     let broker = {
         use mac_broker::input_source::{allows_checking, current_id, start_watcher};
-        mac_broker::app_nap::opt_out();
         start_watcher();
         let snapshot = config_snapshot.clone();
         let debounce = lint_debounce_state.clone();
