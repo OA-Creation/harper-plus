@@ -8,6 +8,7 @@ use std::{
     io,
     sync::Arc,
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 use tokio::io::AsyncWrite;
 use tokio::{
@@ -15,6 +16,19 @@ use tokio::{
     runtime::Builder,
     sync::{Mutex, oneshot},
 };
+
+/// The first wait before an ended highlighter is started again. Each further wait doubles.
+const FIRST_RESTART_DELAY: Duration = Duration::from_secs(1);
+const MAX_RESTARTS_IN_A_ROW: u32 = 5;
+/// A highlighter that ran this long worked, so its end starts a new row.
+const HEALTHY_RUN: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq)]
+enum End {
+    ShutDown,
+    /// The highlighter ended although nobody asked for it.
+    Unexpected,
+}
 
 /// Represents a thread that manages the communication and state for a highlighter process.
 pub struct HighlighterWorker {
@@ -40,27 +54,36 @@ impl HighlighterWorker {
                     }
                 };
 
-                runtime.block_on(async move {
-                    let mut highlighter_process = match HighlighterProcess::spawn() {
-                        Ok(process) => process,
-                        Err(error) => {
-                            let _ = startup_sender.send(Err(error));
-                            return;
+                let mut startup_sender = Some(startup_sender);
+                runtime.block_on(run_until_shutdown(
+                    shutdown_receiver,
+                    FIRST_RESTART_DELAY,
+                    async |shutdown_receiver| {
+                        let started = HighlighterProcess::spawn().and_then(|mut process| {
+                            let server = process.create_server(config.clone())?;
+                            Ok((process, server))
+                        });
+                        let (mut highlighter_process, mut server) = match started {
+                            Ok(started) => started,
+                            Err(error) => {
+                                let Some(startup_sender) = startup_sender.take() else {
+                                    eprintln!("failed to restart the highlighter: {error}");
+                                    return End::Unexpected;
+                                };
+                                let _ = startup_sender.send(Err(error));
+                                return End::ShutDown;
+                            }
+                        };
+                        if let Some(startup_sender) = startup_sender.take() {
+                            let _ = startup_sender.send(Ok(()));
                         }
-                    };
 
-                    let mut server = match highlighter_process.create_server(config) {
-                        Ok(server) => server,
-                        Err(error) => {
-                            let _ = startup_sender.send(Err(error));
-                            return;
-                        }
-                    };
-
-                    let _ = startup_sender.send(Ok(()));
-                    run_server_until_shutdown(&mut server, shutdown_receiver, &app).await;
-                    highlighter_process.terminate().await;
-                });
+                        let end =
+                            run_server_until_shutdown(&mut server, shutdown_receiver, &app).await;
+                        highlighter_process.terminate().await;
+                        end
+                    },
+                ));
             })?;
 
         match startup_receiver.recv() {
@@ -107,19 +130,51 @@ impl Drop for HighlighterWorker {
     }
 }
 
+/// Calls `run`, and again after a growing delay each time it ends unexpectedly. Gives up when it
+/// keeps ending soon after it started. `run` returns only once its highlighter is gone, so there
+/// are never two.
+async fn run_until_shutdown(
+    mut shutdown_receiver: oneshot::Receiver<()>,
+    first_delay: Duration,
+    mut run: impl AsyncFnMut(&mut oneshot::Receiver<()>) -> End,
+) {
+    let mut restarts = 0;
+    loop {
+        let started = Instant::now();
+        if run(&mut shutdown_receiver).await == End::ShutDown {
+            return;
+        }
+        if started.elapsed() >= HEALTHY_RUN {
+            restarts = 0;
+        }
+        if restarts == MAX_RESTARTS_IN_A_ROW {
+            eprintln!("the highlighter keeps ending, so it is not started again");
+            return;
+        }
+        let delay = first_delay * 2u32.pow(restarts);
+        restarts += 1;
+        eprintln!("the highlighter ended unexpectedly; starting it again in {delay:?}");
+        tokio::select! {
+            _ = &mut shutdown_receiver => return,
+            () = tokio::time::sleep(delay) => {}
+        }
+    }
+}
+
 /// Serves highlighter IPC requests until shutdown or child EOF.
 /// This is the content of the thread the above struct represents.
 async fn run_server_until_shutdown<R, W>(
     server: &mut Server<R, W>,
-    mut shutdown_receiver: oneshot::Receiver<()>,
+    shutdown_receiver: &mut oneshot::Receiver<()>,
     app: &tauri::AppHandle,
-) where
+) -> End
+where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     loop {
         tokio::select! {
-            _ = &mut shutdown_receiver => break,
+            _ = &mut *shutdown_receiver => return End::ShutDown,
             request = server.receive_request() => {
                 match request {
                     Ok(Some(Request::OpenSettings)) => {
@@ -133,10 +188,60 @@ async fn run_server_until_shutdown<R, W>(
                         }
                     }
                     Ok(Some(_)) => {}
-                    Ok(None) => break,
+                    Ok(None) => return End::Unexpected,
                     Err(error) => eprintln!("failed to receive highlighter request: {error}"),
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHORT: Duration = Duration::from_millis(1);
+    const LONG: Duration = Duration::from_secs(600);
+
+    #[tokio::test]
+    async fn an_ended_highlighter_is_started_again_until_shutdown() {
+        let (_sender, receiver) = oneshot::channel();
+        let mut runs = 0;
+        run_until_shutdown(receiver, SHORT, async |_| {
+            runs += 1;
+            if runs < 3 {
+                End::Unexpected
+            } else {
+                End::ShutDown
+            }
+        })
+        .await;
+        assert_eq!(runs, 3);
+    }
+
+    #[tokio::test]
+    async fn a_highlighter_that_keeps_ending_is_given_up() {
+        let (_sender, receiver) = oneshot::channel();
+        let mut runs = 0;
+        run_until_shutdown(receiver, SHORT, async |_| {
+            runs += 1;
+            End::Unexpected
+        })
+        .await;
+        assert_eq!(runs, 1 + MAX_RESTARTS_IN_A_ROW);
+    }
+
+    #[tokio::test]
+    async fn turning_harper_off_during_the_delay_prevents_the_restart() {
+        let (sender, receiver) = oneshot::channel();
+        let mut sender = Some(sender);
+        let mut runs = 0;
+        run_until_shutdown(receiver, LONG, async |_| {
+            runs += 1;
+            sender.take().unwrap().send(()).unwrap();
+            End::Unexpected
+        })
+        .await;
+        assert_eq!(runs, 1);
     }
 }
