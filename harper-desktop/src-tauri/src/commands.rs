@@ -41,6 +41,7 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         set_debounce_ms,
         get_auto_update,
         set_auto_update,
+        enable_launch_at_login,
         get_current_version,
         get_latest_version,
         update_to_latest,
@@ -259,6 +260,11 @@ async fn set_auto_update(
         .map_err(|error| error.to_string())?;
 
     Ok(())
+}
+
+#[tauri::command]
+fn enable_launch_at_login<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), String> {
+    crate::launch_at_login::enable(&app).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
