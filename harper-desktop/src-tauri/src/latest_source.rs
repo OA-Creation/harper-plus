@@ -16,13 +16,18 @@ impl LatestSource {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = id;
     }
 
-    /// Follows the watcher's reports until they end or none arrives for `silence`. The watcher
-    /// repeats its report regularly, so a silent one is stuck and must be replaced.
-    pub fn follow(&self, reports: Receiver<String>, silence: Duration) {
-        while let Ok(id) = reports.recv_timeout(silence) {
+    /// Follows the watcher's reports until they end or none arrives for `give_up`. The watcher
+    /// repeats its report regularly, so after `silence` its last one no longer counts, but a slow
+    /// watcher is believed again as soon as it reports.
+    pub fn follow(&self, reports: Receiver<String>, silence: Duration, give_up: Duration) {
+        loop {
+            let report = reports.recv_timeout(silence).or_else(|_| {
+                self.set(None);
+                reports.recv_timeout(give_up.saturating_sub(silence))
+            });
+            let Ok(id) = report else { return };
             self.set((!id.is_empty()).then_some(id));
         }
-        self.set(None);
     }
 
     pub fn is(&self, id: &str) -> bool {
@@ -47,6 +52,7 @@ mod tests {
 
     const ABC: &str = "com.apple.keylayout.ABC";
     const WECHAT: &str = "com.tencent.inputmethod.wetype";
+    const LONG: Duration = Duration::from_secs(600);
 
     fn confirm(latest: &LatestSource, local: &str) -> Option<String> {
         latest.confirm(Some(local.to_owned()))
@@ -82,7 +88,7 @@ mod tests {
         let latest = LatestSource::new();
         let (sender, reports) = channel();
         thread::scope(|scope| {
-            scope.spawn(|| latest.follow(reports, Duration::from_secs(600)));
+            scope.spawn(|| latest.follow(reports, LONG, LONG));
             // The watcher sends an empty report when macOS names no source.
             for id in [ABC, WECHAT, "", ABC] {
                 sender.send(id.to_owned()).unwrap();
@@ -99,16 +105,35 @@ mod tests {
         let (sender, reports) = channel();
         sender.send(ABC.to_owned()).unwrap();
         // Returns although the watcher, which holds the sender, is still there.
-        latest.follow(reports, Duration::from_millis(50));
+        latest.follow(
+            reports,
+            Duration::from_millis(50),
+            Duration::from_millis(100),
+        );
         assert_eq!(confirm(&latest, ABC), None);
 
         let (replacement, reports) = channel();
         thread::scope(|scope| {
-            scope.spawn(|| latest.follow(reports, Duration::from_secs(600)));
+            scope.spawn(|| latest.follow(reports, LONG, LONG));
             replacement.send(ABC.to_owned()).unwrap();
             wait_for(&latest, Some(ABC));
             drop(replacement);
         });
         drop(sender);
+    }
+
+    #[test]
+    fn a_slow_watcher_counts_again_once_it_reports() {
+        let latest = LatestSource::new();
+        let (sender, reports) = channel();
+        thread::scope(|scope| {
+            scope.spawn(|| latest.follow(reports, Duration::from_secs(2), LONG));
+            sender.send(ABC.to_owned()).unwrap();
+            wait_for(&latest, Some(ABC));
+            wait_for(&latest, None);
+            sender.send(WECHAT.to_owned()).unwrap();
+            wait_for(&latest, Some(WECHAT));
+            drop(sender);
+        });
     }
 }

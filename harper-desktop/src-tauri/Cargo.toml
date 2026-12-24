@@ -72,6 +72,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "std",
     "NSData",
     "NSGeometry",
+    "NSProcessInfo",
+    "NSString",
     "objc2-core-foundation",
 ] }
 accessibility-sys = "0.2.0"

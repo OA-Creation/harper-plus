@@ -23,6 +23,8 @@ use std::{
 static LATEST: LatestSource = LatestSource::new();
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_SILENCE: Duration = Duration::from_secs(3);
+/// Replacing a watcher that is only slow would start the wait again, so allow it more time.
+const GIVE_UP: Duration = Duration::from_secs(10);
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -134,7 +136,7 @@ fn follow_watcher() -> io::Result<()> {
                 }
             }
         });
-        LATEST.follow(reports, MAX_SILENCE);
+        LATEST.follow(reports, MAX_SILENCE, GIVE_UP);
     }
     let _ = child.kill();
     child.wait().map(|_| ())
@@ -144,6 +146,7 @@ fn follow_watcher() -> io::Result<()> {
 /// `REPORT_INTERVAL`, which shows that it is not stuck.
 pub fn run_watcher() {
     let main_thread = MainThreadMarker::new().expect("the watcher runs on the main thread");
+    super::app_nap::opt_out();
     thread::spawn(|| {
         let _ = io::stdin().read_to_end(&mut Vec::new());
         std::process::exit(0);
