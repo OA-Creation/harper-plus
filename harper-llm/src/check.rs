@@ -391,10 +391,13 @@ fn explained_fixes(
         .filter(|(_, _, _, hunk)| hunk.start < hunk.end)
         .collect();
     let only_one = hunks.len() == 1;
-    let added: Vec<(usize, String)> = hunks
+    let edits: Vec<Hunk> = hunks
         .iter()
-        .filter(|(_, _, (old, _), _)| old.is_empty())
-        .map(|(_, at, (_, new), _)| (*at, new.trim().to_owned()))
+        .map(|(_, at, (old, new), _)| Hunk {
+            start: *at,
+            end: at + old.chars().count(),
+            replacement: new.clone(),
+        })
         .collect();
 
     hunks
@@ -405,21 +408,14 @@ fn explained_fixes(
             let anchored = || change_of(&old, &hunk.replacement, changes);
             // A split needs a reason for the anchored text: "," alone also matches the change of
             // another comma.
-            let addition = (raw_old.is_empty() && !split && !only_one)
-                .then(|| {
-                    let text = raw_new.trim();
-                    let additions: Vec<usize> = added
-                        .iter()
-                        .filter(|(_, new)| new == text)
-                        .map(|(at, _)| *at)
-                        .collect();
-                    change_of_addition(original, at, text, &additions, changes)
-                })
+            let split_addition = split && raw_old.is_empty();
+            let placed = (!only_one && !split_addition)
+                .then(|| change_at(original, at, &edits, changes))
                 .flatten();
-            let change = if split {
+            let change = if split_addition {
                 anchored()
-            } else if addition.is_some() {
-                addition.as_ref()
+            } else if placed.is_some() {
+                placed.as_ref()
             } else {
                 raw().or_else(anchored)
             };
@@ -473,68 +469,108 @@ fn words_with_ends(text: &str) -> Vec<(String, usize)> {
     words
 }
 
-/// The change that adds `text` at `at`. Many changes can contain a short text like ",", so the
-/// place of the change decides. `additions` are the places of all such additions in the
-/// sentence. A change whose old words are not in the sentence counts only for a single addition.
-/// When all matching changes can belong to another place, the reason only says what is missing.
-/// `None` when no change with a reason contains `text`.
-fn change_of_addition(
-    original: &str,
-    at: usize,
-    text: &str,
-    additions: &[usize],
-    changes: &[Change],
-) -> Option<Change> {
+/// The change that explains the edit of `edits` that starts at `at`. Many changes can contain a
+/// short edit like "a" -> "an", so the place of the change decides. A change whose old words are
+/// not in the sentence counts only when no other edit is the same. When all matching changes can
+/// belong to another place, the reason only says what is wrong. `None` when no change with a
+/// reason contains the edit.
+fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> Option<Change> {
     let changes: Vec<Change> = changes.iter().filter(|c| has_reason(c)).cloned().collect();
-    let matching = change_of("", text, &changes)?;
-
     let words = words_with_ends(original);
-    let words_before =
-        |words: &[(String, usize)], at: usize| words.iter().filter(|(_, end)| *end <= at).count();
+    // An edit as the number of words before it, its old words and its new text.
+    let describe = |words: &[(String, usize)], hunk: &Hunk| {
+        let before = words.iter().filter(|(_, end)| *end <= hunk.start).count();
+        let old: Vec<String> = words[before..]
+            .iter()
+            .take_while(|(_, end)| *end <= hunk.end)
+            .map(|(word, _)| word.clone())
+            .collect();
+        (before, old, hunk.replacement.trim().to_owned())
+    };
+    let edits: Vec<_> = edits
+        .iter()
+        .map(|hunk| (hunk.start, describe(&words, hunk)))
+        .collect();
+    let (_, (at, old, new)) = edits.iter().find(|(start, _)| *start == at)?;
+    let same: Vec<usize> = edits
+        .iter()
+        .filter(|(_, (_, other_old, other_new))| (other_old, other_new) == (old, new))
+        .map(|(_, (at, _, _))| *at)
+        .collect();
+    let old_text = old.join(" ");
+    let matching = change_of(&old_text, new, &changes)?;
+
     let (mut here, mut unknown) = (Vec::new(), Vec::new());
     for change in &changes {
-        let old = words_with_ends(&change.old);
-        let offsets: Vec<usize> = to_hunks(&change.old, &change.new)
-            .into_iter()
-            .filter(|hunk| hunk.start == hunk.end && hunk.replacement.trim() == text)
-            .map(|hunk| words_before(&old, hunk.start))
+        let change_words = words_with_ends(&change.old);
+        let own: Vec<_> = to_hunks(&change.old, &change.new)
+            .iter()
+            .map(|hunk| describe(&change_words, hunk))
             .collect();
+        let is_same = |(_, own_old, own_new): &&(usize, Vec<String>, String)| {
+            own_old == old && own_new == new
+        };
+        let has_same = own.iter().any(|edit| is_same(&edit));
+        // The change can join this edit with the words next to it. Not for an addition: a comma
+        // of the change can be an old one.
+        let covers = |(start, own_old, _): &&(usize, Vec<String>, String), offset: usize| {
+            !has_same
+                && !old.is_empty()
+                && *start <= offset
+                && offset + old.len() <= start + own_old.len()
+        };
         let places: Vec<usize> = (0..words.len())
-            .filter(|_| !old.is_empty())
+            .filter(|_| !change_words.is_empty())
             .filter(|&i| {
-                words[i..].len() >= old.len()
-                    && words[i..].iter().zip(&old).all(|(a, b)| a.0 == b.0)
+                words[i..].len() >= change_words.len()
+                    && words[i..]
+                        .iter()
+                        .zip(&change_words)
+                        .all(|(a, b)| a.0 == b.0)
             })
             .collect();
-        let adds_at = |at: usize| {
-            let before = words_before(&words, at);
-            places
-                .iter()
-                .any(|place| offsets.iter().any(|offset| place + offset == before))
+        let edits_at = |at: usize| {
+            places.iter().filter(|&&place| place <= at).any(|place| {
+                let offset = at - place;
+                own.iter()
+                    .any(|edit| is_same(&edit) && edit.0 == offset || covers(&edit, offset))
+            })
         };
 
-        if places.is_empty() && !offsets.is_empty() {
+        if places.is_empty() && (has_same || !old.is_empty()) {
             unknown.push(change.clone());
-        } else if adds_at(at)
+        } else if edits_at(*at)
             // Repeated words: the change can belong to any of the places.
-            && (places.len() == 1 || additions.iter().filter(|&&at| adds_at(at)).count() == 1)
+            && (places.len() == 1
+                || same.iter().filter(|&&at| edits_at(at)).count() == 1
+                // The reason is about the word itself, so it is right at every place.
+                || !old.is_empty()
+                    && change_words.len() == old.len()
+                    && (change.kind == "word" || old_text.to_lowercase() == new.to_lowercase()))
         {
             here.push(change.clone());
         }
     }
 
-    let found = change_of("", text, &here).or_else(|| {
-        (additions.len() == 1)
-            .then(|| change_of("", text, &unknown))
+    let found = change_of(&old_text, new, &here).or_else(|| {
+        (same.len() == 1)
+            .then(|| change_of(&old_text, new, &unknown))
             .flatten()
     });
-    Some(found.cloned().unwrap_or_else(|| Change {
-        why: if text == "," {
+    Some(found.cloned().unwrap_or_else(|| {
+        let why = if old.is_empty() && new == "," {
             "A comma (逗号) is missing here.\n这里缺一个逗号。".to_owned()
+        } else if old.is_empty() {
+            format!("\"{new}\" is missing here.\n这里缺少 {new}。")
+        } else if new.is_empty() {
+            format!("\"{old_text}\" is not needed here.\n这里不需要 {old_text}。")
         } else {
-            format!("\"{text}\" is missing here.\n这里缺少 {text}。")
-        },
-        ..matching.clone()
+            format!("\"{old_text}\" should be \"{new}\" here.\n这里应把 {old_text} 改成 {new}。")
+        };
+        Change {
+            why,
+            ..matching.clone()
+        }
     }))
 }
 
@@ -1061,6 +1097,90 @@ mod tests {
             let changes: Vec<_> = changes
                 .iter()
                 .map(|(old, new)| json!({ "old": old, "new": new, "why": new }))
+                .collect();
+            let fix = json!({ "id": 1, "text": text, "changes": changes });
+            let whys: Vec<_> = reasons(sentence, fix)
+                .into_iter()
+                .map(|(_, _, why)| why)
+                .collect();
+            assert_eq!(whys, expected, "{sentence}");
+        }
+    }
+
+    #[test]
+    fn a_replacement_never_shows_the_reason_of_another_place() {
+        let an = "\"a\" should be \"an\" here.\n这里应把 a 改成 an。";
+        let not_the = "\"the\" is not needed here.\n这里不需要 the。";
+        for (kind, sentence, text, changes, expected) in [
+            (
+                "grammar",
+                "We need a apple and a hour.",
+                "We need an apple and an hour.",
+                vec![("a apple", "an apple"), ("a hour", "an hour")],
+                vec!["an apple", "an hour"],
+            ),
+            (
+                "grammar",
+                "We need a apple and a hour.",
+                "We need an apple and an hour.",
+                vec![("a hour", "an hour")],
+                vec![an, "an hour"],
+            ),
+            // The model does not say which place it means.
+            (
+                "grammar",
+                "We need a apple and a hour.",
+                "We need an apple and an hour.",
+                vec![("a", "an")],
+                vec![an, an],
+            ),
+            // These reasons are about the word itself.
+            (
+                "word",
+                "They recieve what we recieve.",
+                "They receive what we receive.",
+                vec![("recieve", "receive")],
+                vec!["receive", "receive"],
+            ),
+            (
+                "grammar",
+                "Now i think i know.",
+                "Now I think I know.",
+                vec![("i", "I")],
+                vec!["I", "I"],
+            ),
+            // Two changes next to each other, each with its own reason.
+            (
+                "grammar",
+                "He say its nice, its cheap and its big.",
+                "He says its nice; it's cheap and it's big.",
+                vec![
+                    ("say", "says"),
+                    ("its big", "it's big"),
+                    ("nice, its", "nice; its"),
+                    ("its cheap", "it's cheap"),
+                ],
+                vec!["says", "nice; its", "it's cheap", "it's big"],
+            ),
+            (
+                "grammar",
+                "We like the nature and the music.",
+                "We like nature and music.",
+                vec![("the music", "music")],
+                vec![not_the, "music"],
+            ),
+            // The quote is not exact, but only one edit fits.
+            (
+                "grammar",
+                "We was late and he go home.",
+                "We were late and he goes home.",
+                vec![("we was", "we were"), ("he go", "he goes")],
+                vec!["we were", "he goes"],
+            ),
+        ] {
+            let changes: Vec<_> = changes
+                .iter()
+                .map(|(old, new)| json!({ "old": old, "new": new, "kind": kind, "why": new }))
                 .collect();
             let fix = json!({ "id": 1, "text": text, "changes": changes });
             let whys: Vec<_> = reasons(sentence, fix)
