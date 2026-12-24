@@ -1,6 +1,7 @@
 //! Sentence selection, batching, caching and conversion to Harper lints.
 use crate::LlmConfig;
 use crate::check::{Outcome, apply_fixes, combine, interpret, prepare};
+use crate::mask::ends_in_plain_prose;
 use anyhow::{Result, ensure};
 use harper_core::linting::{Lint, LintKind, Suggestion};
 use harper_core::{Dialect, Document, Span, Token, TokenStringExt};
@@ -22,6 +23,8 @@ const CACHE_CAPACITY: usize = 5000;
 pub struct Sentence {
     pub span: Span<char>,
     pub text: String,
+    /// Whether it ends with `.`, `!` or `?`.
+    pub complete: bool,
 }
 
 /// The result of a cache lookup for a document.
@@ -31,6 +34,10 @@ pub struct Lookup {
     pub lints: Vec<Lint>,
     /// The text of the sentences that are not in the cache yet.
     pub missing: Vec<String>,
+    /// The last sentence of the document, if it is not in the cache and only
+    /// [`LlmConfig::complete_sentences_only`] keeps it out of `missing`. Left out unless
+    /// [`ends_in_plain_prose`], because half-written code or links cannot be masked.
+    pub unfinished: Option<String>,
 }
 
 /// Returns the assistant's text. The adapter owns service configuration,
@@ -66,9 +73,15 @@ impl<T: LlmTransport> LlmChecker<T> {
     pub fn lookup(&mut self, document: &Document) -> Lookup {
         let mut result = Lookup::default();
         let mut seen = HashSet::new();
-        for sentence in sentences(document, &self.config) {
+        for sentence in all_sentences(document, &self.config) {
             if let Some(outcome) = self.cache.get(&sentence.text) {
                 result.lints.extend(outcome_to_lints(&sentence, outcome));
+            } else if self.config.complete_sentences_only && !sentence.complete {
+                let (before, rest) = document.get_source().split_at(sentence.span.end);
+                let before: String = before.iter().collect();
+                if rest.iter().all(|c| c.is_whitespace()) && ends_in_plain_prose(&before) {
+                    result.unfinished = Some(sentence.text);
+                }
             } else if seen.insert(sentence.text.clone()) {
                 result.missing.push(sentence.text);
             }
@@ -183,6 +196,12 @@ pub fn batches(config: &LlmConfig, sentences: Vec<String>) -> Vec<Vec<String>> {
 /// a code block. When [`LlmConfig::complete_sentences_only`] is set, a sentence must also
 /// end with `.`, `!` or `?`.
 pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
+    let mut sentences = all_sentences(document, config);
+    sentences.retain(|sentence| sentence.complete || !config.complete_sentences_only);
+    sentences
+}
+
+fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
     let source = document.get_source();
 
     // Markdown offsets are bytes. Document spans count Unicode characters.
@@ -199,7 +218,7 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
                 .filter(|token| !token.kind.is_whitespace() && !token.kind.is_paragraph_break())
                 .collect();
 
-            let is_complete = content
+            let complete = content
                 .last()
                 .is_some_and(|token| token.kind.is_sentence_terminator());
             // Inline code is unlintable too, but `mask` protects it. Block-level unlintable
@@ -209,10 +228,7 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
             });
             let word_count = content.iter().filter(|token| token.kind.is_word()).count();
 
-            if (config.complete_sentences_only && !is_complete)
-                || has_block_unlintable
-                || word_count < config.min_words
-            {
+            if has_block_unlintable || word_count < config.min_words {
                 return None;
             }
 
@@ -243,6 +259,7 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
             Some(Sentence {
                 span,
                 text: local.to_owned(),
+                complete,
             })
         })
         .collect()
@@ -310,6 +327,76 @@ mod tests {
             texts(&sentences(&document, &chat)),
             vec!["Yesterday I go to the store.", "I am still typing this"]
         );
+    }
+
+    #[test]
+    fn only_the_last_sentence_counts_as_unfinished() {
+        let fake = Fake(Mutex::default());
+        let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
+        for (text, missing, unfinished) in [
+            (
+                "We has a plan\n\nHe go home. im the new cook\n",
+                vec!["He go home."],
+                Some("im the new cook"),
+            ),
+            ("im the new cook.", vec!["im the new cook."], None),
+            ("im the new cook\n\nHe go home.", vec!["He go home."], None),
+            ("im the new cook\n\nok", vec![], None),
+            ("im the new cook\n\n```\nlet x = 1;\n```", vec![], None),
+        ] {
+            let result = checker.lookup(&Document::new_markdown_default_curated(text));
+            assert_eq!(result.missing, missing, "{text}");
+            assert_eq!(result.unfinished.as_deref(), unfinished, "{text}");
+        }
+    }
+
+    #[test]
+    fn half_written_code_and_links_are_never_unfinished_sentences() {
+        let fake = Fake(Mutex::default());
+        let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
+        let mut unfinished = |text: &str| {
+            checker
+                .lookup(&Document::new_markdown_default_curated(text))
+                .unfinished
+                .is_some()
+        };
+        for text in [
+            "Please run `export DEMO=abc123",
+            "Set $HOME then run `$NAME DEMO",
+            "Set $HOME then run ``$NAME DEMO",
+            "- Open the terminal\n\n    Please run `export DEMO=abc123",
+            "- Open the page\n\n    Please read the [DEMO page",
+            "```\na\n\nb\n```\nThen please run `export DEMO=abc123",
+            "```\na\n\nb\n```\nThen please run ``export DEMO=abc123",
+            "Please run `export DEMO` now",
+            "Please run `first. Then run second DEMO",
+            "Please read the [DEMO page",
+            "Please read the [DEMO page](https://example.org",
+            "Please read the [[DEMO page",
+            "The result is $x + DEMO",
+            "The result is $2x + DEMO",
+            "Please check this ```js\nlet a\n\nreturn the DEMO",
+            "Please set demo = \"DEMO\"",
+            "Please connect to 192.0.2",
+            "Please use the <span DEMO",
+            "Please connect to demo:DEMO",
+            "Please connect to demo1:4DEMO",
+            "Please connect to demo1:8080",
+            "Please connect to demo:%DEMO",
+            "Please connect to demo:-DEMO",
+            "Please connect to (demo:'DEMO",
+            "Please set the DEMO=abc123",
+            "Please write to demo@exam",
+        ] {
+            assert!(!unfinished(text), "{text}");
+        }
+        for text in [
+            "Read https://example.org/DEMO first.\n\nThen it's 3.5% off at 10:30 (a well-known shop)",
+            "Here is the plan:",
+            "我 think this are good 😀",
+        ] {
+            assert!(unfinished(text), "{text}");
+        }
     }
 
     #[test]

@@ -150,6 +150,20 @@ pub fn protected_ranges(text: &str) -> Vec<Range<usize>> {
     merged
 }
 
+/// Whether the last paragraph of `text` has only plain words and numbers with punctuation around
+/// them, and no code comes before it. Anything else may be the start of code, a link, math, a tag,
+/// an address or a password, which cannot be masked before its end is written.
+pub fn ends_in_plain_prose(text: &str) -> bool {
+    // Like "well-known", "it's", "3.5" and "10:30".
+    static PLAIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[a-zA-Z0-9'\-[^\x00-\x7f]]*|\d+[.,:]\d+)$").unwrap());
+    let paragraph = text.rsplit("\n\n").next().unwrap_or_default();
+    !text.contains('`')
+        && paragraph
+            .split_whitespace()
+            .all(|word| PLAIN.is_match(word.trim_matches(|c| r#",.!?;:'"()%&-"#.contains(c))))
+}
+
 /// Replaces protected spans with numbered placeholders.
 pub fn mask(text: &str) -> Masked {
     let mut originals = Vec::new();
