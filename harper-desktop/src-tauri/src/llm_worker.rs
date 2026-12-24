@@ -30,6 +30,10 @@ use tokio::{
 use crate::config::{AiProvider, AiSettings};
 
 const CHECK_DEBOUNCE: Duration = Duration::from_millis(600);
+/// A last sentence without final punctuation may still grow, so it waits for longer.
+const UNFINISHED_DEBOUNCE: Duration = Duration::from_secs(2);
+/// The pause between two requests for the same unfinished sentence while it is being written.
+const UNFINISHED_INTERVAL: Duration = Duration::from_secs(8);
 /// Longer texts are not sent, to limit the cost of opening a large document.
 const MAX_TEXT_BYTES: usize = 16_000;
 const MAX_FAILED_TEXTS: usize = 32;
@@ -100,6 +104,8 @@ struct Checked {
     pending: Vec<String>,
     /// The check stopped before the end, and may start again.
     interrupted: bool,
+    /// The last sentence, when this check left it out because it has no final punctuation.
+    unfinished: Option<String>,
 }
 
 /// A running or finished check. Dropping it aborts the request and discards its results.
@@ -155,6 +161,8 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     /// Texts whose request failed since the last success. Survives `cancel`, so that switching
     /// apps during an outage does not send them again.
     failed_texts: FailedTexts,
+    /// The first words of the unfinished sentence that was sent last, and when.
+    last_unfinished: Option<(String, Instant)>,
 }
 
 impl<T: LlmTransport + 'static> LlmWorker<T> {
@@ -172,6 +180,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             config: LlmConfig::default(),
             current: None,
             failed_texts: FailedTexts::default(),
+            last_unfinished: None,
         }
     }
 
@@ -181,6 +190,8 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     ///
     /// A failed text is not sent again until the settings change or another text succeeds, so that
     /// an outage does not cause a stream of requests.
+    ///
+    /// A last sentence without final punctuation gets its own check after a longer pause.
     pub fn lints(&mut self, request: LlmCheckRequest<'_>, ignored: &IgnoredLints) -> Vec<Lint> {
         if !request.settings.enabled || request.text.len() > MAX_TEXT_BYTES {
             self.cancel();
@@ -206,12 +217,20 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         }
         let current = self.current.as_mut().expect("current text was just set");
 
-        if current.check.is_none()
-            && current.since.elapsed() >= CHECK_DEBOUNCE.max(request.local_debounce)
-        {
+        let settled = current.since.elapsed();
+        if current.check.is_none() && settled >= CHECK_DEBOUNCE.max(request.local_debounce) {
             current.prepared = true;
         }
         current.receive();
+        if let Some(latest) = &current.latest
+            && let Some(sentence) = &latest.unfinished
+            && settled >= UNFINISHED_DEBOUNCE.max(request.local_debounce)
+            && self.last_unfinished.as_ref().is_none_or(|(start, sent)| {
+                *start != first_words(sentence) || sent.elapsed() >= UNFINISHED_INTERVAL
+            })
+        {
+            current.prepared = true;
+        }
 
         let Some(checked) = &current.latest else {
             return Vec::new();
@@ -230,10 +249,18 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             && let Some(current) = &mut self.current
             && std::mem::take(&mut current.prepared)
         {
+            let unfinished = current
+                .latest
+                .as_mut()
+                .and_then(|checked| checked.unfinished.take());
+            if let Some(sentence) = &unfinished {
+                self.last_unfinished = Some((first_words(sentence), Instant::now()));
+            }
             current.check = Some(start_check(
                 &self.runtime,
                 checker.clone(),
                 current.text.clone(),
+                unfinished.is_some(),
                 self.failed_texts.clone(),
                 Arc::new(permission),
             ));
@@ -348,6 +375,7 @@ fn start_check<T: LlmTransport + 'static>(
     runtime: &Runtime,
     checker: Arc<Mutex<LlmChecker<GatedTransport<T>>>>,
     text: String,
+    with_unfinished: bool,
     failed_texts: FailedTexts,
     permission: Arc<dyn SendPermission>,
 ) -> Check {
@@ -356,7 +384,10 @@ fn start_check<T: LlmTransport + 'static>(
         // The popup hashes ignored lints with this same kind of document.
         let document = Document::new_markdown_default_curated(&text);
         let mut checker = checker.lock().await;
-        let lookup = checker.lookup(&document);
+        let mut lookup = checker.lookup(&document);
+        if with_unfinished {
+            lookup.missing.extend(lookup.unfinished.take());
+        }
         let failed_before = lock(&failed_texts).contains(&text);
         let request = !lookup.missing.is_empty() && !failed_before;
         let _ = sender.send(Checked {
@@ -368,6 +399,7 @@ fn start_check<T: LlmTransport + 'static>(
                 Vec::new()
             },
             interrupted: false,
+            unfinished: lookup.unfinished.filter(|_| !request && !failed_before),
         });
         if !request {
             return;
@@ -392,6 +424,7 @@ fn start_check<T: LlmTransport + 'static>(
             result => result,
         };
         let interrupted = result.is_none();
+        let succeeded = matches!(result, Some(Ok(())));
         match result {
             Some(Ok(())) => lock(&failed_texts).clear(),
             Some(Err(error)) if is_key_failure(&error) => {}
@@ -414,9 +447,17 @@ fn start_check<T: LlmTransport + 'static>(
                 Vec::new()
             },
             interrupted,
+            unfinished: lookup.unfinished.filter(|_| succeeded),
         });
     });
     Check { task, results }
+}
+
+/// Tells whether an unfinished sentence is still the same one after more typing. The word being
+/// typed can be the last one of at least three.
+fn first_words(sentence: &str) -> String {
+    let words: Vec<_> = sentence.split_whitespace().take(2).collect();
+    words.join(" ")
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {

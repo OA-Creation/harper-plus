@@ -12,8 +12,8 @@ pub struct LlmConfig {
     /// The maximum number of characters of sentence text in one request.
     pub max_batch_chars: usize,
     /// When `true`, only sentences that end with `.`, `!` or `?` are checked.
-    /// This skips the sentence that is being typed in an editor. Chat apps should set it
-    /// to `false`, because chat messages often have no final period.
+    /// This skips the sentence that is being typed in an editor.
+    /// [`crate::Lookup::unfinished`] then names the last one, for a check once typing stops.
     pub complete_sentences_only: bool,
     /// A fix is rejected when it changes more than this share of the sentence's words
     /// (and more than one word).

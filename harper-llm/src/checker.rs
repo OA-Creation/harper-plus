@@ -22,6 +22,8 @@ const CACHE_CAPACITY: usize = 5000;
 pub struct Sentence {
     pub span: Span<char>,
     pub text: String,
+    /// Whether it ends with `.`, `!` or `?`.
+    pub complete: bool,
 }
 
 /// The result of a cache lookup for a document.
@@ -31,6 +33,9 @@ pub struct Lookup {
     pub lints: Vec<Lint>,
     /// The text of the sentences that are not in the cache yet.
     pub missing: Vec<String>,
+    /// The last sentence of the document, if it is not in the cache and only
+    /// [`LlmConfig::complete_sentences_only`] keeps it out of `missing`.
+    pub unfinished: Option<String>,
 }
 
 /// Returns the assistant's text. The adapter owns service configuration,
@@ -66,9 +71,14 @@ impl<T: LlmTransport> LlmChecker<T> {
     pub fn lookup(&mut self, document: &Document) -> Lookup {
         let mut result = Lookup::default();
         let mut seen = HashSet::new();
-        for sentence in sentences(document, &self.config) {
+        for sentence in all_sentences(document, &self.config) {
             if let Some(outcome) = self.cache.get(&sentence.text) {
                 result.lints.extend(outcome_to_lints(&sentence, outcome));
+            } else if self.config.complete_sentences_only && !sentence.complete {
+                let rest = &document.get_source()[sentence.span.end..];
+                if rest.iter().all(|c| c.is_whitespace()) {
+                    result.unfinished = Some(sentence.text);
+                }
             } else if seen.insert(sentence.text.clone()) {
                 result.missing.push(sentence.text);
             }
@@ -183,6 +193,12 @@ pub fn batches(config: &LlmConfig, sentences: Vec<String>) -> Vec<Vec<String>> {
 /// a code block. When [`LlmConfig::complete_sentences_only`] is set, a sentence must also
 /// end with `.`, `!` or `?`.
 pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
+    let mut sentences = all_sentences(document, config);
+    sentences.retain(|sentence| sentence.complete || !config.complete_sentences_only);
+    sentences
+}
+
+fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
     let source = document.get_source();
 
     // Markdown offsets are bytes. Document spans count Unicode characters.
@@ -199,7 +215,7 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
                 .filter(|token| !token.kind.is_whitespace() && !token.kind.is_paragraph_break())
                 .collect();
 
-            let is_complete = content
+            let complete = content
                 .last()
                 .is_some_and(|token| token.kind.is_sentence_terminator());
             // Inline code is unlintable too, but `mask` protects it. Block-level unlintable
@@ -209,10 +225,7 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
             });
             let word_count = content.iter().filter(|token| token.kind.is_word()).count();
 
-            if (config.complete_sentences_only && !is_complete)
-                || has_block_unlintable
-                || word_count < config.min_words
-            {
+            if has_block_unlintable || word_count < config.min_words {
                 return None;
             }
 
@@ -243,6 +256,7 @@ pub fn sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
             Some(Sentence {
                 span,
                 text: local.to_owned(),
+                complete,
             })
         })
         .collect()
@@ -310,6 +324,27 @@ mod tests {
             texts(&sentences(&document, &chat)),
             vec!["Yesterday I go to the store.", "I am still typing this"]
         );
+    }
+
+    #[test]
+    fn only_the_last_sentence_counts_as_unfinished() {
+        let fake = Fake(Mutex::default());
+        let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
+        for (text, missing, unfinished) in [
+            (
+                "We has a plan\n\nHe go home. im the iron man\n",
+                vec!["He go home."],
+                Some("im the iron man"),
+            ),
+            ("im the iron man.", vec!["im the iron man."], None),
+            ("im the iron man\n\nHe go home.", vec!["He go home."], None),
+            ("im the iron man\n\nok", vec![], None),
+            ("im the iron man\n\n```\nlet x = 1;\n```", vec![], None),
+        ] {
+            let result = checker.lookup(&Document::new_markdown_default_curated(text));
+            assert_eq!(result.missing, missing, "{text}");
+            assert_eq!(result.unfinished.as_deref(), unfinished, "{text}");
+        }
     }
 
     #[test]

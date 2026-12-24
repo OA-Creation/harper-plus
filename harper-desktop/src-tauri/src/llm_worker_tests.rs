@@ -53,12 +53,17 @@ impl LlmTransport for FakeTransport {
         counter.0 = None;
         self.finished.fetch_add(1, Ordering::SeqCst);
         anyhow::ensure!(!self.fails.load(Ordering::SeqCst), "simulated failure");
-        Ok(if user.contains(TODAY) {
+        let answer = if user.contains(TODAY) {
             r#"{"fixes":[{"id":1,"text":"Today they go to the office.","changes":[{"old":"goes","new":"go","why":"The subject is plural."}]}]}"#
         } else {
             r#"{"fixes":[{"id":1,"text":"Yesterday we went to the office.","changes":[{"old":"go","new":"went","why":"Yesterday requires past tense."}]}]}"#
-        }
-        .to_owned())
+        };
+        // Unfinished sentences stay unfinished.
+        Ok(if user.contains("office</s>") {
+            answer.replacen("office.", "office", 1)
+        } else {
+            answer.to_owned()
+        })
     }
 }
 
@@ -612,4 +617,113 @@ fn cancelling_ends_the_wait_for_a_confirmation() {
     worker.cancel();
     wait_until("the check lets go", || checker.try_lock().is_ok());
     assert_eq!(transport.requests(), 0);
+}
+
+const UNFINISHED: &str = "Yesterday we go to the office";
+
+/// Reads `text` as if it had not changed for `pause`, lets its checks end, and returns the lints.
+fn read_after(worker: &mut LlmWorker<FakeTransport>, text: &str, pause: Duration) -> Vec<Lint> {
+    poll(worker, text);
+    worker.current.as_mut().unwrap().since -= pause;
+    // The check of the finished sentences, then the one of the unfinished sentence.
+    for _ in 0..2 {
+        poll(worker, text);
+        wait_until("the check ends", || check_ended(worker));
+    }
+    poll(worker, text)
+}
+
+#[test]
+fn an_unfinished_sentence_is_checked_once_after_a_longer_pause() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    assert!(read_after(&mut worker, UNFINISHED, CHECK_DEBOUNCE).is_empty());
+    assert_eq!(transport.requests(), 0);
+
+    worker.cancel();
+    let lints = read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE);
+    assert_eq!(lints[0].span, Span::new(13, 15));
+    worker.cancel();
+    assert_eq!(
+        read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE),
+        lints
+    );
+    assert_eq!(transport.requests(), 1);
+}
+
+#[test]
+fn finished_sentences_do_not_wait_for_an_unfinished_one() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let text = format!("{TODAY} {UNFINISHED}");
+    assert_eq!(read_after(&mut worker, &text, CHECK_DEBOUNCE).len(), 1);
+    assert_eq!(transport.requests(), 1);
+    assert!(!transport.prompts.lock().unwrap()[0].1.contains(UNFINISHED));
+}
+
+#[test]
+fn writing_on_does_not_send_the_sentence_at_every_pause() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let mut pause_at = |worker: &mut _, text: &str| {
+        read_after(worker, text, UNFINISHED_DEBOUNCE);
+        transport.requests()
+    };
+    assert_eq!(pause_at(&mut worker, "Yesterday we go"), 1);
+    assert_eq!(pause_at(&mut worker, "Yesterday we go to"), 1);
+    assert_eq!(pause_at(&mut worker, UNFINISHED), 1);
+    // Another sentence does not wait.
+    assert_eq!(pause_at(&mut worker, "They walk to the house"), 2);
+
+    assert_eq!(pause_at(&mut worker, "They walk to the house now"), 2);
+    worker.last_unfinished.as_mut().unwrap().1 -= UNFINISHED_INTERVAL;
+    poll(&mut worker, "They walk to the house now");
+    wait_until("the rest is sent", || transport.requests() == 3);
+}
+
+#[test]
+fn a_completed_sentence_is_checked_again_without_old_lints() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    assert_eq!(
+        read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE).len(),
+        1
+    );
+    for text in ["Yesterday we go to the office a", YESTERDAY] {
+        assert!(poll(&mut worker, text).is_empty());
+    }
+    assert_eq!(finish(&mut worker, YESTERDAY).len(), 1);
+    assert_eq!(transport.requests(), 2);
+}
+
+#[test]
+fn an_unfinished_sentence_needs_permission_and_is_not_resent_after_a_failure() {
+    let transport = FakeTransport::default();
+    transport.fails.store(true, Ordering::SeqCst);
+    let mut worker = transport.worker();
+    read_after(&mut worker, UNFINISHED, CHECK_DEBOUNCE);
+    worker.current.as_mut().unwrap().since -= UNFINISHED_DEBOUNCE;
+    let read = |worker: &mut _| {
+        read_with(
+            worker,
+            UNFINISHED,
+            Dialect::American,
+            &MutableDictionary::new(),
+            &IgnoredLints::new(),
+        )
+    };
+    read(&mut worker);
+    worker.unprepare();
+    worker.send(|| true);
+    read(&mut worker);
+    worker.send(Answers(Mutex::new(vec![false])));
+    wait_until("the check ends", || check_ended(&worker));
+    assert_eq!(transport.requests(), 0);
+
+    for requests in [1, 1] {
+        worker.last_unfinished = None;
+        read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE);
+        assert_eq!(transport.requests(), requests);
+        worker.cancel();
+    }
 }
