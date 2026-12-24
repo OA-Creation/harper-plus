@@ -44,6 +44,8 @@ export const zh: Record<string, string> = {
 	'Check for updates': '检查更新',
 	'Checking for updates...': '正在检查更新……',
 	'Harper is up to date.': 'Harper 已是最新版本。',
+	'This is a test build. Install a release to get updates.':
+		'这是测试版，不会自动更新。要更新请安装正式版。',
 	'Unable to check for updates: {error}': '无法检查更新：{error}',
 	'Loading update setting...': '正在读取更新设置……',
 	'Saving update setting...': '正在保存更新设置……',

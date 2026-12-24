@@ -76,7 +76,7 @@ pnpm exec tauri build --no-sign --target aarch64-apple-darwin --bundles app --co
   \"bundle\": {\"createUpdaterArtifacts\": false}}"
 ```
 
-开机启动开着时，启动项指向最后一次打开的、装在“应用程序”文件夹里的那个。发版脚本只接受不带后缀的名字。
+开机启动开着时，启动项指向最后一次打开的、装在“应用程序”文件夹里的那个。发版脚本只接受不带后缀的名字。测试版不会在应用内更新，否则装上的正式版还会留着测试版的文件名；换正式版要自己安装。
 
 ## Harper Plus for Mac 发版
 

@@ -173,6 +173,15 @@ async fn check_and_install<R: Runtime>(
     installed_update: Option<UpdateResult>,
 ) -> Result<UpdateResult, String> {
     let current_version = DesktopUpdater::current_version(app);
+    if is_test_build(&app.package_info().name) {
+        return Ok(UpdateResult {
+            status: UpdateStatus::UpToDate,
+            current_version: Some(current_version),
+            latest_version: None,
+            message: "This is a test build. Install a release to get updates.".into(),
+            error: None,
+        });
+    }
     let update = app
         .updater_builder()
         .timeout(REQUEST_TIMEOUT)
@@ -211,6 +220,11 @@ async fn check_and_install<R: Runtime>(
         message: "Update installed. Restart Harper to finish.".into(),
         error: None,
     })
+}
+
+/// The updater keeps the file name of the app, so a release would still be labelled a test build.
+fn is_test_build(app_name: &str) -> bool {
+    app_name.contains("测试版")
 }
 
 fn manifest_version(text: &str) -> Result<String, String> {
@@ -258,6 +272,15 @@ mod tests {
         for invalid in ["3.4.1", "{}", r#"{"version":"latest"}"#] {
             assert!(manifest_version(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn only_test_builds_skip_updates() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        let release = config["productName"].as_str().unwrap();
+        assert!(!is_test_build(release));
+        assert!(is_test_build(&format!("{release} 测试版 3.4.9999-trial.4")));
     }
 
     #[test]
