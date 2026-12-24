@@ -532,3 +532,84 @@ fn a_switch_during_a_check_stops_its_other_batches_until_a_new_check() {
             .any(|(_, user)| user.contains(YESTERDAY))
     );
 }
+
+/// Answers the questions of a check in turn, and never answers when there are no more answers.
+struct Answers(Mutex<Vec<bool>>);
+
+impl SendPermission for Answers {
+    fn still_given(&self) -> bool {
+        true
+    }
+
+    fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        let answer = self.0.lock().unwrap().pop();
+        Box::pin(async move {
+            match answer {
+                Some(answer) => answer,
+                None => std::future::pending().await,
+            }
+        })
+    }
+}
+
+fn two_batches() -> String {
+    let others = (0..LlmConfig::default().batch_size)
+        .map(|i| format!("They walk to house number {i} today."));
+    std::iter::once(YESTERDAY.to_owned())
+        .chain(others)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn check_ended(worker: &LlmWorker<FakeTransport>) -> bool {
+    let check = worker.current.as_ref().unwrap().check.as_ref();
+    check.unwrap().task.is_finished()
+}
+
+#[test]
+fn an_unconfirmed_request_is_not_sent_and_is_not_a_failure() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let text = two_batches();
+    prepare(&mut worker, &text);
+    worker.send(Answers(Mutex::new(vec![false, true])));
+    wait_until("the check ends", || check_ended(&worker));
+    assert_eq!(transport.requests(), 1);
+
+    // The first answer is shown, and the rest waits anew before another check may ask.
+    assert_eq!(poll(&mut worker, &text).len(), 1);
+    assert!(lock(&worker.failed_texts).is_empty());
+    assert!(worker.current.as_ref().unwrap().check.is_none());
+    assert!(!worker.current.as_ref().unwrap().prepared);
+    assert_eq!(transport.requests(), 1);
+
+    // Once confirmed, only the other batch is sent.
+    assert_eq!(finish(&mut worker, &text).len(), 1);
+    assert_eq!(transport.requests(), 2);
+}
+
+#[test]
+fn repeated_refusals_send_nothing() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    for _ in 0..2 {
+        prepare(&mut worker, YESTERDAY);
+        worker.send(Answers(Mutex::new(vec![false])));
+        wait_until("the check ends", || check_ended(&worker));
+    }
+    assert_eq!(transport.requests(), 0);
+    assert!(lock(&worker.failed_texts).is_empty());
+}
+
+#[test]
+fn cancelling_ends_the_wait_for_a_confirmation() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    prepare(&mut worker, YESTERDAY);
+    worker.send(Answers(Mutex::new(Vec::new())));
+    let checker = worker.checker.clone().unwrap();
+    wait_until("the check starts", || checker.try_lock().is_err());
+    worker.cancel();
+    wait_until("the check lets go", || checker.try_lock().is_ok());
+    assert_eq!(transport.requests(), 0);
+}

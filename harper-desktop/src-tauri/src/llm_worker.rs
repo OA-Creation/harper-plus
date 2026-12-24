@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    future::poll_fn,
-    pin::pin,
+    future::{poll_fn, ready},
+    pin::{Pin, pin},
     sync::{
         Arc, Mutex as StdMutex, MutexGuard, PoisonError,
         mpsc::{self, Receiver},
@@ -52,6 +52,45 @@ struct CheckerInputs {
     settings: AiSettings,
     dialect: Dialect,
     dictionary: MutableDictionary,
+}
+
+/// Whether a check may still send text. Asked away from the event loop, which may be too busy to
+/// cancel the check.
+pub trait SendPermission: Send + Sync + 'static {
+    /// Answers at once from what is known.
+    fn still_given(&self) -> bool;
+
+    /// Finds out anew. Every request waits for this.
+    fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(ready(self.still_given()))
+    }
+}
+
+impl<F: Fn() -> bool + Send + Sync + 'static> SendPermission for F {
+    fn still_given(&self) -> bool {
+        self()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("checking may no longer be allowed")]
+struct NotConfirmed;
+
+/// Sends nothing without a new confirmation from the permission of the running check.
+struct GatedTransport<T> {
+    transport: T,
+    permission: Option<Arc<dyn SendPermission>>,
+}
+
+impl<T: LlmTransport> LlmTransport for GatedTransport<T> {
+    async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
+        let confirmed = match &self.permission {
+            Some(permission) => permission.confirm().await,
+            None => false,
+        };
+        anyhow::ensure!(confirmed, NotConfirmed);
+        self.transport.complete(system, user).await
+    }
 }
 
 struct Checked {
@@ -109,7 +148,7 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     inputs: Option<CheckerInputs>,
     // A check holds this lock during its request. Only one check exists at a time, and aborting
     // it releases the lock, so nothing else waits for the network.
-    checker: Option<Arc<Mutex<LlmChecker<T>>>>,
+    checker: Option<Arc<Mutex<LlmChecker<GatedTransport<T>>>>>,
     /// Splits sentences the way the checker does.
     config: LlmConfig,
     current: Option<CurrentText>,
@@ -184,9 +223,9 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
 
     /// Starts the prepared check. Call it right after confirming that checking is still allowed.
     ///
-    /// `still_allowed` is asked again before each further request, from another thread, because the
-    /// caller may be too busy to cancel. When it says no, the rest waits for a new check.
-    pub fn send(&mut self, still_allowed: impl Fn() -> bool + Send + Sync + 'static) {
+    /// `permission` is confirmed before each request. When it is not given, the rest waits for a new
+    /// check.
+    pub fn send(&mut self, permission: impl SendPermission) {
         if let Some(checker) = &self.checker
             && let Some(current) = &mut self.current
             && std::mem::take(&mut current.prepared)
@@ -196,7 +235,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 checker.clone(),
                 current.text.clone(),
                 self.failed_texts.clone(),
-                still_allowed,
+                Arc::new(permission),
             ));
         }
     }
@@ -282,7 +321,10 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         self.config = checker_config(request);
         self.checker = (self.make_transport)(request.settings).map(|transport| {
             Arc::new(Mutex::new(LlmChecker::new(
-                transport,
+                GatedTransport {
+                    transport,
+                    permission: None,
+                },
                 self.config.clone(),
                 request.dialect,
             )))
@@ -304,10 +346,10 @@ fn checker_config(request: &LlmCheckRequest<'_>) -> LlmConfig {
 
 fn start_check<T: LlmTransport + 'static>(
     runtime: &Runtime,
-    checker: Arc<Mutex<LlmChecker<T>>>,
+    checker: Arc<Mutex<LlmChecker<GatedTransport<T>>>>,
     text: String,
     failed_texts: FailedTexts,
-    still_allowed: impl Fn() -> bool + Send + Sync + 'static,
+    permission: Arc<dyn SendPermission>,
 ) -> Check {
     let (sender, results) = mpsc::channel();
     let task = runtime.spawn(async move {
@@ -331,18 +373,23 @@ fn start_check<T: LlmTransport + 'static>(
             return;
         }
 
+        checker.transport_mut().permission = Some(permission.clone());
         // Sentences answered before a failure are cached, so look them up either way.
         let result = {
             let mut requests = pin!(checker.check_missing(lookup.missing));
             // A request starts only while this is polled.
             poll_fn(|context| {
-                if still_allowed() {
+                if permission.still_given() {
                     requests.as_mut().poll(context).map(Some)
                 } else {
                     Poll::Ready(None)
                 }
             })
             .await
+        };
+        let result = match result {
+            Some(Err(error)) if error.is::<NotConfirmed>() => None,
+            result => result,
         };
         let interrupted = result.is_none();
         match result {
