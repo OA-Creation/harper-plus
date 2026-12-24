@@ -389,7 +389,7 @@ impl Config {
     }
 
     #[cfg(test)]
-    fn folder_path() -> Option<PathBuf> {
+    pub fn folder_path() -> Option<PathBuf> {
         // Each test thread owns its files, including writes from current-thread Tokio tests.
         thread_local! {
             static ROOT: tempfile::TempDir = tempfile::tempdir().expect("create test config root");
@@ -398,7 +398,7 @@ impl Config {
     }
 
     #[cfg(not(test))]
-    fn folder_path() -> Option<PathBuf> {
+    pub fn folder_path() -> Option<PathBuf> {
         dirs::config_dir().as_deref().map(Self::folder_under)
     }
 

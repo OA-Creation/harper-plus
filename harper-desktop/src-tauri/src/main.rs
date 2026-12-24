@@ -64,6 +64,7 @@ mod os_broker;
 mod read_gate;
 pub mod rect;
 mod rule_chinese;
+mod single_instance;
 pub mod ui_language;
 pub mod ui_text;
 
@@ -149,6 +150,22 @@ pub fn main() {
 }
 
 pub fn run_tauri() {
+    // Before loading the settings, which a second copy could overwrite.
+    let _instance = match Config::folder_path()
+        .map(|folder| single_instance::acquire(&folder, single_instance::RESTART_GRACE))
+    {
+        Some(Ok(None)) => {
+            eprintln!("Harper is already running.");
+            return;
+        }
+        Some(Ok(lock)) => lock,
+        Some(Err(error)) => {
+            eprintln!("could not check whether Harper is already running: {error}");
+            None
+        }
+        None => None,
+    };
+
     let async_runtime = Builder::new_multi_thread()
         .enable_all()
         .build()
