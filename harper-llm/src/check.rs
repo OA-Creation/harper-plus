@@ -378,23 +378,33 @@ fn explained_fixes(
     // model's change does not always contain that word.
     let hunks: Vec<_> = hunks
         .into_iter()
-        .flat_map(|hunk| split_adjacent(original, hunk, changes))
-        .map(|hunk| {
+        .flat_map(|hunk| {
+            let parts = split_adjacent(original, hunk, changes);
+            let split = parts.len() > 1;
+            parts.into_iter().map(move |part| (split, part))
+        })
+        .map(|(split, hunk)| {
             let old: String = original_chars[hunk.start..hunk.end].iter().collect();
             let raw = (old, hunk.replacement.clone());
-            (raw, anchor_insertion(original, hunk))
+            (split, raw, anchor_insertion(original, hunk))
         })
-        .filter(|(_, hunk)| hunk.start < hunk.end)
+        .filter(|(_, _, hunk)| hunk.start < hunk.end)
         .collect();
     let only_one = hunks.len() == 1;
 
     hunks
         .into_iter()
-        .map(|((raw_old, raw_new), hunk)| {
+        .map(|(split, (raw_old, raw_new), hunk)| {
             let old: String = original_chars[hunk.start..hunk.end].iter().collect();
-            // With the anchor word first: "," alone also matches the change of another comma.
-            let change = change_of(&old, &hunk.replacement, changes)
-                .or_else(|| change_of(&raw_old, &raw_new, changes));
+            let raw = || change_of(&raw_old, &raw_new, changes);
+            let anchored = || change_of(&old, &hunk.replacement, changes);
+            // A split needs a reason for the anchored text: "," alone also matches the change of
+            // another comma.
+            let change = if split {
+                anchored()
+            } else {
+                raw().or_else(anchored)
+            };
             let (kind, why) = match change {
                 Some(change) => (
                     non_empty_or(&change.kind, kind),
@@ -819,6 +829,31 @@ mod tests {
                 .map(|(old, _, why)| (old.as_str(), why.as_str()))
                 .collect();
             assert_eq!(found, expected);
+        }
+
+        // An addition on its own still takes the reason of the most specific change.
+        for (sentence, text, changes, expected) in [
+            (
+                "Yes we agree.",
+                "Yes, we agree.",
+                json!([
+                    { "old": "Yes", "new": "Yes,", "why": "" },
+                    { "old": "", "new": ",", "why": "An introductory word." },
+                ]),
+                "An introductory word.",
+            ),
+            (
+                "I need book.",
+                "I need a book.",
+                json!([
+                    { "old": "need", "new": "need a", "why": "One book." },
+                    { "old": "I need book.", "new": "I need a book.", "why": "Better." },
+                ]),
+                "One book.",
+            ),
+        ] {
+            let fix = json!({ "id": 1, "text": text, "changes": changes });
+            assert_eq!(reasons(sentence, fix)[0].2, expected);
         }
 
         let sentence = "Yes we agree but in the end its a nice place.";
