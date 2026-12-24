@@ -310,34 +310,28 @@ pub fn combine(
 // every pair has its own explanation and the separators are unchanged.
 // A pair can be a part of a longer change ("house," -> "house;" explains "," -> ";"),
 // unless one change explains the whole hunk.
-fn split_adjacent(chars: &[char], hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
-    let old: String = chars[hunk.start..hunk.end].iter().collect();
+fn split_adjacent(original: &str, hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
+    let chars: Vec<char> = original.chars().collect();
+    let slice = |start: usize, end: usize| chars[start..end].iter().collect::<String>();
+    let old = slice(hunk.start, hunk.end);
     let explained_whole = change_of(&old, &hunk.replacement, changes).is_some();
-    let exact =
-        |before: &str, after: &str| changes.iter().any(|c| c.old == before && c.new == after);
-    let explained = |before: &str, after: &str| {
-        change_of(before, after, changes)
-            .is_some_and(|c| !c.why.trim().is_empty() && !says_no_error(&c.why))
-    };
-    let old = tokenize(&old);
+    let mut old = tokenize(&old);
     let new = tokenize(&hunk.replacement);
+    // Punctuation added after the word before the hunk: " its" -> ", it's".
+    if old.len() >= 2 && new.len() == old.len() + 1 && old[0].trim().is_empty() && old[0] == new[1]
+    {
+        old.insert(0, String::new());
+    }
     if old.len() < 3 || old.len() != new.len() {
         return vec![hunk];
     }
-    let all_pairs = |matches: &dyn Fn(&str, &str) -> bool| {
-        old.iter()
-            .zip(&new)
-            .all(|(before, after)| before == after || matches(before, after))
-    };
-    if !all_pairs(&exact) && (explained_whole || !all_pairs(&explained)) {
-        return vec![hunk];
-    }
+
     let mut start = hunk.start;
     let mut parts = Vec::new();
     for (before, after) in old.iter().zip(new) {
         let end = start + before.chars().count();
         if *before != after {
-            if before.trim().is_empty() || after.trim().is_empty() {
+            if (before.trim().is_empty() && !before.is_empty()) || after.trim().is_empty() {
                 return vec![hunk];
             }
             parts.push(Hunk {
@@ -348,7 +342,25 @@ fn split_adjacent(chars: &[char], hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
         }
         start = end;
     }
-    parts
+
+    let exact = |part: &Hunk| {
+        let old = slice(part.start, part.end);
+        !old.is_empty()
+            && changes
+                .iter()
+                .any(|c| c.old == old && c.new == part.replacement)
+    };
+    let explained = |part: &Hunk| {
+        let part = anchor_insertion(original, part.clone());
+        part.start < part.end
+            && change_of(&slice(part.start, part.end), &part.replacement, changes)
+                .is_some_and(|c| !c.why.trim().is_empty() && !says_no_error(&c.why))
+    };
+    if parts.iter().all(exact) || (!explained_whole && parts.iter().all(explained)) {
+        parts
+    } else {
+        vec![hunk]
+    }
 }
 
 /// Turns the diff hunks of `original` into fixes, each with the kind and the reason of the
@@ -366,22 +378,33 @@ fn explained_fixes(
     // model's change does not always contain that word.
     let hunks: Vec<_> = hunks
         .into_iter()
-        .flat_map(|hunk| split_adjacent(&original_chars, hunk, changes))
-        .map(|hunk| {
+        .flat_map(|hunk| {
+            let parts = split_adjacent(original, hunk, changes);
+            let split = parts.len() > 1;
+            parts.into_iter().map(move |part| (split, part))
+        })
+        .map(|(split, hunk)| {
             let old: String = original_chars[hunk.start..hunk.end].iter().collect();
             let raw = (old, hunk.replacement.clone());
-            (raw, anchor_insertion(original, hunk))
+            (split, raw, anchor_insertion(original, hunk))
         })
-        .filter(|(_, hunk)| hunk.start < hunk.end)
+        .filter(|(_, _, hunk)| hunk.start < hunk.end)
         .collect();
     let only_one = hunks.len() == 1;
 
     hunks
         .into_iter()
-        .map(|((raw_old, raw_new), hunk)| {
+        .map(|(split, (raw_old, raw_new), hunk)| {
             let old: String = original_chars[hunk.start..hunk.end].iter().collect();
-            let change = change_of(&raw_old, &raw_new, changes)
-                .or_else(|| change_of(&old, &hunk.replacement, changes));
+            let raw = || change_of(&raw_old, &raw_new, changes);
+            let anchored = || change_of(&old, &hunk.replacement, changes);
+            // A split needs a reason for the anchored text: "," alone also matches the change of
+            // another comma.
+            let change = if split {
+                anchored()
+            } else {
+                raw().or_else(anchored)
+            };
             let (kind, why) = match change {
                 Some(change) => (
                     non_empty_or(&change.kind, kind),
@@ -766,6 +789,83 @@ mod tests {
         for changes in [[("has", "have"), comma], [("has", "have"), word]] {
             assert_eq!(
                 check(original, fixed, &changes, 1.0),
+                Outcome::Rejected(Rejection::MissingReason)
+            );
+        }
+    }
+
+    #[test]
+    fn an_added_comma_and_the_next_word_can_have_their_own_reasons() {
+        let reason = |old: &str, new: &str| json!({ "old": old, "new": new, "why": new });
+        for (sentence, text, changes, expected) in [
+            (
+                "In the end its a nice place.",
+                "In the end, it's a nice place.",
+                vec![reason("end", "end,"), reason("its", "it's")],
+                vec![("end", "end,"), ("its", "it's")],
+            ),
+            (
+                "In the end\nits a nice place.",
+                "In the end, it's a nice place.",
+                vec![reason("end its", "end, its"), reason("its", "it's")],
+                vec![("end", "end, its"), ("its", "it's")],
+            ),
+            // Each comma keeps its own reason.
+            (
+                "Yes we agree but in the end its a nice place.",
+                "Yes, we agree but in the end, it's a nice place.",
+                vec![
+                    reason("Yes", "Yes,"),
+                    reason("end", "end,"),
+                    reason("its", "it's"),
+                ],
+                vec![("Yes", "Yes,"), ("end", "end,"), ("its", "it's")],
+            ),
+        ] {
+            let fix = json!({ "id": 1, "text": text, "changes": changes });
+            let found = reasons(sentence, fix);
+            let found: Vec<_> = found
+                .iter()
+                .map(|(old, _, why)| (old.as_str(), why.as_str()))
+                .collect();
+            assert_eq!(found, expected);
+        }
+
+        // An addition on its own still takes the reason of the most specific change.
+        for (sentence, text, changes, expected) in [
+            (
+                "Yes we agree.",
+                "Yes, we agree.",
+                json!([
+                    { "old": "Yes", "new": "Yes,", "why": "" },
+                    { "old": "", "new": ",", "why": "An introductory word." },
+                ]),
+                "An introductory word.",
+            ),
+            (
+                "I need book.",
+                "I need a book.",
+                json!([
+                    { "old": "need", "new": "need a", "why": "One book." },
+                    { "old": "I need book.", "new": "I need a book.", "why": "Better." },
+                ]),
+                "One book.",
+            ),
+        ] {
+            let fix = json!({ "id": 1, "text": text, "changes": changes });
+            assert_eq!(reasons(sentence, fix)[0].2, expected);
+        }
+
+        let sentence = "Yes we agree but in the end its a nice place.";
+        let text = "Yes, we agree but in the end, it's a nice place.";
+        for changes in [
+            // The reason of the first comma does not explain the second one.
+            vec![("Yes", "Yes,"), ("its", "it's")],
+            vec![("Yes", "Yes,"), ("end", "end,")],
+            vec![("Yes", "Yes,"), ("", ","), ("its", "it's")],
+        ] {
+            assert_eq!(
+                check(sentence, text, &changes, 1.0),
                 Outcome::Rejected(Rejection::MissingReason)
             );
         }
