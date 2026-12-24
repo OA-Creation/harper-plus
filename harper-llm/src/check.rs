@@ -552,18 +552,20 @@ fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> O
             own_old == old && own_new == new
         };
         let has_same = own.iter().any(|edit| is_same(&edit));
-        // The change can join this edit with the words next to it. Not for an addition: a comma
-        // of the change can be an old one.
-        let joins = |(_, own_old, own_new): &(usize, Vec<String>, String)| {
+        // The change can join this edit with the words next to it. Not for an addition or a
+        // deletion: the change can have the same word for another reason.
+        let covers = |(start, own_old, own_new): &(usize, Vec<String>, String), offset: usize| {
             let edit = Change {
                 old: own_old.join(" "),
                 new: own_new.clone(),
                 ..change.clone()
             };
-            !has_same && !old.is_empty() && change_of(&old_text, new, &[edit]).is_some()
-        };
-        let covers = |edit: &(usize, Vec<String>, String), offset: usize| {
-            joins(edit) && edit.0 <= offset && offset + old.len() <= edit.0 + edit.1.len()
+            !has_same
+                && !old.is_empty()
+                && !new.is_empty()
+                && *start <= offset
+                && offset + old.len() <= start + own_old.len()
+                && change_of(&old_text, new, &[edit]).is_some()
         };
         let places: Vec<usize> = (0..words.len())
             .filter(|_| !change_words.is_empty())
@@ -583,7 +585,7 @@ fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> O
             })
         };
 
-        if places.is_empty() && (has_same || own.iter().any(joins)) {
+        if places.is_empty() && has_same {
             unknown.push(change.clone());
         } else if edits_at(*at)
             // Repeated words: the change can belong to any of the places.
@@ -1259,6 +1261,23 @@ mod tests {
                 "We like nature and the cats are here.",
                 vec![("The cats is", "The cats are")],
                 vec![not_the, "The cats are"],
+            ),
+            (
+                "grammar",
+                "We like the nature and saw the cat.",
+                "We like nature and saw a cat.",
+                vec![("The cat", "A cat")],
+                vec![
+                    not_the,
+                    "\"the\" should be \"a\" here.\n这里应把 the 改成 a。",
+                ],
+            ),
+            (
+                "grammar",
+                "We need a apple and a egg.",
+                "We need an apple and some eggs.",
+                vec![("A egg", "An eggs"), ("a egg", "some eggs")],
+                vec![an, "some eggs"],
             ),
             // The quote is not exact, but only one edit fits.
             (
