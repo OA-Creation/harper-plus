@@ -127,7 +127,35 @@ pub fn interpret(
 }
 
 /// Checks one fix against its original sentence.
+///
+/// The model sometimes adds a final period without a reason, although the prompt forbids it.
+/// That period is dropped when all other changes have their own reasons.
 pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64) -> Outcome {
+    let outcome = evaluate_text(original, masked, fix, max_edit_ratio);
+    if outcome != Outcome::Rejected(Rejection::MissingReason)
+        || original
+            .trim_end()
+            .ends_with(['.', '!', '?', ',', ';', ':', '…'])
+    {
+        return outcome;
+    }
+    let Some(text) = fix.text.trim_end().strip_suffix('.') else {
+        return outcome;
+    };
+
+    let without_period = Fix {
+        text: text.to_owned(),
+        // The reason of the sentence can be about the period.
+        why: String::new(),
+        ..fix.clone()
+    };
+    match evaluate_text(original, masked, &without_period, max_edit_ratio) {
+        Outcome::Fixed(fixes) => Outcome::Fixed(fixes),
+        _ => outcome,
+    }
+}
+
+fn evaluate_text(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64) -> Outcome {
     let Some(fixed) = unmask(&fix.text, &masked.originals) else {
         return Outcome::Rejected(Rejection::Placeholders);
     };
@@ -278,13 +306,30 @@ pub fn combine(
     })
 }
 
-// The diff bridges whitespace. Split adjacent word substitutions only when
+// The diff bridges whitespace. Split adjacent substitutions only when
 // every pair has its own explanation and the separators are unchanged.
+// A pair can be a part of a longer change ("house," -> "house;" explains "," -> ";"),
+// unless one change explains the whole hunk.
 fn split_adjacent(chars: &[char], hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
     let old: String = chars[hunk.start..hunk.end].iter().collect();
+    let explained_whole = change_of(&old, &hunk.replacement, changes).is_some();
+    let exact =
+        |before: &str, after: &str| changes.iter().any(|c| c.old == before && c.new == after);
+    let explained = |before: &str, after: &str| {
+        change_of(before, after, changes)
+            .is_some_and(|c| !c.why.trim().is_empty() && !says_no_error(&c.why))
+    };
     let old = tokenize(&old);
     let new = tokenize(&hunk.replacement);
     if old.len() < 3 || old.len() != new.len() {
+        return vec![hunk];
+    }
+    let all_pairs = |matches: &dyn Fn(&str, &str) -> bool| {
+        old.iter()
+            .zip(&new)
+            .all(|(before, after)| before == after || matches(before, after))
+    };
+    if !all_pairs(&exact) && (explained_whole || !all_pairs(&explained)) {
         return vec![hunk];
     }
     let mut start = hunk.start;
@@ -292,10 +337,7 @@ fn split_adjacent(chars: &[char], hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
     for (before, after) in old.iter().zip(new) {
         let end = start + before.chars().count();
         if *before != after {
-            if before.trim().is_empty()
-                || after.trim().is_empty()
-                || !changes.iter().any(|c| c.old == *before && c.new == after)
-            {
+            if before.trim().is_empty() || after.trim().is_empty() {
                 return vec![hunk];
             }
             parts.push(Hunk {
@@ -615,6 +657,118 @@ mod tests {
             ),
             Outcome::Rejected(Rejection::EditRatio)
         );
+    }
+
+    #[test]
+    fn an_added_final_period_does_not_reject_explained_fixes() {
+        let has = ("has", "have");
+        for (original, fixed, changes, expected) in [
+            (
+                "They has seen the house",
+                "They have seen the house.",
+                vec![has],
+                "They have seen the house",
+            ),
+            (
+                "They has two dog",
+                "They have two dogs.",
+                vec![has, ("dog", "dogs")],
+                "They have two dogs",
+            ),
+            (
+                "They has read `a.md`",
+                "They have read ⟦0⟧.",
+                vec![has],
+                "They have read `a.md`",
+            ),
+            // With a reason, the period stays.
+            (
+                "They has seen the house",
+                "They have seen the house.",
+                vec![has, ("house", "house.")],
+                "They have seen the house.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &changes, 1.0);
+            assert_eq!(apply(original, &outcome), expected, "{outcome:?}");
+        }
+
+        for (original, fixed, changes) in [
+            // The other change has no reason of its own.
+            ("They has left", "They have left.", vec![]),
+            ("They has two dog", "They have two dogs.", vec![has]),
+            // The period replaces other punctuation.
+            ("They has left?", "They have left.", vec![has]),
+        ] {
+            assert_eq!(
+                check(original, fixed, &changes, 1.0),
+                Outcome::Rejected(Rejection::MissingReason),
+                "{original:?}"
+            );
+        }
+        assert_eq!(
+            check(
+                "They\nhas\ngone",
+                "They gone.",
+                &[("They has", "They")],
+                1.0
+            ),
+            Outcome::Rejected(Rejection::LineBreak)
+        );
+    }
+
+    #[test]
+    fn punctuation_and_the_next_word_can_have_their_own_reasons() {
+        let original = "They has seen the house, its a nice place";
+        let fixed = "They have seen the house; it's a nice place.";
+        let comma = ("house,", "house;");
+        let word = ("its", "it's");
+
+        for changes in [
+            vec![("has", "have"), comma, word],
+            vec![("has", "have"), comma, ("its a", "it's a")],
+        ] {
+            let outcome = check(original, fixed, &changes, 1.0);
+            assert_eq!(
+                apply(original, &outcome),
+                "They have seen the house; it's a nice place"
+            );
+            let Outcome::Fixed(fixes) = outcome else {
+                unreachable!()
+            };
+            assert_eq!(fixes.len(), 3);
+        }
+
+        // One change for both stays one fix.
+        let both = [("has", "have"), ("house, its", "house; it's")];
+        let Outcome::Fixed(fixes) = check(original, fixed, &both, 1.0) else {
+            panic!("not fixed");
+        };
+        assert_eq!(fixes.len(), 2);
+
+        // Without a reason for one part, the only fix keeps the reason of the sentence.
+        let good = "A contraction.";
+        for (comma_why, word_why) in [("", good), ("No changes needed.", good), (good, "")] {
+            let sentence = "I like the house, its nice.";
+            let fix = json!({
+                "id": 1,
+                "text": "I like the house; it's nice.",
+                "why": "Two clauses.",
+                "changes": [
+                    { "old": "house,", "new": "house;", "why": comma_why },
+                    { "old": "its", "new": "it's", "why": word_why },
+                ],
+            });
+            let expected = (", its".to_owned(), String::new(), "Two clauses.".to_owned());
+            assert_eq!(reasons(sentence, fix), [expected]);
+        }
+
+        for changes in [[("has", "have"), comma], [("has", "have"), word]] {
+            assert_eq!(
+                check(original, fixed, &changes, 1.0),
+                Outcome::Rejected(Rejection::MissingReason)
+            );
+        }
     }
 
     #[test]
