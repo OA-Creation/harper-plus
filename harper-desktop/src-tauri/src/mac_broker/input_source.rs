@@ -1,7 +1,7 @@
 //! Text Input Sources must be queried on the macOS main thread, and a process sees a switch only
 //! after its event loop has run. Reading another app keeps the highlighter from running its loop,
 //! so a small watcher process, which does nothing else, reports each switch as it happens.
-use crate::latest_source::LatestSource;
+use crate::latest_source::{LatestSource, report};
 use core_foundation::{
     array::{CFArray, CFArrayRef},
     base::{CFType, CFTypeRef, TCFType},
@@ -9,7 +9,9 @@ use core_foundation::{
     dictionary::{CFDictionary, CFDictionaryRef},
     string::{CFString, CFStringRef},
 };
-use core_foundation_sys::runloop::{CFRunLoopRunInMode, kCFRunLoopDefaultMode};
+use core_foundation_sys::runloop::{
+    CFRunLoopRunInMode, kCFRunLoopDefaultMode, kCFRunLoopRunHandledSource,
+};
 use objc2::MainThreadMarker;
 use std::{
     collections::HashSet,
@@ -17,12 +19,14 @@ use std::{
     process::{Command, Stdio},
     sync::{Once, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 static LATEST: LatestSource = LatestSource::new();
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_SILENCE: Duration = Duration::from_secs(3);
+/// On a busy Mac a healthy watcher can fall silent for seconds, and a new one takes even longer.
+const GIVE_UP: Duration = Duration::from_secs(20);
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -134,7 +138,7 @@ fn follow_watcher() -> io::Result<()> {
                 }
             }
         });
-        LATEST.follow(reports, MAX_SILENCE);
+        LATEST.follow(reports, MAX_SILENCE, GIVE_UP);
     }
     let _ = child.kill();
     child.wait().map(|_| ())
@@ -151,17 +155,26 @@ pub fn run_watcher() {
     // Makes the notification wake the loop below, which then reports the source.
     let _observer = super::notifications::observe_selected_source(|| {});
     loop {
+        let read_at = SystemTime::now();
+        // This process may have been stuck since the wait below. Take in every switch that is
+        // already queued, so that the time above is not newer than the source.
+        while run_loop_once(Duration::ZERO) == kCFRunLoopRunHandledSource {}
         let id = local_id(main_thread).unwrap_or_default();
         let mut output = io::stdout().lock();
-        if writeln!(output, "{id}")
+        if writeln!(output, "{}", report(&id, read_at))
             .and_then(|()| output.flush())
             .is_err()
         {
             return;
         }
         drop(output);
-        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, REPORT_INTERVAL.as_secs_f64(), 1) };
+        run_loop_once(REPORT_INTERVAL);
     }
+}
+
+/// Returns after one event or after `wait`.
+fn run_loop_once(wait: Duration) -> i32 {
+    unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, wait.as_secs_f64(), 1) }
 }
 
 fn local_id(_: MainThreadMarker) -> Option<String> {
