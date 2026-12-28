@@ -3,13 +3,14 @@
 use super::*;
 use crate::ai_route::ANSWER_LIMIT;
 use crate::config::{AiProvider, Config};
-use crate::llm_worker::AiTransport;
-use harper_ai_client::{AiClient, ApiKey, KeyStore, Service, StoreError};
-use harper_core::Dialect;
+use crate::llm_worker::{AiTransport, LlmCheckRequest, LlmWorker, transport_to};
+use harper_ai_client::{ApiKey, KeyStore, PausingKeyStore, Service, StoreError};
+use harper_core::{Dialect, IgnoredLints, spell::MutableDictionary};
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
+    thread::sleep,
 };
 
 const WALK: &str = "They walk to the office.";
@@ -29,6 +30,8 @@ enum Mode {
     Remote,
     /// Fails when asked where the model runs.
     Unknown,
+    /// Gives this answer when asked where the model runs, and works.
+    Says(u16, &'static str),
 }
 
 /// Records every request that it gets.
@@ -123,6 +126,7 @@ fn answer(
     let content = |text: &str| json!({"choices": [{"message": {"content": text}}]}).to_string();
     let (status, body) = match mode {
         Mode::Status(status) => (status, "{}".to_owned()),
+        Mode::Says(status, body) if asks_where => (status, body.to_owned()),
         Mode::Unknown if asks_where => (500, "{}".to_owned()),
         Mode::Remote if asks_where => (200, r#"{"remote_host":"https://a.example"}"#.to_owned()),
         _ if asks_where => (404, "{}".to_owned()),
@@ -159,8 +163,7 @@ impl KeyStore for NoKeys {
 }
 
 fn transport(entry: &AiServiceEntry) -> Option<AiTransport> {
-    let client = AiClient::new(entry.service()?, entry.model.clone(), Arc::new(NoKeys));
-    Some(AiTransport(client.key_optional()))
+    transport_to(entry, Arc::new(NoKeys))
 }
 
 /// Sends `text` to the first of `entries`.
@@ -196,6 +199,45 @@ async fn a_local_service_gets_text_only_when_it_runs_the_model_here() {
         let sent = usize::from(failure.is_none());
         assert_eq!(server.sentences().len(), sent, "{mode:?}");
         assert_eq!(lock(&server.requests).len(), 1 + sent, "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn servers_other_than_ollama_get_text_although_they_do_not_know_the_question() {
+    for (status, body, gets_text) in [
+        // LM Studio answers unknown paths like this.
+        (
+            200,
+            r#"{"error":"Unexpected endpoint or method. (POST /api/show)"}"#,
+            true,
+        ),
+        // KoboldCpp imitates Ollama.
+        (
+            200,
+            r#"{"capabilities":["completion"],"details":{},"model_info":{}}"#,
+            true,
+        ),
+        // MLX and Jan, llama.cpp, vLLM.
+        (404, "Not Found", true),
+        (
+            404,
+            r#"{"error":{"code":404,"message":"File Not Found"}}"#,
+            true,
+        ),
+        (404, r#"{"detail":"Not Found"}"#, true),
+        (400, "", true),
+        (405, "", true),
+        // These do not say where the model runs, and no known server gives them.
+        (200, "", false),
+        (200, "<html></html>", false),
+        (501, "", false),
+        // llama.cpp while it loads the model, when it does not check text either.
+        (503, r#"{"error":{"message":"Loading model"}}"#, false),
+    ] {
+        let server = Server::new(Mode::Says(status, body));
+        let result = send(&[server.entry(true)], WALK, || true).await;
+        assert_eq!(result.is_ok(), gets_text, "{status} {body}");
+        assert_eq!(server.sentences().len(), usize::from(gets_text));
     }
 }
 
@@ -459,4 +501,127 @@ async fn a_slow_model_is_loaded_without_user_text_and_used_again() {
     check(&mut checker, LUNCH, || true).await.unwrap();
     assert_eq!(local.sentences(), [[WALK], [LUNCH]]);
     assert_eq!(cloud.sentences(), [[WALK]]);
+}
+
+/// Reads and sends `text` until `done`.
+fn use_worker(
+    worker: &mut LlmWorker<AiTransport>,
+    text: &str,
+    services: &[AiServiceEntry],
+    key_changes: u64,
+    done: impl Fn(&LlmWorker<AiTransport>) -> bool,
+) {
+    let start = Instant::now();
+    while !done(worker) {
+        assert!(start.elapsed() < Duration::from_secs(30), "timeout");
+        worker.lints(
+            LlmCheckRequest {
+                text,
+                local_debounce: Duration::ZERO,
+                services,
+                key_changes,
+                dialect: Dialect::American,
+                dictionary: &MutableDictionary::new(),
+            },
+            &IgnoredLints::new(),
+        );
+        worker.send(|| true);
+        sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_service_turned_off_during_a_request_gets_nothing() {
+    let (local, cloud) = (Server::new(Mode::Slow), Server::new(Mode::Works));
+    let both = [local.entry(true), cloud.entry(false)];
+    let mut worker = LlmWorker::new(transport);
+    use_worker(&mut worker, WALK, &both, 0, |_| {
+        !local.sentences().is_empty()
+    });
+    use_worker(&mut worker, WALK, &both[..1], 0, |_| {
+        local.sentences().len() == 2
+    });
+    sleep(ANSWER_LIMIT * 2);
+    assert!(lock(&cloud.requests).is_empty());
+}
+
+#[test]
+fn a_text_that_is_not_read_again_does_not_go_to_another_service() {
+    let (local, cloud) = (Server::new(Mode::Slow), Server::new(Mode::Works));
+    let both = [local.entry(true), cloud.entry(false)];
+    let mut worker = LlmWorker::new(transport);
+    use_worker(&mut worker, WALK, &both, 0, |_| {
+        !local.sentences().is_empty()
+    });
+    // The event loop is stuck, so it cannot know whether the user went to another app.
+    sleep(ANSWER_LIMIT + Duration::from_secs(3));
+    assert!(lock(&cloud.requests).is_empty());
+    use_worker(&mut worker, WALK, &both, 0, |_| {
+        cloud.sentences() == [[WALK]]
+    });
+    assert!(!worker.failed(WALK));
+}
+
+#[test]
+fn a_new_key_is_used_at_once() {
+    let (local, cloud) = (
+        Server::new(Mode::Status(500)),
+        Server::new(Mode::Status(401)),
+    );
+    let both = [local.entry(true), cloud.entry(false)];
+    let mut worker = LlmWorker::new(transport);
+    use_worker(&mut worker, WALK, &both, 0, |worker| worker.failed(WALK));
+    assert_eq!(cloud.sentences(), [[WALK]]);
+    cloud.set(Mode::Works);
+    // Without a new key, the next text waits for the local service.
+    let start = Instant::now();
+    use_worker(&mut worker, LUNCH, &both, 0, |_| {
+        start.elapsed() > Duration::from_secs(2)
+    });
+    assert_eq!(cloud.sentences(), [[WALK]]);
+    use_worker(&mut worker, TRAIN, &both, 1, |_| {
+        cloud.sentences().len() == 2
+    });
+}
+
+/// A keychain without keys that the user can lock.
+struct Lockable(Arc<AtomicBool>);
+
+impl KeyStore for Lockable {
+    fn read(&self, _: &Service) -> Result<Option<ApiKey>, StoreError> {
+        if self.0.load(Ordering::SeqCst) {
+            Err(StoreError::Unavailable)
+        } else {
+            Ok(None)
+        }
+    }
+    fn write(&self, _: &Service, _: &ApiKey) -> Result<(), StoreError> {
+        unreachable!()
+    }
+    fn delete(&self, _: &Service) -> Result<(), StoreError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_new_key_ends_the_pause_after_a_locked_keychain() {
+    let server = Server::new(Mode::Works);
+    let mut entry = server.entry(false);
+    let locked = Arc::new(AtomicBool::new(true));
+    let pause = Duration::from_secs(600);
+    let keys = Arc::new(PausingKeyStore::new(Lockable(locked.clone()), pause));
+    let store = keys.clone();
+    let mut worker = LlmWorker::new(move |entry| transport_to(entry, store.clone()));
+    use_worker(&mut worker, WALK, &[entry.clone()], 0, |_| {
+        locked.store(false, Ordering::SeqCst);
+        let paused = keys.read(&server.entry(false).service().unwrap()).is_err();
+        locked.store(!paused, Ordering::SeqCst);
+        paused
+    });
+    assert!(lock(&server.requests).is_empty());
+    // The key and another setting change together.
+    entry.model = "other".to_owned();
+    use_worker(&mut worker, WALK, &[entry], 1, |_| {
+        !server.sentences().is_empty()
+    });
 }

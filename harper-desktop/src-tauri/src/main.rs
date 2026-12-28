@@ -11,6 +11,7 @@ use self::debug_broker::DebugBroker;
 use self::highlighter::{Highlighter, StripAction, StripContent};
 use self::highlighter_service::HighlighterService;
 use self::tray::set_up_tray_menu;
+use crate::ai_services::ServiceTransport;
 use crate::args::{Args, Command};
 use crate::communication::{Client, ProtocolError};
 use crate::config::{Config, Integration, OnboardingState, RewriteSettings};
@@ -22,7 +23,7 @@ use harper_core::{
     linting::{Lint, LintGroup},
     spell::MergedDictionary,
 };
-use harper_llm::{LlmTransport, fix_all::VisibleLint};
+use harper_llm::fix_all::VisibleLint;
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::stderr;
@@ -46,16 +47,8 @@ use tokio::{
 #[cfg(target_os = "macos")]
 mod accessibility_watch;
 mod ai_model_commands;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the AI check does not use it yet")
-)]
 mod ai_route;
 mod ai_service_commands;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the AI check does not use it yet")
-)]
 mod ai_services;
 mod app_restart;
 mod args;
@@ -475,7 +468,8 @@ pub fn run_highlighter(has_parent: bool) {
             LlmCheckRequest {
                 text,
                 local_debounce: std::time::Duration::from_millis(debounce_ms),
-                settings: &config.ai_settings,
+                services: &config.ai_services_in_use(),
+                key_changes: config.ai_key_changes,
                 dialect: config.dialect,
                 dictionary: &config.mutable_dictionary,
             },
@@ -710,7 +704,7 @@ struct IntegrationState {
 
 /// What the strip shows at `cursor` while the menu switch is on. Only an open strip asks for the
 /// two versions.
-fn strip_for_cursor<T: LlmTransport + 'static>(
+fn strip_for_cursor<T: ServiceTransport>(
     worker: &mut LlmWorker<T>,
     settings: &RewriteSettings,
     cursor: Option<&TextCursor>,

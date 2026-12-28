@@ -1,4 +1,6 @@
 use super::*;
+use crate::config::Config;
+use harper_ai_client::{Error, Provider};
 use harper_core::{
     DictWordMetadata, Span,
     linting::{LintKind, Suggestion},
@@ -86,6 +88,22 @@ impl LlmTransport for FakeTransport {
     }
 }
 
+impl ServiceTransport for FakeTransport {
+    async fn runs_elsewhere(&self) -> Result<bool, Error> {
+        Ok(false)
+    }
+
+    async fn load(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn limited_for(&self) -> Option<Duration> {
+        None
+    }
+
+    fn key_changed(&self) {}
+}
+
 impl FakeTransport {
     async fn rewrite(&self, user: &str) -> anyhow::Result<String> {
         let sentence = user.trim_start_matches("<s id=\"1\">");
@@ -154,7 +172,8 @@ fn read_with(
         LlmCheckRequest {
             text,
             local_debounce: Duration::ZERO,
-            settings: &AiSettings::default(),
+            services: &Config::new().ai_services_in_use(),
+            key_changes: 0,
             dialect,
             dictionary,
         },
@@ -221,15 +240,12 @@ fn turning_ai_off_aborts_the_request_and_sends_nothing_more() {
     poll_settled(&mut worker, YESTERDAY);
     wait_until("the request starts", || transport.requests() == 1);
 
-    let settings = AiSettings {
-        enabled: false,
-        ..AiSettings::default()
-    };
     let lints = worker.lints(
         LlmCheckRequest {
             text: YESTERDAY,
             local_debounce: Duration::ZERO,
-            settings: &settings,
+            services: &[],
+            key_changes: 0,
             dialect: Dialect::American,
             dictionary: &MutableDictionary::new(),
         },
@@ -1014,15 +1030,14 @@ fn everything_that_stops_a_check_stops_a_kept_one() {
     let long = YESTERDAY.repeat(MAX_TEXT_BYTES / YESTERDAY.len() + 1);
     let next = format!("{YESTERDAY} We");
     let read = |worker: &mut LlmWorker<FakeTransport>, text: &str, enabled, dialect| {
-        let settings = AiSettings {
-            enabled,
-            ..AiSettings::default()
-        };
+        let mut config = Config::new();
+        config.ai_settings.enabled = enabled;
         worker.lints(
             LlmCheckRequest {
                 text,
                 local_debounce: Duration::ZERO,
-                settings: &settings,
+                services: &config.ai_services_in_use(),
+                key_changes: 0,
                 dialect,
                 dictionary: &MutableDictionary::new(),
             },

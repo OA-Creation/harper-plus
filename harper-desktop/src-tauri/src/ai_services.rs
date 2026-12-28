@@ -27,6 +27,9 @@ pub trait ServiceTransport: LlmTransport + 'static {
 
     /// How long the service still refuses requests because of a limit.
     fn limited_for(&self) -> Option<Duration>;
+
+    /// The user saved or deleted a key.
+    fn key_changed(&self);
 }
 
 impl ServiceTransport for AiTransport {
@@ -40,6 +43,10 @@ impl ServiceTransport for AiTransport {
 
     fn limited_for(&self) -> Option<Duration> {
         self.0.limited_for()
+    }
+
+    fn key_changed(&self) {
+        self.0.key_changed();
     }
 }
 
@@ -95,10 +102,19 @@ impl<T: ServiceTransport> AiServices<T> {
         }
     }
 
+    pub fn key_failed(&self, service: usize) -> bool {
+        self.list[service].key_failed.load(Ordering::Relaxed)
+    }
+
     pub fn all_keys_failed(&self) -> bool {
-        self.list
-            .iter()
-            .all(|service| service.key_failed.load(Ordering::Relaxed))
+        (0..self.list.len()).all(|service| self.key_failed(service))
+    }
+
+    pub fn key_changed(&self) {
+        for service in &self.list {
+            service.transport.key_changed();
+        }
+        lock(&self.route).retry_now();
     }
 
     pub fn stop_loads(&self) {
