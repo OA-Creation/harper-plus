@@ -84,6 +84,19 @@ where
             Request::GetUiLanguage => Response::GetUiLanguage {
                 language: self.config.lock().await.ui_language,
             },
+            Request::GetRewriteSettings => Response::GetRewriteSettings {
+                settings: self.config.lock().await.rewrites.clone(),
+            },
+            Request::SetRewritesOpen { bundle_id, open } => {
+                let mut config = self.config.lock().await;
+                if let Err(error) = config.change_rewrites(|rewrites| {
+                    rewrites.open.insert(bundle_id.clone(), *open);
+                }) {
+                    eprintln!("failed to save config: {error}");
+                }
+
+                Response::Ack
+            }
             Request::ResolveIntegration { bundle_id } => {
                 let mut config = self.config.lock().await;
                 let previous_len = config.integrations.len();

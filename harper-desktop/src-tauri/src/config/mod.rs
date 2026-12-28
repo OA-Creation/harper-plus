@@ -1,8 +1,10 @@
 mod ai_services;
 mod error;
 mod integration;
+mod rewrites;
 mod weirpack;
 pub use ai_services::AiServiceEntry;
+pub use rewrites::RewriteSettings;
 pub use weirpack::InstalledWeirpack;
 
 use crate::{PlatformBroker, os_broker::OsBroker, ui_language::UiLanguage};
@@ -106,6 +108,7 @@ pub struct Config {
     pub last_update_check: Option<u64>,
     pub highlighter_service_enabled: bool,
     pub ui_language: UiLanguage,
+    pub rewrites: RewriteSettings,
 }
 
 impl Config {
@@ -128,6 +131,7 @@ impl Config {
             last_update_check: None,
             highlighter_service_enabled: true,
             ui_language: UiLanguage::from_system(),
+            rewrites: RewriteSettings::default(),
         }
     }
 
@@ -141,6 +145,20 @@ impl Config {
         let result = self.save_main_to(&path);
         if result.is_err() {
             self.input_source_ids = previous;
+        }
+        result
+    }
+
+    pub fn change_rewrites(
+        &mut self,
+        change: impl FnOnce(&mut RewriteSettings),
+    ) -> Result<(), Error> {
+        let path = Self::main_path().ok_or(Error::ConfigDirUnavailable)?;
+        let previous = self.rewrites.clone();
+        change(&mut self.rewrites);
+        let result = self.save_main_to(&path);
+        if result.is_err() {
+            self.rewrites = previous;
         }
         result
     }
@@ -435,6 +453,7 @@ impl Config {
             "last_update_check": self.last_update_check,
             "highlighter_service_enabled": self.highlighter_service_enabled,
             "ui_language": self.ui_language,
+            "rewrites": &self.rewrites,
         });
         if let Some(services) = self.stored_ai_services() {
             value["ai_services"] = serde_json::to_value(services)?;
@@ -486,6 +505,7 @@ impl Config {
             .unwrap_or(true),
             ui_language: deserialize_optional_field(object, "ui_language")?
                 .unwrap_or_else(UiLanguage::from_system),
+            rewrites: deserialize_optional_field(object, "rewrites")?.unwrap_or_default(),
         };
         config.load_ai_services(deserialize_optional_field(object, "ai_services")?)?;
         Ok(config)

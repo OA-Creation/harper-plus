@@ -2,15 +2,21 @@
 
 use std::time::{Duration, Instant};
 
+use harper_llm::Rewrite;
+
+use super::super::fonts;
 use super::fix_all_card::progress_ring;
-use super::render_lint_card::{dialog_button, hover_text};
+use super::render_lint_card::{MUTED_TEXT_COLOR, TEXT_COLOR, dialog_button, hover_text};
 use super::strip_place::{MARGIN, StripPlace};
 use crate::{
     rewrite_worker::{RewriteState, RewriteView},
-    ui_text::tr,
+    ui_text::{tr, tr_with},
 };
 
 const MAX_WIDTH: f32 = 420.0;
+/// Below this width, the strip shows one version at a time.
+const BOTH_VERSIONS_WIDTH: f32 = 340.0;
+const TEXT_LINE_HEIGHT: f32 = 18.0;
 const PADDING: f32 = 11.0;
 const LINE_HEIGHT: f32 = 30.0;
 /// How long the strip says that the sentence is already natural.
@@ -19,6 +25,7 @@ const NATURAL_TIME: Duration = Duration::from_secs(3);
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xea, 0xf4, 0xf5);
 const HOVER_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xd5, 0xe8, 0xea);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(0x8f, 0xb9, 0xbd);
+const DIVIDER: egui::Color32 = egui::Color32::from_rgb(0xcf, 0xe1, 0xe3);
 const SHADOW: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(31, 75, 82, 56);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(0x15, 0x5a, 0x62);
 const BUTTON: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x6f, 0x78);
@@ -28,7 +35,11 @@ const FAILED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x33, 0x00);
 pub enum StripContent {
     /// Only the small button that opens the strip.
     Folded,
-    Open(RewriteView),
+    Open {
+        view: RewriteView,
+        /// Whether the text has other sentences, so that the strip must name its own.
+        among_others: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +52,7 @@ pub enum StripAction {
 /// What the strip remembers between two frames.
 #[derive(Default)]
 pub struct StripState {
+    shows_casual: bool,
     /// The natural sentence that is shown, and since when.
     natural: Option<(String, Instant)>,
     /// What was drawn last, with its width and height.
@@ -91,9 +103,13 @@ impl StripState {
                 if !visible {
                     ui.set_invisible();
                 }
+                // Otherwise the size of the last frame would limit the new content.
+                ui.set_max_size(egui::vec2(width, max_height));
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 match (&content, pill) {
-                    (StripContent::Open(view), _) => render_open(ui, view, width),
+                    (StripContent::Open { view, among_others }, _) => {
+                        self.render_open(ui, view, *among_others, width, max_height)
+                    }
                     (_, Some(galley)) => render_pill(ui, size, galley),
                     (_, None) => None,
                 }
@@ -114,7 +130,7 @@ impl StripState {
         content: &StripContent,
         now: Instant,
     ) -> StripContent {
-        let StripContent::Open(view) = content else {
+        let StripContent::Open { view, .. } = content else {
             self.natural = None;
             return content.clone();
         };
@@ -142,48 +158,122 @@ impl StripState {
     pub fn opened(&mut self) {
         self.natural = None;
     }
-}
 
-fn render_open(ui: &mut egui::Ui, view: &RewriteView, width: f32) -> Option<StripAction> {
-    let mut action = None;
-    frame().show(ui, |ui| {
-        // The border takes one point on each side.
-        let inner_width = width - 2.0 * PADDING - 2.0;
-        ui.set_width(inner_width);
-        let status = match &view.state {
-            // Drawn once the strip can show the versions.
-            RewriteState::Ready { .. } => return,
-            RewriteState::Waiting => ("Thinking of a formal and a casual version…", ACCENT),
-            RewriteState::Failed => (
-                "Could not get the two versions. Corrections still work.",
-                FAILED_COLOR,
-            ),
-            RewriteState::Natural => (
-                "This sentence is already natural. No need to change it.",
-                ACCENT,
-            ),
-        };
-        action = line(ui, |ui| {
-            let mut clicked = None;
-            if view.state == RewriteState::Failed {
-                ui.add_space(6.0);
-                if outlined_button(ui, tr("Try again"), tr("Ask the AI service once more")) {
-                    clicked = Some(StripAction::Retry);
+    fn render_open(
+        &mut self,
+        ui: &mut egui::Ui,
+        view: &RewriteView,
+        among_others: bool,
+        width: f32,
+        max_height: f32,
+    ) -> Option<StripAction> {
+        let mut action = None;
+        frame().show(ui, |ui| {
+            // The border takes one point on each side.
+            let inner_width = width - 2.0 * PADDING - 2.0;
+            ui.set_width(inner_width);
+            let status = match &view.state {
+                RewriteState::Ready { formal, casual } => {
+                    let versions: Vec<(&str, &Rewrite)> = [("Formal", formal), ("Casual", casual)]
+                        .into_iter()
+                        .filter_map(|(name, version)| Some((name, version.as_ref()?)))
+                        .collect();
+                    let one_at_a_time = width < BOTH_VERSIONS_WIDTH && versions.len() > 1;
+                    if one_at_a_time {
+                        action = self.version_buttons(ui);
+                    } else {
+                        let title = match versions.len() {
+                            _ if among_others => tr_with(
+                                "At the cursor: {sentence}",
+                                &[("sentence", &view.sentence)],
+                            ),
+                            1 => tr("Another way to say this sentence").to_owned(),
+                            _ => tr("Two other ways to say this sentence").to_owned(),
+                        };
+                        action = line(ui, |ui| {
+                            cut_off_label(ui, &title);
+                            None
+                        });
+                    }
+                    let used = ui.min_rect().height();
+                    egui::ScrollArea::vertical()
+                        .id_salt((&view.sentence, self.shows_casual))
+                        .max_height((max_height - used - 12.0).max(LINE_HEIGHT))
+                        .show(ui, |ui| {
+                            if one_at_a_time {
+                                let (_, version) = versions[usize::from(self.shows_casual)];
+                                let text = egui::RichText::new(&version.text)
+                                    .size(13.0)
+                                    .line_height(Some(TEXT_LINE_HEIGHT))
+                                    .color(TEXT_COLOR);
+                                ui.add(egui::Label::new(text).wrap().selectable(false));
+                                ui.add_space(4.0);
+                            } else {
+                                version_rows(ui, &versions);
+                            }
+                        });
+                    return;
                 }
-                ui.add_space(6.0);
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                if view.state == RewriteState::Waiting {
-                    progress_ring(ui);
-                    ui.add_space(8.0);
+                RewriteState::Waiting => ("Thinking of a formal and a casual version…", ACCENT),
+                RewriteState::Failed => (
+                    "Could not get the two versions. Corrections still work.",
+                    FAILED_COLOR,
+                ),
+                RewriteState::Natural => (
+                    "This sentence is already natural. No need to change it.",
+                    ACCENT,
+                ),
+            };
+            action = line(ui, |ui| {
+                let mut clicked = None;
+                if view.state == RewriteState::Failed {
+                    ui.add_space(6.0);
+                    if outlined_button(
+                        ui,
+                        tr("Try again"),
+                        tr("Ask the AI service once more"),
+                        false,
+                    ) {
+                        clicked = Some(StripAction::Retry);
+                    }
+                    ui.add_space(6.0);
                 }
-                let text = egui::RichText::new(tr(status.0)).size(12.5).color(status.1);
-                ui.add(egui::Label::new(text).wrap().selectable(false));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    if view.state == RewriteState::Waiting {
+                        progress_ring(ui);
+                        ui.add_space(8.0);
+                    }
+                    let text = egui::RichText::new(tr(status.0)).size(12.5).color(status.1);
+                    ui.add(egui::Label::new(text).wrap().selectable(false));
+                });
+                clicked
             });
-            clicked
         });
-    });
-    action
+        action
+    }
+
+    fn version_buttons(&mut self, ui: &mut egui::Ui) -> Option<StripAction> {
+        ui.add_space(3.0);
+        let action = line(ui, |ui| {
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (name, casual) in [("Formal", false), ("Casual", true)] {
+                    if outlined_button(
+                        ui,
+                        tr(name),
+                        tr("Show this version"),
+                        self.shows_casual == casual,
+                    ) {
+                        self.shows_casual = casual;
+                        ui.ctx().request_repaint();
+                    }
+                }
+            });
+            None
+        });
+        ui.add_space(5.0);
+        action
+    }
 }
 
 fn frame() -> egui::Frame {
@@ -267,8 +357,20 @@ fn line(
     .inner
 }
 
-fn outlined_button(ui: &mut egui::Ui, text: &str, hover: &str) -> bool {
-    let button = dialog_button(ui, text, hover, (egui::Color32::WHITE, ACCENT));
+fn cut_off_label(ui: &mut egui::Ui, text: &str) {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let text = egui::RichText::new(text).size(11.5).color(MUTED_TEXT_COLOR);
+        ui.add(egui::Label::new(text).truncate().selectable(false));
+    });
+}
+
+fn outlined_button(ui: &mut egui::Ui, text: &str, hover: &str, pressed: bool) -> bool {
+    let colors = if pressed {
+        (BUTTON, egui::Color32::WHITE)
+    } else {
+        (egui::Color32::WHITE, ACCENT)
+    };
+    let button = dialog_button(ui, text, hover, colors);
     ui.painter().rect_stroke(
         button.rect,
         6.0,
@@ -276,6 +378,48 @@ fn outlined_button(ui: &mut egui::Ui, text: &str, hover: &str) -> bool {
         egui::StrokeKind::Inside,
     );
     button.clicked()
+}
+
+fn version_rows(ui: &mut egui::Ui, versions: &[(&str, &Rewrite)]) {
+    let names: Vec<_> = versions
+        .iter()
+        .map(|(name, _)| {
+            ui.painter()
+                .layout_no_wrap(tr(name).to_owned(), fonts::bold(12.5), ACCENT)
+        })
+        .collect();
+    let name_width = names.iter().map(|name| name.size().x).fold(0.0, f32::max) + 10.0;
+    for (index, ((_, version), name)) in versions.iter().zip(names).enumerate() {
+        let width = ui.available_width();
+        let layout = |text: &str, size, color, line_height| {
+            let format = egui::TextFormat {
+                line_height,
+                ..egui::TextFormat::simple(egui::FontId::proportional(size), color)
+            };
+            let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+            job.wrap.max_width = width - name_width;
+            ui.painter().layout_job(job)
+        };
+        let text = layout(&version.text, 13.0, TEXT_COLOR, Some(TEXT_LINE_HEIGHT));
+        let note =
+            (!version.note.is_empty()).then(|| layout(&version.note, 11.5, MUTED_TEXT_COLOR, None));
+        let note_height = note.as_ref().map_or(0.0, |note| note.size().y + 2.0);
+        let height = text.size().y + note_height + 14.0;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let painter = ui.painter();
+        if index > 0 {
+            let stroke = egui::Stroke::new(1.0_f32, DIVIDER);
+            painter.hline(rect.x_range(), rect.top() + 0.5, stroke);
+        }
+        let name_top = rect.center().y - name.size().y / 2.0;
+        painter.galley(egui::pos2(rect.left(), name_top), name, ACCENT);
+        let left = rect.left() + name_width;
+        let note_top = rect.top() + 7.0 + text.size().y + 2.0;
+        painter.galley(egui::pos2(left, rect.top() + 7.0), text, TEXT_COLOR);
+        if let Some(note) = note {
+            painter.galley(egui::pos2(left, note_top), note, MUTED_TEXT_COLOR);
+        }
+    }
 }
 
 #[cfg(test)]

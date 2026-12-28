@@ -109,6 +109,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_folded_strip_of_an_app_is_saved_by_the_server() {
+        let (writer, reader) = duplex(1024);
+        let (responses, replies) = duplex(1024);
+        let config = Arc::new(Mutex::new(Config::new()));
+        let mut client = Client::new(replies, writer);
+        let mut server = Server::new(reader, responses, config);
+        for open in [true, false] {
+            let (ack, _) = tokio::join!(
+                client.set_rewrites_open("org.example.Chat", open),
+                server.receive_request()
+            );
+            ack.unwrap();
+            let (settings, _) =
+                tokio::join!(client.get_rewrite_settings(), server.receive_request());
+            assert_eq!(settings.unwrap().open["org.example.Chat"], open);
+            let saved = Config::load_from_system().await.unwrap();
+            assert_eq!(saved.rewrites.open["org.example.Chat"], open);
+        }
+    }
+
+    #[tokio::test]
     async fn client_receives_debounce_ms_from_server() {
         let (client_request_writer, server_request_reader) = duplex(16_384);
         let (server_response_writer, client_response_reader) = duplex(16_384);
