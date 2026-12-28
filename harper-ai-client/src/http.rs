@@ -22,6 +22,10 @@ pub enum Failure {
     Credentials,
     Permission,
     Request,
+    /// The model or the address does not exist.
+    NotFound,
+    /// The account has no credit left.
+    Balance,
     RateLimit,
     Offline,
     Timeout,
@@ -48,10 +52,10 @@ impl fmt::Display for Error {
             Failure::Permission => {
                 "Access was denied (被拒绝). Check that your account can use this model."
             }
-            Failure::Request => {
+            Failure::Request | Failure::NotFound => {
                 "The service rejected (拒绝) the request. Check the service address and model name."
             }
-            Failure::RateLimit => {
+            Failure::RateLimit | Failure::Balance => {
                 "You reached a usage limit (用量限制). Try again later, or check your balance (余额)."
             }
             Failure::Offline => {
@@ -81,24 +85,27 @@ pub struct AiClient {
     model: String,
     keys: Arc<dyn KeyStore>,
     timeout: Duration,
+    /// See [`Self::answer_within`].
+    answer_limit: Option<Duration>,
     key_optional: bool,
     level: Option<String>,
     request_time: Mutex<Duration>,
+    limited_until: Mutex<Option<tokio::time::Instant>>,
 }
 
 /// A service on this computer gets requests directly, because a proxy could be on another one.
 fn http_client(service: &Service) -> Result<&'static Client, Failure> {
     static LOCAL: OnceLock<Result<Client, Failure>> = OnceLock::new();
     static REMOTE: OnceLock<Result<Client, Failure>> = OnceLock::new();
-    let (client, builder) = if service.is_local() {
-        (&LOCAL, Client::builder().no_proxy())
+    let (client, builder, connect_seconds) = if service.is_local() {
+        (&LOCAL, Client::builder().no_proxy(), 2)
     } else {
-        (&REMOTE, Client::builder())
+        (&REMOTE, Client::builder(), 15)
     };
     client
         .get_or_init(|| {
             builder
-                .connect_timeout(Duration::from_secs(15))
+                .connect_timeout(Duration::from_secs(connect_seconds))
                 .pool_idle_timeout(Duration::from_secs(90))
                 .tcp_keepalive(Duration::from_secs(30))
                 .redirect(reqwest::redirect::Policy::none())
@@ -158,9 +165,11 @@ impl AiClient {
             model: model.into(),
             keys,
             timeout,
+            answer_limit: None,
             key_optional: false,
             level: None,
             request_time: Mutex::default(),
+            limited_until: Mutex::default(),
         }
     }
 
@@ -181,6 +190,13 @@ impl AiClient {
     /// Lets requests to a service on this computer go without a key when none is saved.
     pub fn key_optional(mut self) -> Self {
         self.key_optional = self.service.is_local();
+        self
+    }
+
+    /// Gives up on an answer after `limit`, because another service can answer instead. Unlike the
+    /// usual limit, this one includes the wait for an earlier request to the same model.
+    pub fn answer_within(mut self, limit: Duration) -> Self {
+        self.answer_limit = Some(limit);
         self
     }
 
@@ -271,17 +287,15 @@ impl AiClient {
         };
         let request = self.authorize(request).await?;
         let start = Instant::now();
-        let mut response = request
-            .timeout(self.timeout)
-            .send()
-            .await
-            .map_err(network)?;
+        let mut response = request.send().await.map_err(network)?;
         state.observe(response.status(), response.headers());
         match response.status().as_u16() {
             200..=299 => (),
             401 => return Err(Failure::Credentials),
             403 => return Err(Failure::Permission),
-            402 | 429 => return Err(Failure::RateLimit),
+            402 => return Err(Failure::Balance),
+            404 => return Err(Failure::NotFound),
+            429 => return Err(Failure::RateLimit),
             408 | 504 => return Err(Failure::Timeout),
             500.. => return Err(Failure::Server),
             400 | 422 if let Some(level) = level => {

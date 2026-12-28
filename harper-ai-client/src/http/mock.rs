@@ -167,6 +167,9 @@ async fn failures_are_private() {
         for (status, kind) in [
             (200, Failure::Response),
             (401, Failure::Credentials),
+            (402, Failure::Balance),
+            (404, Failure::NotFound),
+            (400, Failure::Request),
             (429, Failure::RateLimit),
             (503, Failure::Server),
             (307, Failure::Request),
@@ -208,6 +211,78 @@ async fn timeout_and_cancel() {
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
     }
+}
+
+#[tokio::test]
+async fn a_short_limit_is_only_for_answers() {
+    for provider in PROVIDERS {
+        let (client, _) = mock(provider, 0, Value::Null).await;
+        let client = client.answer_within(Duration::from_millis(100));
+        let error = client.complete("s", "u").await.unwrap_err();
+        assert_eq!(error.kind, Failure::Timeout);
+
+        let (listener, service) = listen(provider).await;
+        let loading = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut socket).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            reply(&mut socket, 200, &json!({})).await;
+            request
+        });
+        let client = self::client(service).answer_within(Duration::from_millis(100));
+        // An answer does not wait for the model to load, and does not stop the loading.
+        let (loaded, answer) = tokio::join!(client.load_model(), async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            client.complete("s", "u").await
+        });
+        loaded.unwrap();
+        assert_eq!(answer.unwrap_err().kind, Failure::Timeout);
+        let body = payload(&loading.await.unwrap());
+        assert_eq!(
+            body,
+            json!({
+                "model": DEFAULT_MODEL, "max_tokens": 1,
+                "messages": [{"role": "user", "content": "Hi"}]
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_limit_says_how_long_it_lasts() {
+    let (client, _) = mock(Provider::OpenAiCompatible, 429, json!({})).await;
+    assert_eq!(client.limited_for(), None);
+    client.complete("s", "u").await.unwrap_err();
+    let left = client.limited_for().unwrap();
+    assert!(left <= Duration::from_secs(2) && left > Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn a_model_on_another_server_is_noticed() {
+    for (answer, elsewhere) in [
+        (json!({"remote_host": "https://cloud.example"}), true),
+        (json!({"remote_model": "writer"}), true),
+        (json!({"remote_host": "", "details": {}}), false),
+    ] {
+        let (mut client, rx) = mock(Provider::OpenAiCompatible, 200, answer).await;
+        client.model = "writer".to_owned();
+        assert_eq!(client.runs_elsewhere().await, Ok(elsewhere));
+        assert!(rx.await.unwrap().starts_with("POST /api/show "));
+    }
+    let (client, _) = mock(Provider::OpenAiCompatible, 404, json!({})).await;
+    assert_eq!(client.runs_elsewhere().await, Ok(false));
+    let (client, _) = mock(Provider::OpenAiCompatible, 429, json!({})).await;
+    client.complete("s", "u").await.unwrap_err();
+    let error = client.runs_elsewhere().await.unwrap_err();
+    assert_eq!(error.kind, Failure::RateLimit);
+
+    let service = Service::new(Provider::OpenAiCompatible, "http://127.0.0.1:1").unwrap();
+    let mut client = self::client(service);
+    client.model = "writer".to_owned();
+    let error = client.runs_elsewhere().await.unwrap_err();
+    assert_eq!(error.kind, Failure::Offline);
+    client.model = "writer:cloud".to_owned();
+    assert_eq!(client.runs_elsewhere().await, Ok(true));
 }
 
 #[test]
@@ -254,7 +329,7 @@ async fn lists_are_advisory() {
                 Value::Null,
                 ModelCheck::Unavailable(Error {
                     provider,
-                    kind: Failure::Request,
+                    kind: Failure::NotFound,
                 }),
             ),
         ] {
@@ -455,7 +530,7 @@ async fn model_lists() {
         assert!(rx.await.unwrap().starts_with(path));
         for (status, body, kind) in [
             (200, json!({"data":[]}), Failure::Response),
-            (404, Value::Null, Failure::Request),
+            (404, Value::Null, Failure::NotFound),
             (401, Value::Null, Failure::Credentials),
         ] {
             let (client, _) = mock(provider, status, body).await;
