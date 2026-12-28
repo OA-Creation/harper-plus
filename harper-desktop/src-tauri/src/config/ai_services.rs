@@ -161,7 +161,8 @@ impl Config {
         })
     }
 
-    /// `ai_settings` as saved. An older Harper must not use a service when all of them are off.
+    /// `ai_settings` for the highlighter and in the file. Nobody may use a service when all of them
+    /// are off.
     pub fn stored_ai_settings(&self) -> AiSettings {
         let mut settings = self.ai_settings.clone();
         if let Some(entries) = &self.ai_services {

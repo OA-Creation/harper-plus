@@ -214,6 +214,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn no_text_goes_to_a_service_that_is_off() {
+        let mut off = Config::new();
+        let mut services = off.ai_services();
+        services[0].enabled = false;
+        off.set_ai_services(services).unwrap();
+        let mut empty = Config::new();
+        empty.set_ai_services(Vec::new()).unwrap();
+        for config in [off, empty] {
+            assert!(config.ai_settings.enabled);
+            let (client_request_writer, server_request_reader) = duplex(16_384);
+            let (server_response_writer, client_response_reader) = duplex(16_384);
+            let config = Arc::new(Mutex::new(config));
+            let mut client = Client::new(client_response_reader, client_request_writer);
+            let mut server = Server::new(server_request_reader, server_response_writer, config);
+            let (settings, _) = tokio::join!(client.get_ai_settings(), server.receive_request());
+            assert!(!settings.unwrap().enabled);
+        }
+    }
+
+    #[tokio::test]
     async fn client_can_merge_ignored_lints_on_server() {
         let (client_request_writer, server_request_reader) = duplex(16_384);
         let (server_response_writer, client_response_reader) = duplex(16_384);

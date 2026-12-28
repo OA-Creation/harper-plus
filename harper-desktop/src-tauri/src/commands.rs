@@ -2,6 +2,7 @@
 //! environment. Use [`application_message_handler`] to load them into the Tauri runtime.
 
 use crate::ai_model_commands::*;
+use crate::ai_service_commands::*;
 use crate::config::{AiChoice, AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
@@ -56,6 +57,10 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         get_integrations,
         get_ai_settings,
         set_ai_settings,
+        get_ai_services,
+        set_ai_services,
+        find_local_ai_services,
+        ai_runs_elsewhere,
         get_ai_choice,
         #[cfg(target_os = "macos")]
         get_ai_key_configured,

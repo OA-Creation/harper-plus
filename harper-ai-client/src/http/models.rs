@@ -180,7 +180,14 @@ fn known_levels(id: &str) -> Option<Vec<String>> {
 
 /// https://docs.ollama.com/api-reference/show-model-details
 fn ollama_levels(value: &Value) -> Option<Vec<String>> {
-    let values = value["thinking"]["values"].as_array()?;
+    let Some(values) = value["thinking"]["values"].as_array() else {
+        // Ollama does not name the values for every model that thinks (seen with Qwen3.5).
+        let thinks = value["capabilities"]
+            .as_array()?
+            .contains(&"thinking".into());
+        let levels = [LEVEL_OFF, LEVEL_ON].map(str::to_owned);
+        return Some(if thinks { levels.into() } else { Vec::new() });
+    };
     let levels = values.iter().filter_map(|value| match value {
         Value::Bool(true) => Some(LEVEL_ON),
         value => value.as_str(),
@@ -332,6 +339,13 @@ mod tests {
                 ollama_levels(&json!({"thinking":{"values":values}})),
                 expected
             );
+        }
+        for (capabilities, expected) in [
+            (json!(["completion", "thinking"]), some(&["none", "on"])),
+            (json!(["completion"]), some(&[])),
+        ] {
+            let model = json!({"capabilities": capabilities, "thinking": null});
+            assert_eq!(ollama_levels(&model), expected);
         }
         let list = json!({"models":[
             {"key":"toggle","capabilities":{"reasoning":{"allowed_options":["off","on"]}}},

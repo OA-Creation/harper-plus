@@ -51,6 +51,7 @@ mod ai_model_commands;
     expect(dead_code, reason = "the AI check does not use it yet")
 )]
 mod ai_route;
+mod ai_service_commands;
 mod app_restart;
 mod args;
 pub mod color;
