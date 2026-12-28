@@ -17,3 +17,5 @@ pub use checker::{
 pub mod fix_all;
 pub mod rewrite;
 pub use rewrite::{Rewrite, RewriteOutcome, Rewriter};
+pub mod cursor_sentence;
+pub use cursor_sentence::{CursorSentence, sentence_at_cursor};
