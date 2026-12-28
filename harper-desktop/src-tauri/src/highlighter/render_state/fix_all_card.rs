@@ -7,10 +7,11 @@ use super::super::fonts;
 use super::popup_layout::popup_layout;
 use super::render_lint_card::{
     DISMISS_BACKGROUND, DIVIDER_COLOR, HOVER_BACKGROUND, MUTED_TEXT_COLOR, PRIMARY_COLOR,
-    TEXT_COLOR, dialog_button, hover_text, kind_title, show_card,
+    TEXT_COLOR, dialog_button, hover_text, kind_title, show_card, suggestion_hover_text,
+    suggestion_text,
 };
 use crate::{
-    fix_all::{AiCheck, FixAllList, PlannedChange},
+    fix_all::{AiCheck, FixAllList, OpenError, PlannedChange},
     rect::Rect,
     ui_text::{tr, tr_with},
 };
@@ -25,6 +26,8 @@ const MARGIN: f32 = 14.0;
 const CHECKBOX_SIZE: f32 = 15.0;
 const CHECKBOX_BORDER: egui::Color32 = egui::Color32::from_rgb(0x6e, 0x77, 0x81);
 const FOOTER_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xf6, 0xf8, 0xfa);
+const OPEN_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xf8, 0xe6);
+const OPEN_MARK_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xfb, 0xe0, 0xd3);
 const RUNNING_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xea, 0xf3, 0xfd);
 const RUNNING_COLOR: egui::Color32 = egui::Color32::from_rgb(0x0b, 0x4a, 0x8c);
 const RUNNING_RING_COLOR: egui::Color32 = egui::Color32::from_rgb(0xb6, 0xd3, 0xf2);
@@ -104,10 +107,16 @@ fn render_title(ui: &mut egui::Ui, list: &mut FixAllList, just_opened: bool) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             let count = list.changes().count();
+            let open = list.open.len();
+            let all = (count + open).to_string();
             let title = match count {
                 _ if matches!(list.ai, AiCheck::Running(_)) => {
-                    tr_with("Found {count} so far", &[("count", &count.to_string())])
+                    tr_with("Found {count} so far", &[("count", &all)])
                 }
+                _ if open > 0 => tr_with(
+                    "{count} in all, {open} for you to check",
+                    &[("count", &all), ("open", &open.to_string())],
+                ),
                 0 => tr("Nothing to fix automatically").to_owned(),
                 1 => tr("1 change").to_owned(),
                 _ => tr_with("{count} changes", &[("count", &count.to_string())]),
@@ -151,20 +160,74 @@ fn render_list(ui: &mut egui::Ui, list: &mut FixAllList, just_opened: bool) {
         list.toggle(sentence, change);
         ui.ctx().request_repaint();
     }
-    if list.left > 0 {
-        divider(ui);
-        ui.add_space(8.0);
-        indented(ui, |ui| {
-            note(
-                ui,
-                &tr_with(
-                    "Not included: {count} with no fix or more than one fix. Check them one by one.",
-                    &[("count", &list.left.to_string())],
-                ),
-            );
-        });
-        ui.add_space(8.0);
+    if let Some((open, fix)) = render_open_errors(ui, &list.open)
+        && !just_opened
+    {
+        list.pick(open, fix);
+        ui.ctx().request_repaint();
     }
+}
+
+/// Renders the errors that need the user, and returns the fix that was clicked.
+fn render_open_errors(ui: &mut egui::Ui, errors: &[OpenError]) -> Option<(usize, usize)> {
+    let mut picked = None;
+    if errors.is_empty() {
+        return picked;
+    }
+    divider(ui);
+    egui::Frame::new().fill(OPEN_BACKGROUND).show(ui, |ui| {
+        ui.add_space(10.0);
+        indented(ui, |ui| {
+            let count = errors.len().to_string();
+            let title = tr_with("Not changed automatically: {count}", &[("count", &count)]);
+            ui.add(egui::Label::new(LayoutJob::single_section(title, plain(TEXT_COLOR))).wrap());
+            for (index, error) in errors.iter().enumerate() {
+                ui.add_space(10.0);
+                let [before, marked, after] = &error.sentence;
+                let mut job = LayoutJob::default();
+                job.append(before, 0.0, plain(TEXT_COLOR));
+                let mark = TextFormat {
+                    background: OPEN_MARK_BACKGROUND,
+                    underline: egui::Stroke::new(2.0_f32, REMOVED_COLOR),
+                    ..plain(TEXT_COLOR)
+                };
+                job.append(marked, 0.0, mark);
+                job.append(after, 0.0, plain(TEXT_COLOR));
+                ui.add(egui::Label::new(job).wrap());
+                ui.add_space(3.0);
+                note(ui, &error.reason.replace('`', ""));
+                if error.fixes.is_empty() {
+                    note(ui, tr("There is no ready fix. Change it yourself."));
+                    continue;
+                }
+                note(ui, tr("There is more than one fix. Pick one to add it."));
+                ui.add_space(5.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::Vec2::splat(6.0);
+                    for (fix_index, fix) in error.fixes.iter().enumerate() {
+                        let suggestion = &fix.lint.suggestions[0];
+                        let button = dialog_button(
+                            ui,
+                            &suggestion_text(suggestion),
+                            &suggestion_hover_text(suggestion, marked),
+                            (egui::Color32::WHITE, TEXT_COLOR),
+                        );
+                        ui.painter().rect_stroke(
+                            button.rect,
+                            6.0,
+                            egui::Stroke::new(1.0_f32, CHECKBOX_BORDER),
+                            egui::StrokeKind::Inside,
+                        );
+                        if button.clicked() {
+                            picked = Some((index, fix_index));
+                        }
+                    }
+                });
+            }
+        });
+        ui.add_space(12.0);
+    });
+    picked
 }
 
 /// Says when the list is not complete, because the AI check is running or failed.

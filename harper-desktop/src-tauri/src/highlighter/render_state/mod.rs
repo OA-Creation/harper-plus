@@ -426,6 +426,7 @@ impl RenderState {
                 .and_then(|lints| lints.get(index))
         {
             if popup_window(screen_rects, &positioned_lint.rect) == Some(window) {
+                let open = plan.open.len();
                 let (action, rendered) = render_fix_all_card(
                     ui,
                     &to_window_space(&positioned_lint.rect, window_rect),
@@ -434,6 +435,10 @@ impl RenderState {
                     self.fix_all_opened.1,
                     self.fix_all_opened.0.elapsed() < APPLY_DELAY,
                 );
+                if plan.open.len() != open {
+                    // A pick moves the rows, so the second click of a double click must not count.
+                    self.fix_all_opened.0 = Instant::now();
+                }
                 let rendered = rendered.translate(window_rect.min.to_vec2());
                 self.rendered_popup = Some(PopupLayout {
                     list: rendered,

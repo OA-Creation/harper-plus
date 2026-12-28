@@ -468,7 +468,16 @@ pub fn run_highlighter(has_parent: bool) {
     let fix_llm_worker = llm_worker.clone();
     let plan_fix_all = move |text: &str, visible: &[VisibleLint]| {
         let worker = fix_llm_worker.borrow();
-        fix_all::plan(text, visible, &worker.fix_state(text), worker.failed(text))
+        let visible: Vec<VisibleLint> = visible
+            .iter()
+            .map(|visible| VisibleLint {
+                rule_name: visible.rule_name.clone(),
+                lint: worker
+                    .agreed_fix(text, &visible.lint)
+                    .unwrap_or_else(|| visible.lint.clone()),
+            })
+            .collect();
+        fix_all::plan(text, &visible, &worker.fix_state(text), worker.failed(text))
     };
     let match_llm_worker = llm_worker.clone();
     let matching_ai_lint =

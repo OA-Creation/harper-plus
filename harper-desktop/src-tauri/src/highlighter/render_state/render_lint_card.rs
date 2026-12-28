@@ -982,7 +982,7 @@ fn is_spelling_kind(lint_kind: LintKind) -> bool {
 
 /// Converts Harper suggestion variants into row labels. Like the Chrome extension, it falls back to
 /// the kind of edit when the replacement text is empty.
-fn suggestion_text(suggestion: &Suggestion) -> String {
+pub fn suggestion_text(suggestion: &Suggestion) -> String {
     match suggestion {
         Suggestion::ReplaceWith(chars) | Suggestion::InsertAfter(chars) if !chars.is_empty() => {
             chars.iter().collect()
@@ -994,7 +994,7 @@ fn suggestion_text(suggestion: &Suggestion) -> String {
 }
 
 /// Describes the edit that a suggestion row makes, with the same wording as the Chrome extension.
-fn suggestion_hover_text(suggestion: &Suggestion, problem_text: &str) -> String {
+pub fn suggestion_hover_text(suggestion: &Suggestion, problem_text: &str) -> String {
     match suggestion {
         Suggestion::ReplaceWith(chars) => tr_with(
             "Click to replace \"{old}\" with \"{new}\"",

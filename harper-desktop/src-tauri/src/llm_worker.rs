@@ -366,6 +366,19 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             .is_some_and(|checked| checked.failed)
     }
 
+    /// `lint` with only the suggestion that the AI check makes too, and the AI reason for it.
+    pub fn agreed_fix(&self, text: &str, lint: &Lint) -> Option<Lint> {
+        if lint.suggestions.len() < 2 {
+            return None;
+        }
+        lint.suggestions.iter().find_map(|suggestion| {
+            let mut lint = lint.clone();
+            lint.suggestions = vec![suggestion.clone()];
+            lint.message = self.matching_lint(text, &lint)?.message;
+            Some(lint)
+        })
+    }
+
     /// Aborts any request and discards its results. Cached sentences are kept.
     pub fn cancel(&mut self) {
         self.current = None;
