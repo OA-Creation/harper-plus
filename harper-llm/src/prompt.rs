@@ -57,7 +57,7 @@ Return only the sentences you changed, each as the full corrected sentence, with
 Every reason must teach why the original is wrong: name the rule, and what in this sentence it applies to. Never only say what replaces what: "Use \"were\" instead of \"was\"." is a bad reason, "\"We\" is plural (复数), so the past of \"be\" is \"were\"." is a good one. For a misspelled word, say which letters are wrong.
 Write every "why" in simple, everyday English. Right after a hard word or a grammar term, add its Simplified Chinese meaning in parentheses, for example "comma splice (逗号误连)". Easy words get no Chinese, and never write a whole "why" in Chinese. The Chinese does not count toward the word limits.
 Write every "zh" as one short, natural Simplified Chinese sentence of at most 35 characters that explains the same rule. Keep the English words it talks about in English. Never leave it out.
-Never add Chinese to "text", "old" or "new", and keep any Chinese that the sentence already has.
+Never add Chinese to "text", "old" or "new". A sentence may mix in Chinese on purpose: never translate it, keep it and the spaces around it exactly as they are, and still fix the errors in the English.
 
 Answer with JSON only: {{"fixes":[{{"id":N,"text":"…","kind":"grammar|word|punctuation|clarity","why":"…","changes":[{{"old":"…","new":"…","kind":"grammar|word|punctuation|clarity","why":"…","zh":"…"}}]}}]}}
 

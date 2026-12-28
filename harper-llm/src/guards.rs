@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::diff::Hunk;
+use crate::diff::{Hunk, chinese};
 
 /// Why a fix was rejected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -43,7 +43,6 @@ static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:[.,:/]\d+)*
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\n]*"|“[^”\n]*”"#).unwrap());
 // Markup characters that a grammar fix never needs to add or remove.
 static MARKDOWN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[*_~`\[\]<>|#]").unwrap());
-static CHINESE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
 static WORD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+(?:['’]\p{L}+)*").unwrap());
 static SAYS_NO_ERROR: LazyLock<Regex> = LazyLock::new(|| {
@@ -78,7 +77,7 @@ pub fn guard_fix(
     if all(&NUMBER, original) != all(&NUMBER, fixed) {
         return Some(Rejection::Numbers);
     }
-    if all(&CHINESE, original) != all(&CHINESE, fixed) {
+    if chinese(original) != chinese(fixed) {
         return Some(Rejection::Chinese);
     }
     if all(&QUOTED, original) != all(&QUOTED, fixed) {

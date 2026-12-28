@@ -7,6 +7,10 @@
 //! The hunk grouping is ported from Margin's `diff.ts` (MIT, see `THIRD_PARTY_NOTICES.md`).
 //! All offsets are in `char`s, the same unit as Harper's `Span<char>`.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 /// One change: replace `start..end` of the original with `replacement`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hunk {
@@ -25,8 +29,20 @@ enum Op {
 /// Above this number of cells, the middle part is treated as one replacement.
 const MAX_LCS_CELLS: usize = 250_000;
 
+static CHINESE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Han}").unwrap());
+
+pub fn is_chinese(c: char) -> bool {
+    !c.is_ascii() && CHINESE.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// The Chinese characters of `text`, in order.
+pub fn chinese(text: &str) -> String {
+    text.chars().filter(|c| is_chinese(*c)).collect()
+}
+
 /// Splits text into word, whitespace and punctuation tokens.
 /// An apostrophe between two letters is part of the word ("don't", "you’re").
+/// A word ends where Chinese starts or ends, because Chinese needs no spaces beside it.
 pub fn tokenize(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -43,7 +59,10 @@ pub fn tokenize(text: &str) -> Vec<String> {
     while i < chars.len() {
         let start = i;
         if is_word(chars[i]) {
-            while i < chars.len() && (is_word(chars[i]) || is_inner_apostrophe(i)) {
+            while i < chars.len()
+                && (is_word(chars[i]) || is_inner_apostrophe(i))
+                && is_chinese(chars[i]) == is_chinese(chars[start])
+            {
                 i += 1;
             }
         } else if chars[i].is_whitespace() {
@@ -229,7 +248,7 @@ pub fn anchor_insertion(original: &str, hunk: Hunk) -> Hunk {
     let chars: Vec<char> = original.chars().collect();
     let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’');
     let next_end = (hunk.end..chars.len())
-        .find(|&i| !is_word(chars[i]))
+        .find(|&i| !is_word(chars[i]) || is_chinese(chars[i]) != is_chinese(chars[hunk.end]))
         .unwrap_or(chars.len());
 
     if next_end > hunk.end {
@@ -243,7 +262,7 @@ pub fn anchor_insertion(original: &str, hunk: Hunk) -> Hunk {
 
     let previous_start = (0..hunk.start)
         .rev()
-        .find(|&i| !is_word(chars[i]))
+        .find(|&i| !is_word(chars[i]) || is_chinese(chars[i]) != is_chinese(chars[hunk.start - 1]))
         .map_or(0, |i| i + 1);
     let previous: String = chars[previous_start..hunk.start].iter().collect();
 
@@ -330,6 +349,14 @@ mod tests {
     }
 
     #[test]
+    fn chinese_and_english_words_are_separate_tokens() {
+        assert_eq!(
+            to_hunks("我们have two dog在家.", "我们have two dogs在家."),
+            vec![hunk(11, 14, "dogs")]
+        );
+    }
+
+    #[test]
     fn contraction_is_one_token() {
         assert_eq!(
             to_hunks("He don't like it.", "He doesn't like it."),
@@ -366,6 +393,14 @@ mod tests {
         assert_eq!(
             anchor_insertion("I am done", hunk(9, 9, " now")),
             hunk(5, 9, "done now")
+        );
+        assert_eq!(
+            anchor_insertion("I 在家cook", hunk(2, 2, "am ")),
+            hunk(2, 4, "am 在家")
+        );
+        assert_eq!(
+            anchor_insertion("I cook在家.", hunk(8, 8, " now")),
+            hunk(6, 8, "在家 now")
         );
         assert_eq!(
             anchor_insertion("x", hunk(0, 1, "y")),
