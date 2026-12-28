@@ -1,4 +1,5 @@
-use super::{CFRange, TextResult};
+use super::{CFRange, Editor, TextResult};
+use crate::read_gate::ReadGate;
 use harper_core::linting::Suggestion;
 use std::ops::Range;
 
@@ -16,6 +17,42 @@ pub fn utf16_range(text: &str, span: Range<usize>) -> Option<CFRange> {
         location: units(span.start)?,
         length: units(len)?,
     })
+}
+
+/// Where the cursor is in `text`, in characters. `None` unless the editor confirms the whole text
+/// before it, because some editors leave out line breaks when they count a selection.
+pub fn cursor_offset(target: &impl Editor, text: &str, gate: &ReadGate<'_>) -> Option<usize> {
+    let selection = gate.read(|| target.selected_range())?.ok()?;
+    let mut left = usize::try_from(selection.location.checked_add(selection.length)?).ok()?;
+    let mut chars = text.chars();
+    let mut before = String::new();
+    while left > 0 {
+        let c = chars.next()?;
+        left = left.checked_sub(c.len_utf16())?;
+        before.push(c);
+    }
+    let offset = before.chars().count();
+    // The cursor can be before or after a break that is left out.
+    before.extend(chars.next().filter(|c| *c == '\n'));
+    let range = CFRange {
+        location: 0,
+        length: before.encode_utf16().count() as isize,
+    };
+    (before.is_empty() || gate.read(|| target.string_for_range(range))?? == before)
+        .then_some(offset)
+}
+
+/// A visible character on the line that has the cursor, the closest one before it if possible.
+pub fn char_on_cursor_line(text: &str, cursor: usize) -> Option<usize> {
+    let chars: Vec<char> = text.chars().collect();
+    let is_break = |c: &&char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    let (before, after) = chars.split_at_checked(cursor)?;
+    let mut before = before.iter().rev().take_while(|c| !is_break(c));
+    let mut after = after.iter().take_while(|c| !is_break(c));
+    before
+        .position(|c| !c.is_whitespace())
+        .map(|back| cursor - back - 1)
+        .or_else(|| Some(cursor + after.position(|c| !c.is_whitespace())?))
 }
 
 pub fn check_snapshot(snapshot: &str, current: &str) -> TextResult<()> {
@@ -62,6 +99,25 @@ mod tests {
             }
         );
         assert_eq!(replacement, "好");
+    }
+
+    #[test]
+    fn the_cursor_line_is_found_by_a_visible_character() {
+        let text = "One two  \n  three\n\nfour";
+        for (cursor, expected) in [
+            (0, Some(0)),
+            (4, Some(2)),
+            (9, Some(6)),
+            (10, Some(12)),
+            (17, Some(16)),
+            (18, None),
+            (19, Some(19)),
+            (23, Some(22)),
+            (24, None),
+        ] {
+            assert_eq!(char_on_cursor_line(text, cursor), expected, "{cursor}");
+        }
+        assert_eq!(char_on_cursor_line("", 0), None);
     }
 
     #[test]
