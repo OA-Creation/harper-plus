@@ -32,7 +32,7 @@ impl From<Failure> for AiFailure {
         match failure {
             Failure::Credentials => Self::Credentials,
             Failure::Permission => Self::Permission,
-            Failure::Request | Failure::NotFound => Self::Request,
+            Failure::Request | Failure::NotFound | Failure::Elsewhere => Self::Request,
             Failure::RateLimit | Failure::Balance | Failure::Paused => Self::RateLimit,
             Failure::Offline => Self::Offline,
             Failure::Timeout => Self::Timeout,

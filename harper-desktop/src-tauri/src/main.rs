@@ -645,6 +645,10 @@ pub fn run_highlighter(has_parent: bool) {
                 if switched {
                     refresh_llm_worker.borrow_mut().cancel_rewrite();
                 }
+                // A running check could go on with a service that is now off.
+                if may_forbid_sending(&config, &refresh_snapshot.borrow()) {
+                    refresh_llm_worker.borrow_mut().cancel();
+                }
                 if apply_highlighter_config(
                     config,
                     &refresh_ignored_lints,
@@ -781,15 +785,16 @@ fn fetch_highlighter_config(
         let ignored_lints = client.get_ignored_lints().await?;
         let lint_config = client.get_lint_config().await?;
         let integrations = client.get_integrations().await?;
-        let ai_settings = client.get_ai_settings().await?;
+        let ai = client.get_ai_settings().await?;
         let auto_enable_new_apps = client.get_auto_enable_new_apps().await?;
         let debounce_ms = client.get_debounce_ms().await?;
 
         Ok(Config {
             input_source_ids: client.get_input_source_ids().await?,
-            ai_settings,
+            ai_settings: ai.settings,
             ai_choices: Default::default(),
-            ai_services: None,
+            ai_services: Some(ai.services),
+            ai_key_changes: ai.key_changes,
             weirpacks: client.get_weirpacks().await?,
             dialect,
             mutable_dictionary,
@@ -815,6 +820,14 @@ fn set_popup_language(language: UiLanguage) {
     });
 }
 
+/// Whether a running AI check may no longer be allowed.
+fn may_forbid_sending(config: &Config, previous: &Config) -> bool {
+    config.ai_settings != previous.ai_settings
+        || config.ai_services != previous.ai_services
+        || config.integrations != previous.integrations
+        || config.input_source_ids != previous.input_source_ids
+}
+
 /// Refresh lint resources only when their inputs change; signal when cached lints must be cleared.
 fn apply_highlighter_config(
     config: Config,
@@ -838,12 +851,11 @@ fn apply_highlighter_config(
     }
     let changed = changed || {
         let previous = snapshot.borrow();
-        config.ai_settings != previous.ai_settings
+        may_forbid_sending(&config, &previous)
+            || config.ai_key_changes != previous.ai_key_changes
             || config.ignored_lints != previous.ignored_lints
             || config.debounce_ms != previous.debounce_ms
-            || config.integrations != previous.integrations
             || config.auto_enable_new_apps != previous.auto_enable_new_apps
-            || config.input_source_ids != previous.input_source_ids
     };
     *ignored_lints.borrow_mut() = config.ignored_lints.clone();
     match integrations.lock() {
@@ -898,7 +910,7 @@ mod tests {
             config
         };
         let base = new_config();
-        let cases: [(&str, Change); 7] = [
+        let cases: [(&str, Change); 9] = [
             ("dictionary", |config| {
                 config
                     .mutable_dictionary
@@ -913,6 +925,10 @@ mod tests {
             ("ignored lint", |config| config.ignored_lints.ignore_hash(1)),
             ("input sources", |config| config.input_source_ids.clear()),
             ("AI", |config| config.ai_settings.enabled = false),
+            ("AI services", |config| {
+                config.ai_services = Some(Vec::new())
+            }),
+            ("AI keys", |config| config.ai_key_changes += 1),
             ("delay", |config| config.debounce_ms = 300),
         ];
         let ignored_lints = Rc::new(RefCell::new(base.ignored_lints.clone()));

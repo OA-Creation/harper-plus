@@ -134,7 +134,9 @@ impl AiClient {
         if let Some(start) = state.next_start {
             tokio::time::sleep_until(start).await;
         }
-        state.next_start = Some(Instant::now() + Duration::from_millis(250));
+        // A server on this computer needs no pause between requests.
+        state.next_start =
+            (!self.service.is_local()).then(|| Instant::now() + Duration::from_millis(250));
         let result = self.send(request, level, &mut state).await;
         *self.limited_until.lock().unwrap() = state.paused_until;
         let value = result?;

@@ -11,8 +11,8 @@ pub mod check;
 pub use check::{Outcome, Prepared, SentenceFix, interpret, prepare};
 pub mod checker;
 pub use checker::{
-    LLM_ORIGIN_TAG, LlmChecker, LlmTransport, Lookup, Sentence, batches, outcome_to_lints,
-    sentences,
+    AnswerCutOff, LLM_ORIGIN_TAG, LlmChecker, LlmTransport, Lookup, Sentence, batches,
+    outcome_to_lints, sentences,
 };
 pub mod fix_all;
 pub mod rewrite;

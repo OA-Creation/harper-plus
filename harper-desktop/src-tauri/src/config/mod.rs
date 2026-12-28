@@ -100,6 +100,8 @@ pub struct Config {
     pub ai_choices: BTreeMap<String, AiChoice>,
     /// `None` until the user changes the list. See [`Config::ai_services`].
     pub ai_services: Option<Vec<AiServiceEntry>>,
+    /// How often a key was saved or deleted since the start. Not saved.
+    pub ai_key_changes: u64,
     pub debounce_ms: u64,
     /// Whether the main process may check for and install updates automatically.
     pub auto_update: bool,
@@ -126,6 +128,7 @@ impl Config {
             ai_settings: AiSettings::default(),
             ai_choices: BTreeMap::new(),
             ai_services: None,
+            ai_key_changes: 0,
             debounce_ms: 0,
             auto_update: true,
             last_update_check: None,
@@ -491,6 +494,7 @@ impl Config {
             ai_settings: deserialize_optional_field(object, "ai_settings")?.unwrap_or_default(),
             ai_choices: deserialize_optional_field(object, "ai_choices")?.unwrap_or_default(),
             ai_services: None,
+            ai_key_changes: 0,
             debounce_ms: deserialize_optional_field(object, "debounce_ms")?.unwrap_or(0),
             auto_update: deserialize_optional_field(object, "auto_update")?.unwrap_or(true),
             last_update_check: deserialize_optional_field::<Option<u64>>(
