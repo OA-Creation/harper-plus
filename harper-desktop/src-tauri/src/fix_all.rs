@@ -1,31 +1,97 @@
 //! What "Fix all" will change in the current editor, and why. The popup shows the plan before
 //! anything is written.
 
-use harper_llm::fix_all::{
-    Choice, LlmState, PreviewPart, TextEdit, VisibleLint, choose_fixes, line_edits, preview,
+use harper_core::{Span, linting::LintKind};
+use harper_llm::{
+    LLM_ORIGIN_TAG,
+    fix_all::{
+        Choice, LlmState, PreviewPart, TextEdit, VisibleLint, choose_fixes, line_edits, preview,
+    },
 };
 
 /// One change of the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedChange {
+    pub edit: TextEdit,
     pub old: String,
-    pub new: String,
     pub reason: String,
+    pub kind: LintKind,
+    pub from_ai: bool,
+    pub selected: bool,
+}
+
+/// A sentence and its changes, sorted by position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedSentence {
+    span: Span<char>,
+    /// The sentence with only the selected changes marked.
+    pub preview: Vec<PreviewPart>,
+    pub changes: Vec<PlannedChange>,
+}
+
+impl PlannedSentence {
+    fn mark_changes(&mut self, text: &[char]) {
+        let same = |span: std::ops::Range<usize>| PreviewPart::Same(text[span].iter().collect());
+        let mut cursor = self.span.start;
+        self.preview.clear();
+        for change in self.changes.iter().filter(|change| change.selected) {
+            let span = change.edit.span;
+            self.preview.push(same(cursor..span.start));
+            let edit = TextEdit {
+                span: Span::new(0, span.len()),
+                text: change.edit.text.clone(),
+            };
+            self.preview.extend(preview_one(&change.old, edit));
+            cursor = span.end;
+        }
+        self.preview.push(same(cursor..self.span.end));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixAllList {
+    text: Vec<char>,
+    pub sentences: Vec<PlannedSentence>,
+    /// Marked errors that no change covers, because they offer no single fix.
+    pub left: usize,
+}
+
+impl FixAllList {
+    /// All changes, sorted by position, without overlaps.
+    pub fn changes(&self) -> impl Iterator<Item = &PlannedChange> {
+        self.sentences.iter().flat_map(|sentence| &sentence.changes)
+    }
+
+    pub fn selected_edits(&self) -> Vec<TextEdit> {
+        self.changes()
+            .filter(|change| change.selected)
+            .map(|change| change.edit.clone())
+            .collect()
+    }
+
+    /// Selects or leaves out one change.
+    pub fn toggle(&mut self, sentence: usize, change: usize) {
+        let sentence = &mut self.sentences[sentence];
+        let change = &mut sentence.changes[change];
+        change.selected = !change.selected;
+        sentence.mark_changes(&self.text);
+    }
+
+    pub fn select_all(&mut self, selected: bool) {
+        for sentence in &mut self.sentences {
+            for change in &mut sentence.changes {
+                change.selected = selected;
+            }
+            sentence.mark_changes(&self.text);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FixAllPlan {
     /// The AI check has not answered for every sentence with an error.
     Wait,
-    Ready {
-        /// Sorted by position, without overlaps.
-        edits: Vec<TextEdit>,
-        /// The changed sentences.
-        sentences: Vec<Vec<PreviewPart>>,
-        changes: Vec<PlannedChange>,
-        /// Marked errors that no change covers, because they offer no single fix.
-        left: usize,
-    },
+    Ready(FixAllList),
 }
 
 pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState) -> FixAllPlan {
@@ -33,17 +99,6 @@ pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState) -> FixAllPlan {
         Choice::Wait(_) => return FixAllPlan::Wait,
         Choice::Ready(fixes) => fixes,
     };
-    let chars: Vec<char> = text.chars().collect();
-    let changes = fixes
-        .iter()
-        .map(|fix| PlannedChange {
-            old: chars[fix.edit.span.start..fix.edit.span.end]
-                .iter()
-                .collect(),
-            new: fix.edit.text.clone(),
-            reason: fix.reason.clone(),
-        })
-        .collect();
     let left = visible
         .iter()
         .filter(|visible| {
@@ -56,14 +111,75 @@ pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState) -> FixAllPlan {
             })
         })
         .count();
-    let edits: Vec<TextEdit> = fixes.into_iter().map(|fix| fix.edit).collect();
 
-    FixAllPlan::Ready {
-        sentences: preview(text, &line_edits(text, &edits)),
-        edits,
-        changes,
-        left,
+    let chars: Vec<char> = text.chars().collect();
+    let mut sentences: Vec<PlannedSentence> = Vec::new();
+    for fix in fixes {
+        // The first settled span is the one of the lint that the fix comes from.
+        let source = visible.iter().find(|visible| {
+            fix.settles.first() == Some(&visible.lint.span)
+                && visible.lint.message == fix.reason
+                && visible.lint.suggestions.len() == 1
+        });
+        let change = PlannedChange {
+            old: chars[fix.edit.span.start..fix.edit.span.end]
+                .iter()
+                .collect(),
+            edit: fix.edit,
+            reason: fix.reason,
+            kind: source.map_or(LintKind::Miscellaneous, |source| source.lint.lint_kind),
+            from_ai: source.is_some_and(|source| source.rule_name == LLM_ORIGIN_TAG),
+            selected: true,
+        };
+        let span = sentence_span(text, change.edit.span);
+        match sentences.last_mut() {
+            Some(last) if span.start < last.span.end || span == last.span => {
+                last.span.end = last.span.end.max(span.end);
+                last.changes.push(change);
+            }
+            _ => sentences.push(PlannedSentence {
+                span,
+                preview: Vec::new(),
+                changes: vec![change],
+            }),
+        }
     }
+    for sentence in &mut sentences {
+        sentence.mark_changes(&chars);
+    }
+
+    FixAllPlan::Ready(FixAllList {
+        text: chars,
+        sentences,
+        left,
+    })
+}
+
+fn preview_one(text: &str, edit: TextEdit) -> Vec<PreviewPart> {
+    preview(text, &line_edits(text, &[edit])).concat()
+}
+
+/// The sentence that the preview shows for an edit of `span`.
+fn sentence_span(text: &str, span: Span<char>) -> Span<char> {
+    // The replacement shares no word with the text, so all of `span` counts as removed.
+    let edit = TextEdit {
+        span,
+        text: "\0".to_owned(),
+    };
+    let parts = preview_one(text, edit);
+    let before = match parts.first() {
+        Some(PreviewPart::Same(same)) => same.chars().count(),
+        _ => 0,
+    };
+    let length: usize = parts
+        .iter()
+        .map(|part| match part {
+            PreviewPart::Same(text) | PreviewPart::Removed(text) => text.chars().count(),
+            PreviewPart::Inserted(_) => 0,
+        })
+        .sum();
+    let start = span.start - before;
+    Span::new(start, start + length)
 }
 
 #[cfg(test)]
@@ -94,6 +210,63 @@ mod tests {
         }
     }
 
+    fn list(text: &str, marked: &[VisibleLint], llm: &LlmState) -> FixAllList {
+        match plan(text, marked, llm) {
+            FixAllPlan::Ready(list) => list,
+            FixAllPlan::Wait => panic!("expected a plan"),
+        }
+    }
+
+    /// The marked sentence, with "[old|new]" for each change.
+    fn marked_text(sentence: &PlannedSentence) -> String {
+        sentence
+            .preview
+            .iter()
+            .map(|part| match part {
+                PreviewPart::Same(text) => text.clone(),
+                PreviewPart::Removed(text) => format!("[{text}|"),
+                PreviewPart::Inserted(text) => format!("{text}]"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn groups_changes_by_sentence_and_leaves_out_the_unselected_ones() {
+        let text = "好的 teh dog. All good.\nHe runz to teh shop.";
+        let start = |old: &str| text[..text.rfind(old).unwrap()].chars().count();
+        let at = |rule: &str, start: usize, old: &str, new: &str| {
+            visible(rule, start, start + old.len(), &[new])
+        };
+        let marked = [
+            at("First", 3, "teh", "the"),
+            at(LLM_ORIGIN_TAG, start("runz"), "runz", "runs"),
+            at("Last", start("teh"), "teh", "the"),
+        ];
+        let llm = LlmState::Available { sentences: vec![] };
+        let mut list = list(text, &marked, &llm);
+
+        let shown = |list: &FixAllList| list.sentences.iter().map(marked_text).collect::<Vec<_>>();
+        assert_eq!(
+            shown(&list),
+            ["好的 [teh|the] dog.", "He [runz|runs] to [teh|the] shop."]
+        );
+        let from_ai: Vec<bool> = list.changes().map(|change| change.from_ai).collect();
+        assert_eq!(from_ai, [false, true, false]);
+
+        list.toggle(1, 0);
+        assert_eq!(shown(&list)[1], "He runz to [teh|the] shop.");
+        let edits = list.selected_edits();
+        assert_eq!(edits.len(), 2);
+        assert_eq!(edits[1].span.start, start("teh"));
+
+        list.select_all(false);
+        assert_eq!(shown(&list), ["好的 teh dog.", "He runz to teh shop."]);
+        assert!(list.selected_edits().is_empty());
+
+        list.select_all(true);
+        assert_eq!(list.selected_edits().len(), 3);
+    }
+
     #[test]
     fn lists_each_change_with_its_reason_and_counts_the_rest() {
         let marked = [
@@ -102,25 +275,24 @@ mod tests {
             visible("Last", 8, 12, &["runs"]),
         ];
 
-        let FixAllPlan::Ready {
-            edits,
-            changes,
-            left,
-            sentences,
-        } = plan("teh dgo runz.", &marked, &LlmState::Unavailable)
-        else {
-            panic!("expected a plan");
-        };
+        let list = list("teh dgo runz.", &marked, &LlmState::Unavailable);
 
-        assert_eq!(edits.len(), 2);
-        assert_eq!(sentences.len(), 1);
-        assert_eq!(left, 1);
+        assert_eq!(list.selected_edits().len(), 2);
+        assert_eq!(list.sentences.len(), 1);
+        assert_eq!(list.left, 1);
+        let changes: Vec<_> = list.changes().collect();
         assert_eq!(
-            changes[0],
+            *changes[0],
             PlannedChange {
+                edit: TextEdit {
+                    span: Span::new(0, 3),
+                    text: "The".to_owned(),
+                },
                 old: "teh".to_owned(),
-                new: "The".to_owned(),
                 reason: "Reason for First.".to_owned(),
+                kind: LintKind::Miscellaneous,
+                from_ai: false,
+                selected: true,
             }
         );
         assert_eq!(changes[1].reason, "Reason for Last.");
@@ -171,21 +343,15 @@ mod tests {
             }],
         };
 
-        let FixAllPlan::Ready {
-            edits,
-            sentences,
-            changes,
-            left,
-        } = plan(text, &marked, &llm)
-        else {
-            panic!("expected a plan");
-        };
+        let list = list(text, &marked, &llm);
+        let edits = list.selected_edits();
         let written = edits.iter().rev().fold(text.to_owned(), |text, edit| {
             harper_llm::fix_all::apply_edit(&text, edit)
         });
-        let previewed: String = sentences
+        let previewed: String = list
+            .sentences
             .iter()
-            .flatten()
+            .flat_map(|sentence| &sentence.preview)
             .filter_map(|part| match part {
                 PreviewPart::Same(text) | PreviewPart::Inserted(text) => Some(text.as_str()),
                 PreviewPart::Removed(_) => None,
@@ -193,11 +359,11 @@ mod tests {
             .collect();
         assert_eq!(previewed, written);
 
-        let changes = changes
-            .into_iter()
-            .map(|change| (change.old, change.reason))
+        let changes = list
+            .changes()
+            .map(|change| (change.old.clone(), change.reason.clone()))
             .collect();
-        (written, changes, left)
+        (written, changes, list.left)
     }
 
     #[test]
@@ -268,10 +434,8 @@ mod tests {
             visible("First", 0, 3, &["The"]),
         ];
 
-        let FixAllPlan::Ready { changes, .. } = plan("teh dog.", &marked, &LlmState::Unavailable)
-        else {
-            panic!("expected a plan");
-        };
+        let list = list("teh dog.", &marked, &LlmState::Unavailable);
+        let changes: Vec<_> = list.changes().collect();
 
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].reason, "Reason for First.");
