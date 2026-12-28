@@ -609,6 +609,352 @@ test('getting the models again does not lose a slow answer about the key', async
 	expect(text()).toContain('2 models found');
 });
 
+test('a custom cloud service with its own address, key and typed model', async () => {
+	await open();
+	await click('＋ Add a service');
+	listModels = refuse('request');
+	await enter('ai-new-address', RELAY);
+	await click('Connect');
+	expect(names()).toEqual(['Anthropic', 'Other service']);
+	await enter('ai-key', 'fake-relay-key');
+	expect(keys.get(`open-ai-compatible|${RELAY}`)).toBe('fake-relay-key');
+	expect(text()).toContain('This service does not list its models.');
+	await enter('ai-model', 'my-model');
+	await click('Use');
+	expect(saved.services[1]).toMatchObject({ service_address: RELAY, model: 'my-model' });
+	expect(levels()).toEqual(['Default', 'Low', 'Medium', 'High']);
+});
+
+test('a rejected address keeps a typed key away from the old service', async () => {
+	keys.clear();
+	saved.services = [entry({ name: 'Relay', service_address: RELAY, enabled: false })];
+	await open('Relay');
+	await enter('ai-address', 'http://192.168.1.5:8000');
+	expect((document.getElementById('ai-key') as HTMLInputElement).disabled).toBe(true);
+	await enter('ai-key', 'fake-new-key', 'insertFromPaste');
+	expect(calls).not.toContain('save_ai_api_key');
+	await enter('ai-address', 'https://other.example.com');
+	await enter('ai-key', 'fake-new-key', 'insertFromPaste');
+	expect([...keys.keys()]).toEqual(['anthropic|https://other.example.com']);
+});
+
+test('a typed address survives a quick change of the API type', async () => {
+	saved.services = [entry({ name: 'Relay', service_address: RELAY })];
+	await open('Relay');
+	const input = document.getElementById('ai-address') as HTMLInputElement;
+	input.value = 'https://other.example.com';
+	input.dispatchEvent(new Event('change', { bubbles: true }));
+	await click('OpenAI-compatible');
+	expect(row('cloud')).toMatchObject({
+		provider: 'open-ai-compatible',
+		service_address: 'https://other.example.com',
+	});
+});
+
+test('a keychain that does not answer is not a wrong address', async () => {
+	saved.services = [entry({ name: 'Relay', service_address: RELAY })];
+	keys.set(`anthropic|${RELAY}`, 'fake-key');
+	await open('Relay');
+	failing.add('get_ai_key_configured');
+	await enter('ai-address', 'https://other.example.com');
+	expect(text()).toContain('Harper could not read the keys');
+	expect(text()).not.toContain('Enter a correct address');
+	expect(document.getElementById('ai-key')).not.toBeNull();
+	expect(button('Use Relay').disabled).toBe(true);
+	expect(text()).not.toContain('Key saved');
+	expect(row('cloud')).toMatchObject({
+		service_address: 'https://other.example.com',
+		enabled: false,
+	});
+});
+
+test('drops a typed key when another service is opened', async () => {
+	keys.clear();
+	saved.services.push(entry({ id: 'b', name: 'OpenAI', ...service(OPENAI) }));
+	await open('Anthropic');
+	await enter('ai-key', 'fake-key', 'insertCompositionText');
+	await click('Settings of OpenAI');
+	expect((document.getElementById('ai-key') as HTMLInputElement).value).toBe('');
+	expect(keys.size).toBe(0);
+});
+
+test('deleting a shared key turns off every service that needs it', async () => {
+	saved.services.push(entry({ id: 'copy', name: 'Copy' }));
+	await open('Copy');
+	button('Delete').click();
+	await settle();
+	expect(saved.services.map((item) => item.enabled)).toEqual([false, false]);
+	expect(keys.size).toBe(0);
+	expect(text()).not.toContain('Key saved');
+});
+
+test('a key saved after its service was closed still counts', async () => {
+	keys.clear();
+	saved.services = [entry({ enabled: false })];
+	await open('Anthropic');
+	const input = document.getElementById('ai-key') as HTMLInputElement;
+	input.value = 'fake-key';
+	input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+	button('Settings of Anthropic').click();
+	await settle();
+	await click('Use Anthropic');
+	expect(row('cloud')?.enabled).toBe(true);
+});
+
+test('an old test result is dropped with the model that it was about', async () => {
+	await open('Anthropic');
+	await click('Test');
+	await click('Settings of Anthropic');
+	expect(text()).toContain('Test passed');
+	await click('Settings of Anthropic');
+	await click('Low');
+	expect(text()).not.toContain('Test passed');
+});
+
+test('replacing and deleting a key', async () => {
+	listModels = refuse('credentials');
+	await open('Anthropic');
+	expect(text()).toContain('Anthropic did not accept this key.');
+	listModels = () => [HAIKU];
+	await click('Replace');
+	await enter('ai-key', 'second-fake-key');
+	expect(keys.get(account(ANTHROPIC))).toBe('second-fake-key');
+	expect(text()).toContain('1 model found');
+	button('Delete').click();
+	await settle();
+	expect(keys.size).toBe(0);
+	expect(row('cloud')?.enabled).toBe(false);
+	expect(text()).toContain('Add a key first');
+	expect(button('Test').disabled).toBe(true);
+});
+
+test.each([
+	['a new key', 'works'],
+	['a new key', 'fails'],
+	['a deleted key', 'works'],
+	['a deleted key', 'fails'],
+])('drops a late model list and test after %s when it %s', async (change, outcome) => {
+	const finish: (() => void)[] = [];
+	const late = (value: unknown) => () =>
+		new Promise((resolve, reject) => {
+			finish.push(() => (outcome === 'works' ? resolve(value) : reject('credentials')));
+		});
+	listModels = late([HAIKU]);
+	testModel = late({ milliseconds: 1400, level_rejected: false });
+	await open('Anthropic');
+	await click('Test');
+	expect(finish).toHaveLength(2);
+	listModels = () => [HAIKU, HAIKU, HAIKU];
+	if (change === 'a new key') {
+		await click('Replace');
+		await enter('ai-key', 'second-fake-key');
+	} else {
+		await click('Delete');
+	}
+	const before = text();
+	for (const answer of finish) answer();
+	await settle();
+	expect(text()).toBe(before);
+	expect(text()).not.toContain('did not accept');
+	expect(text()).not.toContain('Works');
+});
+
+test('drops the answers about a service that was closed', async () => {
+	let finish = (_: AiModel[]) => {};
+	saved.services.push(entry({ id: 'copy', name: 'Copy', model: 'plain-model' }));
+	listModels = () =>
+		new Promise<AiModel[]>((resolve) => {
+			finish = resolve;
+		});
+	await open('Anthropic');
+	const late = finish;
+	listModels = refuse('offline');
+	await click('Settings of Copy');
+	late([HAIKU]);
+	await settle();
+	expect(text()).not.toContain('model found');
+	expect(text()).toContain('Harper could not reach Copy.');
+});
+
+test('a failed list does not change the model', async () => {
+	listModels = refuse('offline');
+	await open('Anthropic');
+	expect(text()).toContain('Harper could not reach Anthropic.');
+	expect(text()).toContain('Your model has not changed.');
+	expect(calls).not.toContain('set_ai_services');
+	listModels = () => [HAIKU];
+	await click('Try again');
+	expect(text()).toContain('1 model found');
+});
+
+test('messages about a local service use its own name', async () => {
+	saved.services = [local()];
+	await open('My model');
+	for (const [reason, message] of [
+		['offline', 'Harper could not find My model. Open it, then try again.'],
+		['timeout', 'My model took too long to answer. Try again, or choose a smaller model.'],
+		['server', 'This Mac may not have enough free memory.'],
+		['request', 'My model rejected the request.'],
+	]) {
+		testModel = refuse(reason);
+		await click('Test');
+		expect(text()).toContain(message);
+		expect(text()).toContain('Test failed');
+	}
+	listModels = refuse('response');
+	await click('Refresh');
+	expect(text()).toContain('No models found.');
+	await enter('ai-model', 'typed-model');
+	await click('Use');
+	expect(row('local')?.model).toBe('typed-model');
+});
+
+test('saves a level, and drops it with a model that does not have it', async () => {
+	await open('Anthropic');
+	await click('Low');
+	expect(row('cloud')?.level).toBe('low');
+	await click('Model: claude-haiku-5-5');
+	await click('plain-model');
+	expect(row('cloud')).toEqual(entry({ model: 'plain-model' }));
+	expect(text()).toContain('This model has no thinking levels.');
+});
+
+test('a refused level goes back to the default', async () => {
+	saved.services = [entry({ level: 'high' })];
+	testModel = () => ({ milliseconds: 1400, level_rejected: true });
+	await open('Anthropic');
+	await click('Test');
+	expect(text()).toContain('Works · 1.4 s');
+	expect(text()).toContain('Test passed');
+	expect(text()).toContain('claude-haiku-5-5 does not accept High.');
+	expect(row('cloud')?.level).toBeUndefined();
+	await click('Low');
+	expect(text()).not.toContain('Test passed');
+});
+
+test('a late test does not change a newer level', async () => {
+	let finish = (_: unknown) => {};
+	testModel = () =>
+		new Promise((resolve) => {
+			finish = resolve;
+		});
+	await open('Anthropic');
+	await click('Test');
+	await click('High');
+	finish({ milliseconds: 1400, level_rejected: true });
+	await settle();
+	expect(row('cloud')?.level).toBe('high');
+	expect(text()).not.toContain('Works');
+});
+
+test('shows no controls when the settings cannot be read', async () => {
+	failing.add('get_ai_services');
+	await open();
+	expect(text()).toContain('Unable to load AI settings');
+	expect(document.querySelector('button')).toBeNull();
+});
+
+test('goes back to the written settings when quick changes fail', async () => {
+	await open('Anthropic');
+	failing.add('set_ai_services');
+	button('Low').click();
+	button('High').click();
+	await settle();
+	expect(text()).toContain('Unable to save AI settings');
+	expect(button('Default').getAttribute('aria-pressed')).toBe('true');
+	failing.clear();
+	await click('Check grammar with AI');
+	expect(saved).toEqual({ enabled: false, services: [entry({})] });
+});
+
+test('a page that is opened again shows a change that was still being saved', async () => {
+	let finish = () => {};
+	saved.services = [entry({ enabled: false })];
+	await open();
+	waiting = new Promise((resolve) => {
+		finish = resolve;
+	});
+	await click('Use Anthropic');
+	if (page) await unmount(page);
+	await open();
+	expect(text()).not.toContain('No service is on.');
+	finish();
+	await settle();
+	expect(text()).toContain('Sentences leave this Mac and go to Anthropic.');
+});
+
+test('a change right after a failed one is kept', async () => {
+	await open('Anthropic');
+	failing.add('set_ai_services');
+	button('Low').click();
+	await Promise.resolve();
+	await Promise.resolve();
+	failing.clear();
+	button('High').click();
+	await settle();
+	expect(row('cloud')?.level).toBe('high');
+	expect(button('High').getAttribute('aria-pressed')).toBe('true');
+	expect(text()).not.toContain('Unable to save');
+});
+
+test('a deletion that a newer change saves also deletes the key', async () => {
+	saved.services.push(entry({ id: 'other', name: 'Other', ...service(OPENAI) }));
+	await open('Anthropic');
+	await click('Delete this service');
+	failing.add('set_ai_services');
+	button('Delete it and its key').click();
+	await Promise.resolve();
+	await Promise.resolve();
+	failing.clear();
+	button('Check grammar with AI').click();
+	await settle();
+	expect(names()).toEqual(['Other']);
+	expect(keys.size).toBe(0);
+	expect(text()).not.toContain('Unable to save');
+});
+
+test('does not claim that a refused level was changed when saving fails', async () => {
+	saved.services = [entry({ level: 'high' })];
+	testModel = () => ({ milliseconds: 1400, level_rejected: true });
+	await open('Anthropic');
+	failing.add('set_ai_services');
+	await click('Test');
+	expect(text()).toContain('Unable to save AI settings');
+	expect(text()).not.toContain('changed it back');
+	expect(button('High').getAttribute('aria-pressed')).toBe('true');
+});
+
+test('a local service can still need a key', async () => {
+	saved.services = [local()];
+	keys.set(`open-ai-compatible|${LOCAL}`, 'old-fake-key');
+	listModels = refuse('credentials');
+	await open('My model');
+	expect(text()).toContain('My model did not accept this key.');
+	await click('Delete');
+	expect(keys.has(`open-ai-compatible|${LOCAL}`)).toBe(false);
+	expect(row('local')?.enabled).toBe(true);
+	expect(text()).toContain('My model needs a key.');
+	listModels = () => [SMALL];
+	await enter('ai-key', 'new-fake-key', 'insertFromPaste');
+	expect(keys.get(`open-ai-compatible|${LOCAL}`)).toBe('new-fake-key');
+	expect(text()).toContain('1 model found');
+});
+
+test('the Enter key of an input method chooses nothing', async () => {
+	await open('Anthropic');
+	await click('Model: claude-haiku-5-5');
+	const search = document.querySelector('[role=combobox]') as HTMLInputElement;
+	const press = (init: KeyboardEventInit) =>
+		search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init }));
+	press({ key: 'ArrowDown' });
+	press({ keyCode: 229 });
+	await settle();
+	expect(row('cloud')?.model).toBe(HAIKU.id);
+	press({});
+	await settle();
+	expect(row('cloud')?.model).toBe('plain-model');
+});
+
 function service({ provider, service_address }: AiService) {
 	return { provider, service_address };
 }
