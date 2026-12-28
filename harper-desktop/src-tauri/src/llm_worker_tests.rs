@@ -651,6 +651,26 @@ fn an_unconfirmed_request_is_not_sent_and_is_not_a_failure() {
 }
 
 #[test]
+fn a_batch_is_shown_while_the_next_one_waits() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let text = format!("{} {UNFINISHED}", two_batches());
+    prepare(&mut worker, &text);
+    // The second question is never answered.
+    worker.send(Answers(Mutex::new(vec![true])));
+    wait_until("the first answer shows", || {
+        poll(&mut worker, &text).len() == 1
+    });
+    assert!(!check_ended(&worker));
+    assert!(!worker.failed(&text));
+    assert_eq!(transport.requests(), 1);
+    // The last finished sentence and the unfinished one still wait for their answers.
+    assert_eq!(unchecked(&worker, &text), 2);
+    let corrected = Corrections::Known("Yesterday we went to the office.".to_owned());
+    assert_eq!(corrections(&worker, 3), corrected);
+}
+
+#[test]
 fn repeated_refusals_send_nothing() {
     let transport = FakeTransport::default();
     let mut worker = transport.worker();
