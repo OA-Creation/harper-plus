@@ -7,7 +7,11 @@ use harper_ai_client::Failure;
 use std::time::{Duration, Instant};
 
 /// A local service gets this long when another service can answer instead.
-pub const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+pub const ANSWER_LIMIT: Duration = if cfg!(test) {
+    Duration::from_secs(1)
+} else {
+    Duration::from_secs(20)
+};
 const SOON: Duration = Duration::from_secs(30);
 const LATER: Duration = Duration::from_secs(600);
 /// Servers can unload a model that was not used for longer than this.
