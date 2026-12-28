@@ -76,6 +76,10 @@ fn chinese(text: &str) -> Option<&'static str> {
             "Harper 无法确认修改是否成功，已经停下。部分修改可能已经写入，请检查你的文字。"
         }
 
+        "Nothing was changed. Your text has a picture or a file, and this fix could remove it. Please make the change yourself." => {
+            "没有修改，原文没动。文字里有图片或文件，这样改可能会弄丢它们，请自己手动改。"
+        }
+
         // "Fix all" preview
         "Make all {count} changes" => "全部修改 {count} 处",
         "Make {count} of {all} changes" => "修改选中的 {count} 处",

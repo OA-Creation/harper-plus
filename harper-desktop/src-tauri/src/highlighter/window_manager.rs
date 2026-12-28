@@ -527,13 +527,14 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
 
         #[cfg(target_os = "macos")]
         {
-            use crate::mac_broker::{may_have_written, next_write, poll_write};
+            use crate::mac_broker::{next_write, poll_write};
+            use crate::write_back::pending::WriteFailure;
             let result = poll_write(!self.overlays_hidden);
             if let Err(error) = &result {
                 eprintln!("Unable to apply suggestion: {error}");
             }
             if result.is_err() || next_write().is_none() {
-                let outcome = result.map_err(|_| may_have_written());
+                let outcome = result.map_err(|error| WriteFailure::of(&*error));
                 if self.render_state.write_ended(outcome, Instant::now()) {
                     self.request_redraws();
                 }
