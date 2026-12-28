@@ -281,9 +281,16 @@ fn the_popup_of_an_ai_lint_shows_its_reason_once() {
     });
     state.open_popup(Some(0), || None);
     let mut overlay = Overlay::new(state);
-    assert!(overlay.shows("Example message"));
-    assert!(!overlay.shows("AI → "));
-    assert!(!overlay.shows("From "));
+    let starting_with = |overlay: &mut Overlay, start: &str| {
+        let texts = overlay.texts();
+        texts
+            .iter()
+            .filter(|(text, _)| text.starts_with(start))
+            .count()
+    };
+    assert_eq!(starting_with(&mut overlay, "Example message"), 1);
+    assert_eq!(starting_with(&mut overlay, "AI →"), 0);
+    assert_eq!(starting_with(&mut overlay, "From"), 0);
 
     // With more than one service, the card says who answered.
     for (local, text) in [(true, "From My model"), (false, "From My model (cloud)")] {
@@ -291,6 +298,8 @@ fn the_popup_of_an_ai_lint_shows_its_reason_once() {
         *source.borrow_mut() = Some(crate::ai_services::AiSource { name, local });
         assert!(overlay.state.update_ai_lint());
         assert!(overlay.shows(text));
+        assert_eq!(starting_with(&mut overlay, "Example message"), 1);
+        assert_eq!(starting_with(&mut overlay, "AI →"), 0);
     }
 }
 
