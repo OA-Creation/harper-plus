@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harper_ai_client::{AiClient, Failure, KeyStore, Transport};
+use harper_ai_client::{AiClient, KeyStore, Transport};
 use harper_core::{
     Dialect, Document, IgnoredLints,
     linting::Lint,

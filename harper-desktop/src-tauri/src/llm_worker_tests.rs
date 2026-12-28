@@ -1,6 +1,6 @@
 use super::*;
 use crate::config::Config;
-use harper_ai_client::{Error, Provider};
+use harper_ai_client::{Error, Failure, Provider};
 use harper_core::{
     DictWordMetadata, Span,
     linting::{LintKind, Suggestion},

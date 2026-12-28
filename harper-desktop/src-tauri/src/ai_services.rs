@@ -366,7 +366,7 @@ pub async fn rewrite_sentence<T: ServiceTransport>(
     let mut round = Round::new(rewriter.transport_mut())?;
     loop {
         let service = match round.next(rewriter.transport_mut()) {
-            // The only service is paused, which is not worth asking again and again.
+            // It would only be asked again and again, as when the only service is paused.
             Err(Stop::Interrupted) if !round.services.is_ready_soon() => return Err(Stop::Failed),
             next => next?,
         };
