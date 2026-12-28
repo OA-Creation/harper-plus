@@ -568,9 +568,10 @@ test('an answer replaces an older failed test', async () => {
 	states = [answered('cloud', 1)];
 	await open('Anthropic');
 	await click('Test');
+	await report();
 	await report(answered('cloud', 1));
 	expect(text()).toContain('Test failed');
-	await report(answered('cloud'));
+	await report(answered('cloud', Date.now() + 1));
 	expect(text()).not.toContain('Test failed');
 	expect(text()).toContain('Last answer · just now');
 });

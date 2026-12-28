@@ -28,7 +28,7 @@ let newestSave: Promise<boolean>;
 /** Whether the address of an entry has a key, by the id of the entry. */
 let keys: Record<string, boolean> = {};
 /** The last test of an entry, until something about it changes. */
-let tests: Record<string, boolean | null> = {};
+let tests: Record<string, { passed: boolean; at: number } | null> = {};
 /** What the highlighter reported about an entry, by its id. */
 let states: Record<string, AiServiceState> = {};
 let now = Date.now();
@@ -100,8 +100,8 @@ async function loadStates() {
 	const reported = await Client.getAiServiceStates();
 	for (const { id, answered_at } of reported) {
 		// It works again since that test.
-		if (answered_at && answered_at !== states[id]?.answered_at && tests[id] === false)
-			tests[id] = null;
+		const test = tests[id];
+		if (answered_at && test && !test.passed && answered_at > test.at) tests[id] = null;
 	}
 	states = Object.fromEntries(reported.map((state) => [state.id, state]));
 	now = Date.now();
@@ -321,7 +321,7 @@ function ago(at: number, now: number) {
 function status(
 	entry: AiServiceEntry,
 	hasKey: boolean | undefined,
-	tested: boolean | null | undefined,
+	tested: boolean | undefined,
 	state: AiServiceState | undefined,
 	now: number,
 ): [string, string] {
@@ -330,7 +330,7 @@ function status(
 	if (!entry.model) return [$t('Choose a model'), ''];
 	if (state?.trouble) return [`${problem(entry)} · ${clock(state.trouble.at, now)}`, 'bad'];
 	if (tested === false) return [$t('Test failed'), 'bad'];
-	if (!entry.enabled) return [$t('Off'), ''];
+	if (!entry.enabled) return [$t('Turned off'), ''];
 	if (state?.answered_at) return [`${$t('Last answer')} · ${ago(state.answered_at, now)}`, 'ok'];
 	if (tested) return [$t('Test passed'), 'ok'];
 	return hasKey ? [$t('Key saved'), 'ok'] : [$t('On'), 'ok'];
@@ -408,7 +408,7 @@ function summary(entry: AiServiceEntry) {
 				</div>
 				<ul>
 					{#each group.entries as entry, index (entry.id)}
-						{@const [state, color] = status(entry, keys[entry.id], tests[entry.id], saved.enabled && entry.enabled ? states[entry.id] : undefined, now)}
+						{@const [state, color] = status(entry, keys[entry.id], tests[entry.id]?.passed, saved.enabled && entry.enabled ? states[entry.id] : undefined, now)}
 						<li data-service={entry.id} class:dragged={entry.id === dragged}>
 							<div class="row">
 								<!-- The buttons in the details do the same with the keyboard. -->
@@ -454,7 +454,7 @@ function summary(entry: AiServiceEntry) {
 									{deleteKey}
 									{modelNotSaved}
 									on:key={(event) => setKey(entry, event.detail)}
-									on:tested={(event) => (tests[entry.id] = event.detail)}
+									on:tested={(event) => (tests[entry.id] = event.detail === null ? null : { passed: event.detail, at: Date.now() })}
 									on:move={(event) => saveServices((services) => moved(services, entry.id, group.entries[index + event.detail].id))}
 									on:remove={() => remove(entry)}
 								/>

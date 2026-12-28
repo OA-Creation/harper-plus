@@ -500,6 +500,7 @@ export const zh: Record<string, string> = {
 		'地址在这台 Mac 上，但模型在别的地方运行，你的句子会离开这台 Mac。',
 	'You can add the same service twice, with different models.':
 		'同一个服务也可以加两次，用不同的模型。',
+	'Turned off': '已关闭',
 	'Last answer': '上次由它回答',
 	'Not running': '没有打开',
 	'Cannot connect': '连不上',
