@@ -242,8 +242,8 @@ async function changeService(next: Partial<AiService>) {
 		enabled: entry.enabled && isLocal(service),
 	};
 	if (isLocal(service) && service.service_address !== entry.service_address) {
-		// Nobody knows yet where the new server runs its models.
-		Object.assign(changed, { model: '', level: undefined, enabled: false, runs_elsewhere: false });
+		// Nobody knows yet where the new server runs its models. A mark of the user stays.
+		Object.assign(changed, { model: '', level: undefined, enabled: false });
 	}
 	// An answer about the key of the old address must not count for the new one.
 	keyQuestion = Symbol();

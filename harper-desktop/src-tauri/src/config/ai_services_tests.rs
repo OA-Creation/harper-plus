@@ -75,6 +75,29 @@ fn an_old_config_keeps_its_service_and_turns_on_nothing_else() {
     assert_eq!(saved(&config), before);
 }
 
+/// The file as the page for one service wrote it, without a list.
+#[test]
+fn an_old_file_gives_the_same_service_and_switch_and_stays_as_it_is() {
+    for enabled in [true, false] {
+        let mut file = saved(&Config::new());
+        file["ai_settings"] = serde_json::json!({
+            "provider": "open-ai-compatible",
+            "service_address": "https://ai.example.com",
+            "model": "writer",
+            "level": "high",
+            "enabled": enabled,
+        });
+        let config = Config::deserialize_main(&file.to_string()).unwrap();
+        let mut expected = entry("first", "https://ai.example.com", true);
+        expected.name = "ai.example.com".to_owned();
+        expected.level = Some("high".to_owned());
+        assert_eq!(config.ai_services(), [expected]);
+        assert_eq!(config.ai_settings.enabled, enabled);
+        assert_eq!(config.ai_services_in_use().len(), usize::from(enabled));
+        assert_eq!(saved(&config), file);
+    }
+}
+
 #[test]
 fn an_old_service_that_cannot_work_is_kept_but_off() {
     let mut config = Config::new();
