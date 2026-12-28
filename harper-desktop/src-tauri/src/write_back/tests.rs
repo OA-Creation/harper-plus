@@ -1,6 +1,6 @@
 use super::chromium::{apply_native_edits, apply_native_suggestion};
 use super::discord::discord_range;
-use super::pending::{may_have_written, next_write, poll_write, schedule_write};
+use super::pending::{WriteFailure, may_have_written, next_write, poll_write, schedule_write};
 use super::replace::{replace_edit, replace_edits, replace_sentence};
 use super::selection::cursor_offset;
 use super::{CFRange, Editor, TextResult};
@@ -835,11 +835,62 @@ fn a_whole_text_write_is_confirmed_by_reading_the_text() {
 
 #[test]
 fn a_text_with_a_picture_is_not_written_back_as_a_whole() {
-    let text = format!("{SAID_TWICE}\n\u{fffc}");
-    let app = Fake::new(&text);
-    assert!(write(&app, Path::Sentence, &[second_sentence()]).is_err());
-    assert!(!may_have_written());
-    assert_eq!(app.0.borrow().writes(), 0);
+    for text in [
+        "\u{fffc} teh cat recieve it",
+        "a teh\u{fffc} cat recieve it",
+        "a teh cat recieve it \u{fffc}",
+    ] {
+        let both = edits(text, &[("teh", "the"), ("recieve", "receive")]);
+        // The picture is inside the changed place.
+        let around = edits(text, &[(text, "the cat")]);
+        for (path, fixes) in [
+            (Path::Replace, &both[..]),
+            (Path::Replace, &both[..1]),
+            (Path::Replace, &around),
+            (Path::Sentence, &both[..1]),
+            (Path::Sentence, &around),
+        ] {
+            let app = Fake::new(text);
+            let error = write(&app, path, fixes).unwrap_err();
+            assert_eq!(WriteFailure::of(&*error), WriteFailure::PictureInText);
+            assert!(!may_have_written());
+            assert_eq!(app.0.borrow().writes(), 0);
+            assert_eq!(app.text(), text);
+        }
+
+        let suggest = |app: &Fake, snapshot: &str, span| {
+            let snapshot = snapshot.to_owned();
+            let the = Suggestion::ReplaceWith("the".chars().collect());
+            schedule_write(app.clone(), move |target| {
+                replace_edit(target, &snapshot, span, &the)
+            });
+            finish(app)
+        };
+        for span in [both[0].span, around[0].span] {
+            let app = Fake::new(text);
+            let error = suggest(&app, text, span).unwrap_err();
+            assert_eq!(WriteFailure::of(&*error), WriteFailure::PictureInText);
+            assert_eq!(app.0.borrow().writes(), 0);
+            assert_eq!(app.text(), text);
+        }
+
+        // The picture was added after the text was checked.
+        let app = Fake::new(text);
+        let before = text.replace('\u{fffc}', "");
+        let span = edits(&before, &[("teh", "the")])[0].span;
+        let error = suggest(&app, &before, span).unwrap_err();
+        assert_eq!(WriteFailure::of(&*error), WriteFailure::PictureInText);
+        let fixes = edits(&before, &[("teh", "the"), ("recieve", "receive")]);
+        click(&app, Path::Replace, &before, fixes);
+        let error = finish(&app).unwrap_err();
+        assert_eq!(WriteFailure::of(&*error), WriteFailure::PictureInText);
+        assert_eq!(app.0.borrow().writes(), 0);
+        assert_eq!(app.text(), text);
+
+        let app = Fake::new(&before);
+        suggest(&app, &before, span).unwrap();
+        assert_eq!(app.text(), before.replace("teh", "the"));
+    }
 }
 
 #[test]

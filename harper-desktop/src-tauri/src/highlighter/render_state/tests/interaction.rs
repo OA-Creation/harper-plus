@@ -599,7 +599,12 @@ fn a_failed_replacement_says_whether_the_text_may_have_changed() {
     let note =
         "Not replaced. Your text is unchanged. Did the text, the app or the input source change?";
     let warning = "Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text.";
-    for may_have_written in [false, true] {
+    for failure in [
+        WriteFailure::NotWritten,
+        WriteFailure::PictureInText,
+        WriteFailure::MayHaveWritten,
+    ] {
+        let may_have_written = failure == WriteFailure::MayHaveWritten;
         let mut strip = ReplacingStrip::new();
         // Another write is not finished, so this click does nothing.
         strip.read(false);
@@ -607,13 +612,27 @@ fn a_failed_replacement_says_whether_the_text_may_have_changed() {
         assert!(strip.state.replacing.is_none());
         strip.read(true);
         strip.click();
-        strip
-            .state
-            .write_ended(Err(may_have_written), Instant::now());
+        strip.state.write_ended(Err(failure), Instant::now());
         assert!(strip.clicks.borrow().is_empty());
         assert!(strip.state.replacing.is_none());
         let mut overlay = Overlay::new(strip.state);
         assert_eq!(overlay.shows(note), !may_have_written);
         assert_eq!(overlay.shows(warning), may_have_written);
+    }
+}
+
+#[test]
+fn a_correction_refused_for_a_picture_says_that_nothing_was_changed() {
+    let refused = "Nothing was changed. Your text has a picture or a file, and this fix could remove it. Please make the change yourself.";
+    let unsure = "Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text.";
+    for (failure, shown, other) in [
+        (WriteFailure::PictureInText, refused, unsure),
+        (WriteFailure::NotWritten, unsure, refused),
+        (WriteFailure::MayHaveWritten, unsure, refused),
+    ] {
+        let mut overlay = Overlay::new(state(Vec::new()));
+        assert!(overlay.state.write_ended(Err(failure), Instant::now()));
+        assert!(overlay.shows(shown), "{failure:?}");
+        assert!(!overlay.shows(other), "{failure:?}");
     }
 }

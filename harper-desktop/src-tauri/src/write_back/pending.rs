@@ -1,6 +1,6 @@
 //! AX handles and input sources belong to the overlay event loop. Advance at
 //! most one step per turn, even if the next step is already ready.
-use super::{Editor, TextResult};
+use super::{Editor, TextResult, replace::PictureInText};
 use std::{
     cell::{Cell, RefCell},
     time::{Duration, Instant},
@@ -30,6 +30,28 @@ pub fn mark_written(written: bool) {
 /// earlier edits are in the text. So do not use it for "Fix all".
 pub fn may_have_written() -> bool {
     WRITTEN.get()
+}
+
+/// Why a write failed, as far as the user needs to know.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WriteFailure {
+    /// Nothing was written, because the text has a picture or a file.
+    PictureInText,
+    /// See [`may_have_written`] for when this can be trusted.
+    NotWritten,
+    MayHaveWritten,
+}
+
+impl WriteFailure {
+    pub fn of(error: &(dyn std::error::Error + 'static)) -> Self {
+        if error.is::<PictureInText>() {
+            Self::PictureInText
+        } else if may_have_written() {
+            Self::MayHaveWritten
+        } else {
+            Self::NotWritten
+        }
+    }
 }
 
 pub fn check_deadline(deadline: Instant) -> TextResult<()> {

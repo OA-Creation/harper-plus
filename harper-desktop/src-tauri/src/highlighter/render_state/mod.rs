@@ -33,6 +33,8 @@ use super::{
     AddToDictionary, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll,
     StripClicked,
 };
+#[cfg(any(target_os = "macos", test))]
+use crate::write_back::pending::WriteFailure;
 use crate::{
     fix_all::FixAllList,
     lint_kind_color::lint_kind_color,
@@ -91,11 +93,11 @@ pub struct RenderState {
     /// When `render` last ran, used to move the sidebar at a speed that follows real time.
     last_render: Option<Instant>,
     #[cfg(any(target_os = "macos", test))]
-    write_warning_until: Option<Instant>,
+    write_warning_until: Option<(Instant, WriteFailure)>,
 
     /// A write warning that no window has drawn yet, for example because the overlay is hidden.
     #[cfg(any(target_os = "macos", test))]
-    write_warning_pending: bool,
+    write_warning_pending: Option<WriteFailure>,
 
     /// Cache for markdown-rendered lint messages so popup redraws do not repeatedly rebuild markdown
     /// resources from scratch.
@@ -158,7 +160,7 @@ impl RenderState {
             #[cfg(any(target_os = "macos", test))]
             write_warning_until: None,
             #[cfg(any(target_os = "macos", test))]
-            write_warning_pending: false,
+            write_warning_pending: None,
             markdown_cache: CommonMarkCache::default(),
             ignore_lint,
             add_to_dictionary,
@@ -438,21 +440,22 @@ impl RenderState {
     }
 
     #[cfg(any(target_os = "macos", test))]
-    pub fn warn_about_write(&mut self) {
-        self.write_warning_pending = true;
+    pub fn warn_about_write(&mut self, failure: WriteFailure) {
+        self.write_warning_pending = Some(failure);
     }
 
-    /// Handles the end of a write. The error says whether it may have changed the text. Returns
-    /// whether the display needs repainting.
+    /// Handles the end of a write. Returns whether the display needs repainting.
     #[cfg(any(target_os = "macos", test))]
-    pub fn write_ended(&mut self, outcome: Result<(), bool>, now: Instant) -> bool {
+    pub fn write_ended(&mut self, outcome: Result<(), WriteFailure>, now: Instant) -> bool {
         match (self.replacing.take(), outcome) {
             (None, Ok(())) => return false,
             (Some((app_id, version)), Ok(())) => {
                 (self.strip_clicked)(&app_id, StripAction::Replace(version));
             }
-            (Some((app_id, _)), Err(false)) => self.strip_state.not_replaced(app_id, now),
-            (_, Err(_)) => self.warn_about_write(),
+            (Some((app_id, _)), Err(WriteFailure::PictureInText | WriteFailure::NotWritten)) => {
+                self.strip_state.not_replaced(app_id, now)
+            }
+            (_, Err(failure)) => self.warn_about_write(failure),
         }
         true
     }
@@ -532,17 +535,21 @@ impl RenderState {
     fn render_lints(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
         // The warning lasts from the first frame that shows it.
         #[cfg(any(target_os = "macos", test))]
-        if std::mem::take(&mut self.write_warning_pending) {
-            self.write_warning_until = Some(Instant::now() + std::time::Duration::from_secs(4));
+        if let Some(failure) = self.write_warning_pending.take() {
+            let until = Instant::now() + std::time::Duration::from_secs(4);
+            self.write_warning_until = Some((until, failure));
         }
         #[cfg(any(target_os = "macos", test))]
-        if let Some(until) = self.write_warning_until
+        if let Some((until, failure)) = self.write_warning_until
             && until > Instant::now()
         {
             egui::Area::new("write-warning".into()).interactable(false)
                 .anchor(egui::Align2::CENTER_TOP,[0.0,48.0]).show(ui.ctx(), |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label(tr("Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text."));
+                        ui.label(tr(match failure {
+                            WriteFailure::PictureInText => "Nothing was changed. Your text has a picture or a file, and this fix could remove it. Please make the change yourself.",
+                            WriteFailure::NotWritten | WriteFailure::MayHaveWritten => "Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text.",
+                        }));
                     });
                 });
             ui.ctx()
@@ -1012,15 +1019,15 @@ mod tests {
         let context = egui::Context::default();
         let mut state = state(Vec::new());
 
-        state.warn_about_write();
+        state.warn_about_write(WriteFailure::MayHaveWritten);
         assert!(state.write_warning_until.is_none());
         paint_frame(&mut state, &context, 0, Vec::new());
 
-        assert!(!state.write_warning_pending);
+        assert!(state.write_warning_pending.is_none());
         assert!(
             state
                 .write_warning_until
-                .is_some_and(|until| until > Instant::now())
+                .is_some_and(|(until, _)| until > Instant::now())
         );
     }
 

@@ -6,6 +6,18 @@ use harper_core::{Span, linting::Suggestion};
 use harper_llm::fix_all::{TextEdit, apply_edit};
 use std::time::{Duration, Instant};
 
+/// Nothing was written, because the text has a picture or a file.
+#[derive(Debug)]
+pub struct PictureInText;
+
+impl std::fmt::Display for PictureInText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the text has a picture or a file")
+    }
+}
+
+impl std::error::Error for PictureInText {}
+
 pub fn replace_edit(
     target: &impl Editor,
     snapshot: &str,
@@ -34,7 +46,12 @@ fn replace_value(target: &impl Editor, snapshot: &str, updated: &str) -> TextRes
     target.check_guard()?;
     target.check_focus()?;
     target.check_guard()?;
-    check_snapshot(snapshot, &target.read_text()?)?;
+    let current = target.read_text()?;
+    // The value has this character where a picture or a file is, and writing it back loses that.
+    if current.contains('\u{fffc}') {
+        return Err(PictureInText.into());
+    }
+    check_snapshot(snapshot, &current)?;
     target.check_focus()?;
     target.check_guard()?;
     super::pending::mark_written(true);
@@ -44,10 +61,6 @@ fn replace_value(target: &impl Editor, snapshot: &str, updated: &str) -> TextRes
 /// Replaces one sentence, waits until the editor shows exactly the new text, and then returns the
 /// caret to where the user had it.
 pub fn replace_sentence<E: Editor>(target: &E, snapshot: &str, edit: &TextEdit) -> TextResult<()> {
-    // The value has this character where a picture or a file is, and writing it back loses that.
-    if snapshot.contains('\u{fffc}') {
-        return Err("the text has a picture or a file".into());
-    }
     let range =
         utf16_range(snapshot, edit.span.start..edit.span.end).ok_or("invalid sentence span")?;
     target.check_guard()?;
