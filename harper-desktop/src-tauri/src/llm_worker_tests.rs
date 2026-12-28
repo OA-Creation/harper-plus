@@ -937,3 +937,285 @@ fn a_rewrite_waits_until_the_results_of_an_ended_check_are_read() {
     poll(&mut worker, &text);
     assert!(transport.rewrites.lock().unwrap().is_empty());
 }
+
+/// Lets a check of `text` send its first request, and reads what it asks.
+fn start_request(worker: &mut LlmWorker<FakeTransport>, transport: &FakeTransport, text: &str) {
+    poll_settled(worker, text);
+    wait_until("the request starts", || transport.requests() == 1);
+    poll(worker, text);
+}
+
+#[test]
+fn typing_on_keeps_the_request_and_sends_its_sentences_only_once() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(200),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    start_request(&mut worker, &transport, YESTERDAY);
+    let mut text = YESTERDAY.to_owned();
+    for typed in [" ", "We", " like", " it."] {
+        text += typed;
+        assert!(poll(&mut worker, &text).is_empty());
+    }
+    // The new check waits for the kept one, and then asks only for the new sentence.
+    assert_eq!(finish(&mut worker, &text).len(), 1);
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
+    let prompts = transport.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(!prompts[1].1.contains(YESTERDAY));
+}
+
+#[test]
+fn a_replaced_text_sends_no_other_batch() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(100),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    start_request(&mut worker, &transport, &two_batches());
+    // The sentence of the second batch is deleted.
+    let text = two_batches();
+    let text = &text[..text.rfind(" They").unwrap()];
+    poll(&mut worker, text);
+    wait_until("the kept check ends", || {
+        !worker.kept.as_ref().unwrap().check.is_running()
+    });
+    assert_eq!(finish(&mut worker, text).len(), 1);
+    assert_eq!(transport.requests(), 1);
+    assert!(lock(&worker.failed_texts).is_empty());
+}
+
+#[test]
+fn a_request_without_a_sentence_of_the_new_text_is_aborted() {
+    for new_text in [
+        "Yesterday we go to the offices.",
+        // The sentence is longer now, although its old text is still there.
+        "But Yesterday we go to the office.",
+        "We had lunch Yesterday we go to the office.",
+        "",
+        TODAY,
+    ] {
+        let transport = FakeTransport::slow();
+        let mut worker = transport.worker();
+        start_request(&mut worker, &transport, YESTERDAY);
+        // Also when it was kept before.
+        poll(&mut worker, &format!("{YESTERDAY} We"));
+        assert!(worker.kept.is_some());
+        poll(&mut worker, new_text);
+        wait_until("the request is aborted", || {
+            transport.aborted.load(Ordering::SeqCst) == 1
+        });
+    }
+}
+
+#[test]
+fn everything_that_stops_a_check_stops_a_kept_one() {
+    let long = YESTERDAY.repeat(MAX_TEXT_BYTES / YESTERDAY.len() + 1);
+    let next = format!("{YESTERDAY} We");
+    let read = |worker: &mut LlmWorker<FakeTransport>, text: &str, enabled, dialect| {
+        let settings = AiSettings {
+            enabled,
+            ..AiSettings::default()
+        };
+        worker.lints(
+            LlmCheckRequest {
+                text,
+                local_debounce: Duration::ZERO,
+                settings: &settings,
+                dialect,
+                dictionary: &MutableDictionary::new(),
+            },
+            &IgnoredLints::new(),
+        );
+    };
+    type Stop<'a> = &'a dyn Fn(&mut LlmWorker<FakeTransport>);
+    let stops: [(&str, Stop); 4] = [
+        // Another app or input source, or a hidden overlay.
+        ("cancel", &|worker| worker.cancel()),
+        ("AI off", &|worker| {
+            read(worker, &next, false, Dialect::American)
+        }),
+        ("new settings", &|worker| {
+            read(worker, &next, true, Dialect::British)
+        }),
+        ("long text", &|worker| {
+            read(worker, &long, true, Dialect::American)
+        }),
+    ];
+    for (what, stop) in stops {
+        let transport = FakeTransport::slow();
+        let mut worker = transport.worker();
+        start_request(&mut worker, &transport, YESTERDAY);
+        poll(&mut worker, &next);
+        assert!(worker.kept.is_some());
+        stop(&mut worker);
+        assert!(worker.kept.is_none(), "{what}");
+        wait_until(what, || transport.aborted.load(Ordering::SeqCst) == 1);
+    }
+}
+
+#[test]
+fn a_kept_check_ends_with_its_permission() {
+    let transport = FakeTransport {
+        delay: Duration::from_secs(1),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    let allowed = Arc::new(AtomicBool::new(true));
+    prepare(&mut worker, YESTERDAY);
+    let permission = allowed.clone();
+    worker.send(move || permission.load(Ordering::SeqCst));
+    wait_until("the request starts", || transport.requests() == 1);
+    poll(&mut worker, YESTERDAY);
+    poll(&mut worker, &format!("{YESTERDAY} We"));
+    allowed.store(false, Ordering::SeqCst);
+    wait_until("the kept check ends", || {
+        !worker.kept.as_ref().unwrap().check.is_running()
+    });
+    assert_eq!(transport.finished.load(Ordering::SeqCst), 0);
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 1);
+}
+
+/// Confirms once it is opened.
+#[derive(Clone, Default)]
+struct Gate {
+    asked: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+}
+
+impl SendPermission for Gate {
+    fn still_given(&self) -> bool {
+        true
+    }
+
+    fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.asked.store(true, Ordering::SeqCst);
+        Box::pin(async {
+            while !self.open.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            true
+        })
+    }
+}
+
+#[test]
+fn a_text_replaced_before_its_request_is_confirmed_sends_nothing() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let gate = Gate::default();
+    prepare(&mut worker, YESTERDAY);
+    worker.send(gate.clone());
+    wait_until("the question", || gate.asked.load(Ordering::SeqCst));
+    poll(&mut worker, YESTERDAY);
+    poll(&mut worker, &format!("{YESTERDAY} We"));
+    gate.open.store(true, Ordering::SeqCst);
+    wait_until("the kept check ends", || {
+        !worker.kept.as_ref().unwrap().check.is_running()
+    });
+    assert_eq!(transport.requests(), 0);
+    assert!(lock(&worker.failed_texts).is_empty());
+}
+
+#[test]
+fn a_failure_of_a_kept_check_does_not_stop_the_new_text() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(100),
+        ..FakeTransport::default()
+    };
+    transport.fails.store(true, Ordering::SeqCst);
+    let mut worker = transport.worker();
+    start_request(&mut worker, &transport, YESTERDAY);
+    let text = format!("{YESTERDAY} We like it.");
+    poll(&mut worker, &text);
+    wait_until("the kept check fails", || {
+        !worker.kept.as_ref().unwrap().check.is_running()
+    });
+    transport.fails.store(false, Ordering::SeqCst);
+    assert_eq!(finish(&mut worker, &text).len(), 1);
+    assert_eq!(transport.requests(), 2);
+}
+
+/// Lets a check of the unfinished last sentence of `text` send its request.
+fn start_unfinished(worker: &mut LlmWorker<FakeTransport>, transport: &FakeTransport, text: &str) {
+    poll(worker, text);
+    wait_until("the request starts", || {
+        worker.current.as_mut().unwrap().since -= UNFINISHED_DEBOUNCE;
+        poll(worker, text);
+        transport.requests() == 1
+    });
+}
+
+#[test]
+fn a_request_for_an_unfinished_sentence_is_aborted_when_it_changes() {
+    for more in [" today", "."] {
+        let transport = FakeTransport::slow();
+        let mut worker = transport.worker();
+        start_unfinished(&mut worker, &transport, UNFINISHED);
+        poll(&mut worker, &format!("{UNFINISHED}{more}"));
+        assert!(worker.kept.is_none());
+        wait_until("the request is aborted", || {
+            transport.aborted.load(Ordering::SeqCst) == 1
+        });
+    }
+}
+
+#[test]
+fn a_request_for_an_unfinished_sentence_goes_on_while_it_stays_the_same() {
+    // Another sentence changes, a space follows, or a new paragraph starts. One word is too short
+    // for a check of its own.
+    for (before, after) in [("Hi. ", " "), ("Hello. ", "\n\nThe")] {
+        let transport = FakeTransport {
+            delay: Duration::from_millis(200),
+            ..FakeTransport::default()
+        };
+        let mut worker = transport.worker();
+        start_unfinished(&mut worker, &transport, &format!("Hello. {UNFINISHED}"));
+        let text = format!("{before}{UNFINISHED}{after}");
+        poll(&mut worker, &text);
+        assert!(worker.kept.is_some());
+        assert_eq!(finish(&mut worker, &text).len(), 1);
+        assert_eq!(transport.requests(), 1);
+        assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn a_rewrite_waits_for_a_kept_check() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(1500),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    finish(&mut worker, YESTERDAY);
+    let text = format!("{YESTERDAY} {TODAY}");
+    poll_settled(&mut worker, &text);
+    wait_until("the second request starts", || transport.requests() == 2);
+    poll(&mut worker, &text);
+
+    // The sentence at the cursor has its answer, and the new text asks nothing that is not on its
+    // way already.
+    let text = format!("{text} ");
+    poll_settled(&mut worker, &text);
+    worker.rewrite(&text, 3);
+    sleep(Duration::from_millis(650));
+    assert!(worker.kept.as_ref().unwrap().check.is_running());
+    poll(&mut worker, &text);
+    worker.rewrite(&text, 3);
+    let permission = Arc::new(());
+    let used = permission.clone();
+    worker.send(move || Arc::strong_count(&used) > 0);
+    assert_eq!(Arc::strong_count(&permission), 1);
+    assert_eq!(transport.finished.load(Ordering::SeqCst), 1);
+
+    wait_until("the rewrite is sent", || {
+        poll(&mut worker, &text);
+        worker.rewrite(&text, 3);
+        worker.send(|| true);
+        !transport.rewrites.lock().unwrap().is_empty()
+    });
+    assert_eq!(transport.finished.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.requests(), 2);
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
+}
