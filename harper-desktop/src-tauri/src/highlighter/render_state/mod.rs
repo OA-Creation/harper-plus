@@ -2,6 +2,16 @@ mod draw_highlight;
 mod fix_all_card;
 mod popup_layout;
 mod render_lint_card;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the strip is not connected yet")
+)]
+mod rewrite_strip;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the strip is not connected yet")
+)]
+mod strip_place;
 mod tips;
 
 use std::time::Instant;
