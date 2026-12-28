@@ -1,6 +1,6 @@
 import type { AiService } from '$lib/client';
 
-/** An AI service that Harper knows. Addresses from Lantern aiPresets.ts (MIT, see LICENSE-Lantern). */
+/** An AI service that Harper knows. Servers on this computer are named by the user. Addresses from Lantern aiPresets.ts (MIT, see LICENSE-Lantern). */
 export interface AiPreset extends AiService {
 	id: string;
 	name: string;
@@ -8,7 +8,8 @@ export interface AiPreset extends AiService {
 	keyPage?: string;
 }
 
-export const AI_PRESETS: AiPreset[] = [
+/** The services of other companies. */
+export const CLOUD_PRESETS: (AiPreset & { keyPage: string })[] = [
 	{
 		id: 'anthropic',
 		name: 'Anthropic',
@@ -30,6 +31,10 @@ export const AI_PRESETS: AiPreset[] = [
 		service_address: 'https://api.deepseek.com',
 		keyPage: 'https://platform.deepseek.com/api_keys',
 	},
+];
+
+export const AI_PRESETS: AiPreset[] = [
+	...CLOUD_PRESETS,
 	{
 		id: 'ollama',
 		name: 'Ollama',
@@ -48,15 +53,32 @@ export const CUSTOM = 'custom';
 
 const CUSTOM_STORAGE = 'harper-custom-ai-service';
 
+/** Whether both use the same key, as `Service::account` decides. */
+export function sharesKey(a: AiService, b: AiService) {
+	const address = ({ service_address }: AiService) => {
+		try {
+			return new URL(service_address.trim()).href.replace(/\/+$/, '');
+		} catch {
+			return service_address;
+		}
+	};
+	return a.provider === b.provider && address(a) === address(b);
+}
+
 export function sameService(a: AiService, b: AiService) {
 	const address = (service: AiService) => service.service_address.replace(/\/+$/, '');
 	return a.provider === b.provider && address(a) === address(b);
+}
+
+export function cloudPresetOf(service: AiService) {
+	return CLOUD_PRESETS.find((preset) => sharesKey(preset, service));
 }
 
 export function presetOf(service: AiService) {
 	return AI_PRESETS.find((preset) => sameService(preset, service));
 }
 
+/** Whether requests go to this computer. The server may still pass them on. */
 export function isLocal(service: AiService) {
 	try {
 		const { hostname } = new URL(service.service_address);

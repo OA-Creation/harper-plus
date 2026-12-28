@@ -416,4 +416,26 @@ export const zh: Record<string, string> = {
 	'Unable to save the key: {error}': '无法保存密钥：{error}',
 	'Unable to delete the key: {error}': '无法删除密钥：{error}',
 	'Harper could not read the keys in its keychain item.': '无法读取 Harper 钥匙串条目里的密钥。',
+	'Local service': '本地服务',
+	'Cloud and other computers': '云端和其他电脑',
+	'Add a service': '添加服务',
+	Connect: '连接',
+	'Connecting…': '正在连接…',
+	'Harper could not connect to this address. Start your local service, then try again.':
+		'连不上这个地址。请先打开你的本地服务，再试一次。',
+	'Its address is enough. Any app and any model works if it is compatible with OpenAI or Anthropic, such as llama.cpp, LM Studio, Ollama or Splash.':
+		'填它的地址就行。只要和 OpenAI 或 Anthropic 的接口兼容，用什么软件、什么模型都可以，例如 llama.cpp、LM Studio、Ollama、Splash。',
+	'Looking for services on this Mac…': '正在这台 Mac 上查找…',
+	'Running on this Mac now. Click to add:': '正在这台 Mac 上运行的，点一下就能加：',
+	'No running service found. You can still enter an address.':
+		'没有找到正在运行的服务。你也可以自己填地址。',
+	'Search again': '重新查找',
+	'Needs a key': '要密钥',
+	'1 model': '1 个模型',
+	'{count} models': '{count} 个模型',
+	'Add {name}': '添加 {name}',
+	'Your sentences leave this Mac': '句子会离开这台 Mac',
+	'Other service': '其他服务',
+	'A relay, or another computer at home': '中转站，或家里另一台电脑',
+	'A new service is off. Turn it on when it is ready.': '新加的服务先是关闭的，设好后自己打开。',
 };
