@@ -238,7 +238,7 @@ fn evaluate_text(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64
 /// `fixed` with the spaces between its Chinese and the words next to it as they are in `original`.
 /// Both must have the same Chinese. A comma or another mark that was added or removed there stays
 /// so, but a lost space comes back after it.
-fn with_original_spaces(original: &str, fixed: &str) -> String {
+pub fn with_original_spaces(original: &str, fixed: &str) -> String {
     // Everything between each Chinese character and the word before or after it. What is between
     // two Chinese characters belongs to the first one.
     let gaps = |chars: &[char]| -> Vec<[Option<Range<usize>>; 2]> {

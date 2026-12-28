@@ -186,7 +186,7 @@ fn is_empty_list(content: &str) -> bool {
 /// An object with a mistake in it cannot tell whether it ends, so the brackets outside the found
 /// objects are counted too. The text of a broken fix is counted as well, so a single bracket in it
 /// can give a wrong result.
-fn json_objects(content: &str) -> (Vec<Value>, bool) {
+pub fn json_objects(content: &str) -> (Vec<Value>, bool) {
     let open_brackets = |text: &str| -> isize {
         text.chars()
             .map(|c| match c {
