@@ -1,4 +1,4 @@
-import type { AiService } from '$lib/client';
+import type { AiService, AiServiceEntry } from '$lib/client';
 
 /** An AI service that Harper knows. Servers on this computer are named by the user. Addresses from Lantern aiPresets.ts (MIT, see LICENSE-Lantern). */
 export interface AiPreset extends AiService {
@@ -119,3 +119,7 @@ export const isComposing = (event: KeyboardEvent) => event.isComposing || event.
 
 /** The name of a model without the date at its end. */
 export const undated = (model: string) => model.replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, '');
+
+/** Whether Harper can use a service. `hasKey` is about its saved key. */
+export const canUse = (entry: AiServiceEntry, hasKey = false) =>
+	Boolean(entry.model && entry.service_address) && (hasKey || isLocal(entry));
