@@ -106,6 +106,22 @@ fn chinese(text: &str) -> Option<&'static str> {
         "a space" => "空格",
         "{count} spaces" => "{count} 个空格",
 
+        // Strip with the other versions of a sentence
+        "Formal" => "书面",
+        "Casual" => "口语",
+        "Fold" => "收起",
+        "Fold it in this app. Nothing is sent while it is folded." => {
+            "在这个应用里收起。收起时不发给 AI。"
+        }
+        "Show other ways to say the sentence at the cursor" => "看光标这句的另外两种说法",
+        "Thinking of a formal and a casual version…" => "正在想书面和口语的说法……",
+        "Could not get the two versions. Corrections still work." => {
+            "两种说法没有拿到。改错不受影响。"
+        }
+        "Try again" => "再试一次",
+        "Ask the AI service once more" => "再问一次 AI",
+        "This sentence is already natural. No need to change it." => "这句已经很自然，不用换。",
+
         // Kinds of errors
         "Agreement" => "一致",
         "BoundaryError" => "分词",

@@ -268,7 +268,7 @@ fn render_ai_check(ui: &mut egui::Ui, ai: AiCheck) {
 }
 
 /// A still ring, so that waiting needs no repaint.
-fn progress_ring(ui: &mut egui::Ui) {
+pub fn progress_ring(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(13.0), egui::Sense::hover());
     let radius = 5.0;
     let quarter = (0..=8).map(|step| {

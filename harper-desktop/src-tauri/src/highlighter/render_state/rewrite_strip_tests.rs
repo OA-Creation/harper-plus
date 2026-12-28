@@ -1,0 +1,169 @@
+use super::*;
+use crate::highlighter::fonts;
+use harper_core::Span;
+
+const SENTENCE: &str = "The thing that I want to tell you is that the meeting has been moved.";
+
+fn place(width: f32) -> StripPlace {
+    StripPlace {
+        window: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0)),
+        line: egui::Rect::from_min_size(egui::pos2(20.0, 80.0), egui::vec2(8.0, 18.0)),
+    }
+}
+
+fn open(state: RewriteState) -> StripContent {
+    StripContent::Open(RewriteView {
+        span: Span::new(0, SENTENCE.len()),
+        sentence: SENTENCE.to_owned(),
+        state,
+    })
+}
+
+struct Screen {
+    context: egui::Context,
+    strip: StripState,
+    width: f32,
+    now: Instant,
+}
+
+struct Frame {
+    action: Option<StripAction>,
+    bounds: Option<egui::Rect>,
+    /// Every visible text and where it is.
+    texts: Vec<(String, egui::Rect)>,
+}
+
+impl Frame {
+    fn find(&self, text: &str) -> Option<egui::Rect> {
+        self.texts
+            .iter()
+            .find_map(|(shown, rect)| (shown == text).then_some(*rect))
+    }
+}
+
+impl Screen {
+    fn new(width: f32) -> Self {
+        Self {
+            context: fonts::context(),
+            strip: StripState::default(),
+            width,
+            now: Instant::now(),
+        }
+    }
+
+    fn frame(&mut self, content: &StripContent, events: Vec<egui::Event>) -> Frame {
+        let input = egui::RawInput {
+            screen_rect: Some(place(self.width).window),
+            events,
+            ..Default::default()
+        };
+        let mut result = (None, None);
+        let output = self.context.clone().run_ui(input, |ui| {
+            result = self.strip.render(ui, &place(self.width), content, self.now);
+        });
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.opacity_factor > 0.0 => {
+                    let rect = text.galley.rect.translate(text.pos.to_vec2());
+                    Some((text.galley.text().to_owned(), rect))
+                }
+                _ => None,
+            })
+            .collect();
+        Frame {
+            action: result.0,
+            bounds: result.1,
+            texts,
+        }
+    }
+
+    fn settled(&mut self, content: &StripContent) -> Frame {
+        self.frame(content, Vec::new());
+        self.frame(content, Vec::new());
+        self.frame(content, Vec::new())
+    }
+
+    fn click(&mut self, content: &StripContent, text: &str) -> Option<StripAction> {
+        let pos = self.settled(content).find(text).expect(text).center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(content, vec![egui::Event::PointerMoved(pos)]);
+        self.frame(content, vec![button(true)]);
+        self.frame(content, vec![button(false)]).action
+    }
+}
+
+#[test]
+fn it_is_measured_before_it_is_shown_and_stays_inside_its_bounds() {
+    let mut screen = Screen::new(800.0);
+    let failed = open(RewriteState::Failed);
+    let first = screen.frame(&failed, Vec::new());
+    assert_eq!(first.bounds, None);
+    assert!(first.texts.is_empty());
+
+    let frame = screen.settled(&failed);
+    let bounds = frame.bounds.unwrap();
+    assert!(bounds.width() <= MAX_WIDTH + 0.5, "{bounds}");
+    assert_eq!(frame.texts.len(), 3);
+    for (text, rect) in frame.texts {
+        assert!(bounds.contains_rect(rect), "{text}");
+    }
+}
+
+#[test]
+fn the_buttons_open_fold_and_retry() {
+    let mut screen = Screen::new(800.0);
+    let folded = StripContent::Folded;
+    assert_eq!(
+        screen.click(&folded, "Formal · Casual"),
+        Some(StripAction::Open)
+    );
+    assert_eq!(
+        screen.click(&open(RewriteState::Waiting), "Fold"),
+        Some(StripAction::Fold)
+    );
+    let failed = open(RewriteState::Failed);
+    assert_eq!(screen.click(&failed, "Try again"), Some(StripAction::Retry));
+    let waiting = screen.settled(&open(RewriteState::Waiting));
+    assert_eq!(waiting.find("Try again"), None);
+}
+
+#[test]
+fn the_natural_note_folds_by_itself_and_can_be_opened_again() {
+    let note = "This sentence is already natural. No need to change it.";
+    let content = open(RewriteState::Natural);
+    let mut screen = Screen::new(800.0);
+    assert!(screen.settled(&content).find(note).is_some());
+    screen.now += NATURAL_TIME;
+    let frame = screen.settled(&content);
+    assert_eq!(frame.find(note), None);
+    assert!(frame.find("Formal · Casual").is_some());
+
+    screen.strip.opened();
+    assert!(screen.settled(&content).find(note).is_some());
+}
+
+#[test]
+fn it_is_measured_again_when_the_window_gets_narrower_or_wider() {
+    let mut screen = Screen::new(800.0);
+    screen.settled(&open(RewriteState::Waiting));
+    for width in [380.0, 300.0, 420.0, 800.0] {
+        screen.width = width;
+        assert_eq!(
+            screen
+                .frame(&open(RewriteState::Waiting), Vec::new())
+                .bounds,
+            None
+        );
+        let bounds = screen.settled(&open(RewriteState::Waiting)).bounds.unwrap();
+        let window = place(width).window;
+        assert!((bounds.max - (window.max - egui::Vec2::splat(MARGIN))).length() < 1.0);
+        assert!(window.contains_rect(bounds), "{width}: {bounds}");
+    }
+}
