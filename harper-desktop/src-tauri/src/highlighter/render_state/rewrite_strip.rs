@@ -6,7 +6,9 @@ use harper_llm::Rewrite;
 
 use super::super::fonts;
 use super::fix_all_card::progress_ring;
-use super::render_lint_card::{MUTED_TEXT_COLOR, TEXT_COLOR, dialog_button, hover_text};
+use super::render_lint_card::{
+    MUTED_TEXT_COLOR, TEXT_COLOR, dialog_button, dialog_button_width, hover_text,
+};
 use super::strip_place::{MARGIN, StripPlace};
 use crate::{
     rewrite_worker::{RewriteState, RewriteView},
@@ -23,6 +25,11 @@ const LINE_HEIGHT: f32 = 30.0;
 const MIN_HEIGHT: f32 = 130.0;
 /// How long the strip says that the sentence is already natural.
 const NATURAL_TIME: Duration = Duration::from_secs(3);
+/// How long the strip says that a sentence was not replaced.
+const NOT_REPLACED_TIME: Duration = Duration::from_secs(4);
+/// New versions cannot be used for this long, because a double click on the small button or a click
+/// meant for the versions before could hit them.
+const USE_DELAY: Duration = Duration::from_millis(500);
 
 const BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xea, 0xf4, 0xf5);
 const HOVER_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xd5, 0xe8, 0xea);
@@ -42,6 +49,8 @@ pub enum StripContent {
         /// Whether the text has other sentences, so that the strip must name its own.
         among_others: bool,
     },
+    /// The last click on "Use this" changed nothing.
+    NotReplaced,
 }
 
 /// The strip for the editor that was just read.
@@ -52,11 +61,13 @@ pub struct Strip {
     pub content: StripContent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StripAction {
     Open,
     Fold,
     Retry,
+    /// Puts this version in the place of the sentence.
+    Replace(String),
 }
 
 /// What the strip remembers between two frames.
@@ -65,6 +76,10 @@ pub struct StripState {
     shows_casual: bool,
     /// The natural sentence that is shown, and since when.
     natural: Option<(String, Instant)>,
+    /// The app in which a sentence was not replaced, and when.
+    not_replaced: Option<(String, Instant)>,
+    /// The versions that are shown, and since when.
+    versions: Option<(RewriteState, Instant)>,
     /// What was drawn last, with the greatest size it could have and its height.
     measured: Option<(StripContent, egui::Vec2, f32)>,
 }
@@ -89,12 +104,14 @@ impl StripState {
     pub fn render(
         &mut self,
         ui: &mut egui::Ui,
+        app_id: &str,
         place: &StripPlace,
         content: &StripContent,
         cards: &[egui::Rect],
         now: Instant,
     ) -> (Option<StripAction>, Option<egui::Rect>) {
         let content = self.after_natural(ui, content, now);
+        let content = self.after_not_replaced(ui, app_id, content, now);
         let folded = content == StripContent::Folded;
         let viewport = ui.ctx().content_rect();
         let width = width_at(place, viewport);
@@ -121,6 +138,13 @@ impl StripState {
             return (None, None);
         }
         let visible = folded || known.is_some();
+        let versions = match &content {
+            StripContent::Open { view, .. } if visible => Some(&view.state),
+            _ => None,
+        };
+        if self.versions.as_ref().map(|(state, _)| state) != versions {
+            self.versions = versions.map(|state| (state.clone(), now));
+        }
         let bounds = bounds.unwrap_or(egui::Rect::from_min_size(viewport.min, size));
 
         let drawn = egui::Area::new(egui::Id::new("harper-rewrite-strip"))
@@ -138,6 +162,19 @@ impl StripState {
                     (StripContent::Open { view, among_others }, _) => {
                         self.render_open(ui, view, *among_others, width, max_height)
                     }
+                    (StripContent::NotReplaced, _) => frame()
+                        .show(ui, |ui| {
+                            ui.set_width(width - 2.0 * PADDING - 2.0);
+                            line(ui, |ui| {
+                                status_text(
+                                    ui,
+                                    "Not replaced. Your text is unchanged. Did the text, the app or the input source change?",
+                                    FAILED_COLOR,
+                                );
+                                None
+                            })
+                        })
+                        .inner,
                     (_, Some(galley)) => render_pill(ui, size, galley),
                     (_, None) => None,
                 }
@@ -147,7 +184,40 @@ impl StripState {
             self.measured = Some((content, max_size, rect.height()));
             ui.ctx().request_repaint();
         }
-        (drawn.inner, visible.then_some(rect))
+        let too_soon = self
+            .versions
+            .as_ref()
+            .is_none_or(|(_, since)| now.saturating_duration_since(*since) < USE_DELAY);
+        let action = drawn
+            .inner
+            .filter(|action| !(too_soon && matches!(action, StripAction::Replace(_))));
+        (action, visible.then_some(rect))
+    }
+
+    /// Says for a moment that the sentence was not replaced, while the strip is open in that app.
+    fn after_not_replaced(
+        &self,
+        ui: &egui::Ui,
+        app_id: &str,
+        content: StripContent,
+        now: Instant,
+    ) -> StripContent {
+        if let Some((app, since)) = &self.not_replaced
+            && app == app_id
+            && content != StripContent::Folded
+        {
+            let left = NOT_REPLACED_TIME.saturating_sub(now.saturating_duration_since(*since));
+            if !left.is_zero() {
+                ui.ctx().request_repaint_after(left);
+                return StripContent::NotReplaced;
+            }
+        }
+        content
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub fn not_replaced(&mut self, app_id: String, now: Instant) {
+        self.not_replaced = Some((app_id, now));
     }
 
     /// Folds the strip some time after it said that the sentence is natural. A click on the button
@@ -224,7 +294,7 @@ impl StripState {
                         });
                     }
                     let used = ui.min_rect().height();
-                    egui::ScrollArea::vertical()
+                    let scrolled = egui::ScrollArea::vertical()
                         .id_salt((&view.sentence, self.shows_casual))
                         .max_height((max_height - used - 12.0).max(LINE_HEIGHT))
                         .show(ui, |ui| {
@@ -235,11 +305,15 @@ impl StripState {
                                     .line_height(Some(TEXT_LINE_HEIGHT))
                                     .color(TEXT_COLOR);
                                 ui.add(egui::Label::new(text).wrap().selectable(false));
+                                ui.add_space(8.0);
+                                let clicked = use_button(ui, &view.sentence, version);
                                 ui.add_space(4.0);
+                                clicked
                             } else {
-                                version_rows(ui, &versions);
+                                version_rows(ui, &view.sentence, &versions)
                             }
                         });
+                    action = action.take().or(scrolled.inner);
                     return;
                 }
                 RewriteState::Waiting => ("Thinking of a formal and a casual version…", ACCENT),
@@ -271,8 +345,7 @@ impl StripState {
                         progress_ring(ui);
                         ui.add_space(8.0);
                     }
-                    let text = egui::RichText::new(tr(status.0)).size(12.5).color(status.1);
-                    ui.add(egui::Label::new(text).wrap().selectable(false));
+                    status_text(ui, status.0, status.1);
                 });
                 clicked
             });
@@ -385,6 +458,13 @@ fn line(
     .inner
 }
 
+fn status_text(ui: &mut egui::Ui, text: &str, color: egui::Color32) {
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        let text = egui::RichText::new(tr(text)).size(12.5).color(color);
+        ui.add(egui::Label::new(text).wrap().selectable(false));
+    });
+}
+
 fn cut_off_label(ui: &mut egui::Ui, text: &str) {
     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
         let text = egui::RichText::new(text).size(11.5).color(MUTED_TEXT_COLOR);
@@ -408,7 +488,28 @@ fn outlined_button(ui: &mut egui::Ui, text: &str, hover: &str, pressed: bool) ->
     button.clicked()
 }
 
-fn version_rows(ui: &mut egui::Ui, versions: &[(&str, &Rewrite)]) {
+/// The button that puts `version` in the place of `sentence`. A press that began on another
+/// sentence or version is not a click on it.
+fn use_button(ui: &mut egui::Ui, sentence: &str, version: &Rewrite) -> Option<StripAction> {
+    let clicked = ui.push_id((sentence, &version.text), |ui| {
+        outlined_button(
+            ui,
+            tr("Use this"),
+            tr("Replace the sentence at the cursor with this version"),
+            false,
+        )
+    });
+    clicked
+        .inner
+        .then(|| StripAction::Replace(version.text.clone()))
+}
+
+fn version_rows(
+    ui: &mut egui::Ui,
+    sentence: &str,
+    versions: &[(&str, &Rewrite)],
+) -> Option<StripAction> {
+    let mut action = None;
     let names: Vec<_> = versions
         .iter()
         .map(|(name, _)| {
@@ -417,6 +518,7 @@ fn version_rows(ui: &mut egui::Ui, versions: &[(&str, &Rewrite)]) {
         })
         .collect();
     let name_width = names.iter().map(|name| name.size().x).fold(0.0, f32::max) + 10.0;
+    let button_width = dialog_button_width(ui, tr("Use this"));
     for (index, ((_, version), name)) in versions.iter().zip(names).enumerate() {
         let width = ui.available_width();
         let layout = |text: &str, size, color, line_height| {
@@ -425,14 +527,14 @@ fn version_rows(ui: &mut egui::Ui, versions: &[(&str, &Rewrite)]) {
                 ..egui::TextFormat::simple(egui::FontId::proportional(size), color)
             };
             let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
-            job.wrap.max_width = width - name_width;
+            job.wrap.max_width = width - name_width - button_width - 8.0;
             ui.painter().layout_job(job)
         };
         let text = layout(&version.text, 13.0, TEXT_COLOR, Some(TEXT_LINE_HEIGHT));
         let note =
             (!version.note.is_empty()).then(|| layout(&version.note, 11.5, MUTED_TEXT_COLOR, None));
         let note_height = note.as_ref().map_or(0.0, |note| note.size().y + 2.0);
-        let height = text.size().y + note_height + 14.0;
+        let height = (text.size().y + note_height + 14.0).max(LINE_HEIGHT + 8.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
         let painter = ui.painter();
         if index > 0 {
@@ -447,7 +549,15 @@ fn version_rows(ui: &mut egui::Ui, versions: &[(&str, &Rewrite)]) {
         if let Some(note) = note {
             painter.galley(egui::pos2(left, note_top), note, MUTED_TEXT_COLOR);
         }
+        let button = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - button_width / 2.0, rect.center().y),
+            egui::vec2(button_width, LINE_HEIGHT),
+        );
+        let builder = egui::UiBuilder::new().max_rect(button);
+        let clicked = use_button(&mut ui.new_child(builder), sentence, version);
+        action = action.or(clicked);
     }
+    action
 }
 
 #[cfg(test)]

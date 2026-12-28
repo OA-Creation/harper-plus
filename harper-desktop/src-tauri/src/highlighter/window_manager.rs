@@ -355,6 +355,7 @@ impl WindowManagerApp {
             return false;
         }
         self.strip_read = Instant::now();
+        let writer = self.os_broker.take_sentence_writer();
         let screens: Vec<_> = self.windows.iter().map(Window::screen_rect).collect();
         let found = cursor
             .map(|cursor| {
@@ -371,7 +372,7 @@ impl WindowManagerApp {
             place,
             content,
         });
-        self.render_state.set_strip(strip)
+        self.render_state.set_strip(strip, writer)
     }
 
     fn request_redraws(&self) {
@@ -420,7 +421,7 @@ impl WindowManagerApp {
         // Empty geometry also closes the popup. Do not resurrect an old selection or stale
         // highlights if the first accessibility read after restoring visibility fails.
         self.render_state.set_lints(Vec::new());
-        self.render_state.set_strip(None);
+        self.render_state.set_strip(None, None);
         self.hovered_lint = None;
         for window in &self.windows {
             // Restore visibility even if orderOut previously marked the window occluded. Waiting
@@ -437,7 +438,7 @@ impl WindowManagerApp {
     fn refresh_config(&mut self) {
         if (self.refresh_config)() {
             self.render_state.set_lints(Vec::new());
-            self.render_state.set_strip(None);
+            self.render_state.set_strip(None, None);
             self.hovered_lint = None;
             self.next_os_poll = Instant::now();
             self.request_redraws();
@@ -525,10 +526,18 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
         }
 
         #[cfg(target_os = "macos")]
-        if let Err(error) = crate::mac_broker::poll_write(!self.overlays_hidden) {
-            eprintln!("Unable to apply suggestion: {error}");
-            self.render_state.warn_about_write();
-            self.request_redraws();
+        {
+            use crate::mac_broker::{may_have_written, next_write, poll_write};
+            let result = poll_write(!self.overlays_hidden);
+            if let Err(error) = &result {
+                eprintln!("Unable to apply suggestion: {error}");
+            }
+            if result.is_err() || next_write().is_none() {
+                let outcome = result.map_err(|_| may_have_written());
+                if self.render_state.write_ended(outcome, Instant::now()) {
+                    self.request_redraws();
+                }
+            }
         }
 
         if Instant::now() >= self.next_os_poll {
@@ -986,7 +995,7 @@ mod tests {
         // Without room for the open strip, nothing may be asked for.
         put(Rect::new(300.0, 300.0, 700.0, 150.0));
         app.read_rect_updates();
-        assert!(!app.render_state.set_strip(None), "it has no room");
+        assert!(!app.render_state.set_strip(None, None), "it has no room");
         put(wider);
         assert!(in_corner(&mut app, wider));
 
@@ -1000,6 +1009,9 @@ mod tests {
         assert!(in_corner(&mut app, wider));
         broker.hidden.set(true);
         app.update_overlay_visibility().unwrap();
-        assert!(!app.render_state.set_strip(None), "it is already gone");
+        assert!(
+            !app.render_state.set_strip(None, None),
+            "it is already gone"
+        );
     }
 }

@@ -380,6 +380,10 @@ fn paint_button(
     );
 }
 
+pub fn dialog_button_width(ui: &egui::Ui, text: &str) -> f32 {
+    single_line_galley(ui, text, 13.0, f32::INFINITY).size().x + 28.0
+}
+
 /// A larger button for the two choices below a list.
 pub fn dialog_button(
     ui: &mut egui::Ui,
@@ -387,7 +391,7 @@ pub fn dialog_button(
     hover: &str,
     colors: (egui::Color32, egui::Color32),
 ) -> egui::Response {
-    let width = single_line_galley(ui, text, 13.0, f32::INFINITY).size().x + 28.0;
+    let width = dialog_button_width(ui, text);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
     paint_button(ui, rect, &response, text, colors);
 

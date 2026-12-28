@@ -25,6 +25,9 @@ pub fn mark_written(written: bool) {
 }
 
 /// Whether the last scheduled write may have changed the text, also when it failed.
+///
+/// Of several edits in one write, only the last one counts: undoing it clears the mark although the
+/// earlier edits are in the text. So do not use it for "Fix all".
 pub fn may_have_written() -> bool {
     WRITTEN.get()
 }
