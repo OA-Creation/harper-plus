@@ -271,17 +271,18 @@ struct KeptCheck {
 }
 
 impl KeptCheck {
-    /// An unfinished sentence that changes is asked anew, so its request is not worth keeping.
     fn new(mut old: CurrentText) -> Option<Self> {
         old.receive();
-        let check = old.check.take().filter(|check| !check.with_unfinished)?;
+        let check = old.check.take()?;
         check.replaced.store(true, Ordering::SeqCst);
         let asked = old.latest?.asked;
         Some(Self { check, asked })
     }
 
-    fn is_useful(&self, text: &str) -> bool {
-        self.check.is_running() && self.asked.iter().any(|sentence| text.contains(sentence))
+    fn is_useful(&self, sentences: &[Sentence]) -> bool {
+        sentences
+            .iter()
+            .any(|sentence| self.asked.contains(&sentence.text))
     }
 }
 
@@ -356,13 +357,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             .is_none_or(|current| current.text != request.text)
         {
             let old = self.current.take();
-            self.kept = self
-                .kept
-                .take()
-                .filter(|kept| kept.check.is_running())
-                .or_else(|| old.and_then(KeptCheck::new))
-                .filter(|kept| kept.is_useful(request.text));
-            self.current = Some(CurrentText {
+            let current = self.current.insert(CurrentText {
                 text: request.text.to_owned(),
                 sentences: OnceCell::new(),
                 since: Instant::now(),
@@ -370,6 +365,14 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 check: None,
                 latest: None,
             });
+            self.kept = self
+                .kept
+                .take()
+                .filter(|kept| kept.check.is_running())
+                .or_else(|| old.and_then(KeptCheck::new))
+                .filter(|kept| {
+                    kept.check.is_running() && kept.is_useful(current.sentences(&self.config))
+                });
         }
         let current = self.current.as_mut().expect("current text was just set");
 

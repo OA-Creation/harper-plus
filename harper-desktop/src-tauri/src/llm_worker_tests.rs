@@ -988,7 +988,14 @@ fn a_replaced_text_sends_no_other_batch() {
 
 #[test]
 fn a_request_without_a_sentence_of_the_new_text_is_aborted() {
-    for new_text in ["Yesterday we go to the offices.", "", TODAY] {
+    for new_text in [
+        "Yesterday we go to the offices.",
+        // The sentence is longer now, although its old text is still there.
+        "But Yesterday we go to the office.",
+        "We had lunch Yesterday we go to the office.",
+        "",
+        TODAY,
+    ] {
         let transport = FakeTransport::slow();
         let mut worker = transport.worker();
         start_request(&mut worker, &transport, YESTERDAY);
@@ -1130,19 +1137,49 @@ fn a_failure_of_a_kept_check_does_not_stop_the_new_text() {
     assert_eq!(transport.requests(), 2);
 }
 
-#[test]
-fn a_request_for_an_unfinished_sentence_is_aborted_when_it_changes() {
-    let transport = FakeTransport::slow();
-    let mut worker = transport.worker();
-    poll(&mut worker, UNFINISHED);
+/// Lets a check of the unfinished last sentence of `text` send its request.
+fn start_unfinished(
+    worker: &mut LlmWorker<FakeTransport>,
+    transport: &FakeTransport,
+    text: &str,
+    requests: usize,
+) {
+    poll(worker, text);
     wait_until("the request starts", || {
         worker.current.as_mut().unwrap().since -= UNFINISHED_DEBOUNCE;
-        poll(&mut worker, UNFINISHED);
-        transport.requests() == 1
+        poll(worker, text);
+        transport.requests() == requests
     });
-    poll(&mut worker, &format!("{UNFINISHED} today"));
-    assert!(worker.kept.is_none());
-    wait_until("the request is aborted", || {
-        transport.aborted.load(Ordering::SeqCst) == 1
-    });
+}
+
+#[test]
+fn a_request_for_an_unfinished_sentence_is_aborted_when_it_changes() {
+    for more in [" today", "."] {
+        let transport = FakeTransport::slow();
+        let mut worker = transport.worker();
+        start_unfinished(&mut worker, &transport, UNFINISHED, 1);
+        poll(&mut worker, &format!("{UNFINISHED}{more}"));
+        assert!(worker.kept.is_none());
+        wait_until("the request is aborted", || {
+            transport.aborted.load(Ordering::SeqCst) == 1
+        });
+    }
+}
+
+#[test]
+fn a_request_for_an_unfinished_sentence_goes_on_while_it_stays_the_same() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(200),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    // One word is too short for a check of its own.
+    start_unfinished(&mut worker, &transport, &format!("Hello. {UNFINISHED}"), 1);
+    // The sentence before it changes, and a space follows.
+    let text = format!("Hi. {UNFINISHED} ");
+    poll(&mut worker, &text);
+    assert!(worker.kept.is_some());
+    assert_eq!(finish(&mut worker, &text).len(), 1);
+    assert_eq!(transport.requests(), 1);
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
 }
