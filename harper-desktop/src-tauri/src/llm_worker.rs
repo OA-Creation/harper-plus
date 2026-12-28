@@ -33,6 +33,7 @@ use tokio::{
 use crate::ai_services::{
     AiServices, AiSource, GatedTransport, ServiceTransport, Stop, check_missing,
 };
+use crate::ai_status::AiServiceState;
 use crate::config::AiServiceEntry;
 use crate::rewrite_worker::{RewriteView, RewriteWorker};
 
@@ -527,6 +528,25 @@ impl<T: ServiceTransport> LlmWorker<T> {
         let (_, service) =
             sentences.find(|(span, _)| span.start <= ai.span.start && ai.span.start < span.end)?;
         self.services.as_ref()?.source(*service)
+    }
+
+    /// What is known about the `services`, to report to the main process. Nothing is while the
+    /// worker has not seen these settings, because an old failure can be repaired by now.
+    pub fn service_states(
+        &self,
+        services: &[AiServiceEntry],
+        key_changes: u64,
+    ) -> Vec<AiServiceState> {
+        let is_current = |inputs: &CheckerInputs| inputs.services == services;
+        match &self.services {
+            Some(known)
+                if self.inputs.as_ref().is_some_and(is_current)
+                    && self.key_changes == key_changes =>
+            {
+                known.states()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// What to show about the other versions of the sentence at `cursor`, a character offset in the

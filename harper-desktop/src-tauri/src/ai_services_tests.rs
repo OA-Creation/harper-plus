@@ -273,8 +273,8 @@ async fn a_local_service_is_hurried_only_with_another_one_behind_it() {
 #[tokio::test]
 async fn loading_a_model_sends_no_user_text_and_its_end_is_always_noted() {
     for (mode, stops, problem) in [
-        (Mode::Slow, false, Failure::Timeout),
-        (Mode::SlowToLoad, true, Failure::Server),
+        (Mode::Slow, false, None),
+        (Mode::SlowToLoad, true, Some(Failure::Server)),
     ] {
         let server = Server::new(mode);
         let entries = [server.entry(true), server.entry(false)];
@@ -285,9 +285,9 @@ async fn loading_a_model_sends_no_user_text_and_its_end_is_always_noted() {
             services.stop_loads();
         }
         wait_for("the load ends", || {
-            let route = lock(&services.route);
-            route.problem(0) == Some(problem)
-                && (stops || route.next(None, Instant::now()) == Some(0))
+            let trouble = services.states().remove(0).trouble;
+            trouble.map(|trouble| trouble.failure) == problem
+                && services.next(None) == Some(usize::from(stops))
         })
         .await;
         assert!(server.sentences().is_empty());
@@ -539,8 +539,8 @@ async fn a_rewrite_goes_to_the_next_service_when_the_first_one_fails() {
         assert_eq!(local.sentences().len(), usize::from(gets_text), "{mode:?}");
         assert_eq!(cloud.sentences().len(), usize::from(goes_on), "{mode:?}");
         assert_eq!(rewriter.cached(WALK).is_some(), result.is_ok(), "{mode:?}");
-        let last = lock(&services.route).last_answer();
-        assert_eq!(last, Some(usize::from(goes_on)), "{mode:?}");
+        let last = lock(&services.route).last_answer().unwrap().0;
+        assert_eq!(last, usize::from(goes_on), "{mode:?}");
         if mode == Mode::Slow {
             wait_for("the model is loaded", || local.loads() == 1).await;
         }
@@ -574,6 +574,26 @@ async fn a_rewrite_waits_for_a_service_that_is_ready_soon() {
     let result = rewrite_sentence(&mut rewriter, WALK).await;
     assert_eq!(result, Err(Stop::Interrupted));
     assert!(lock(&local.requests).is_empty() && lock(&cloud.requests).is_empty());
+}
+
+#[tokio::test]
+async fn the_states_say_who_answered_and_what_is_wrong_without_any_text() {
+    let (local, cloud) = (Server::new(Mode::Status(402)), Server::new(Mode::Works));
+    let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    let start = milliseconds(std::time::SystemTime::now());
+    check(&mut checker, WALK, || true).await.unwrap();
+    let states = services.states();
+    let trouble = states[0].trouble.as_ref().unwrap();
+    assert_eq!(trouble.failure, Failure::Balance);
+    assert!(trouble.at >= start && states[1].answered_at.unwrap() >= start);
+    assert_eq!((states[0].answered_at, &states[1].trouble), (None, &None));
+    assert_eq!(
+        (&states[0].id, &states[1].id),
+        (&local.address, &cloud.address)
+    );
+    assert!(!serde_json::to_string(&states).unwrap().contains(WALK));
+    // The same states again are no news.
+    assert_eq!(services.states(), states);
 }
 
 #[tokio::test]
@@ -785,6 +805,16 @@ fn a_new_key_is_used_at_once() {
     use_worker(&mut worker, WALK, &both, 0, |worker| worker.failed(WALK));
     assert_eq!(cloud.sentences(), [[WALK]]);
     cloud.set(Mode::Works);
+    // After any change of the settings, the old troubles say nothing.
+    let troubles = |services: &[AiServiceEntry], key_changes| {
+        let states = worker.service_states(services, key_changes);
+        states
+            .iter()
+            .filter(|state| state.trouble.is_some())
+            .count()
+    };
+    assert_eq!(troubles(&both, 0), 2);
+    assert_eq!((troubles(&both, 1), troubles(&both[..1], 0)), (0, 0));
     // Without a new key, the next text waits for the local service.
     let start = Instant::now();
     use_worker(&mut worker, LUNCH, &both, 0, |_| {

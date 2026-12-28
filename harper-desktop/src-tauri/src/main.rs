@@ -50,6 +50,7 @@ mod ai_model_commands;
 mod ai_route;
 mod ai_service_commands;
 mod ai_services;
+mod ai_status;
 mod app_restart;
 mod args;
 pub mod color;
@@ -204,6 +205,7 @@ pub fn run_tauri() {
         .manage(desktop_updater::DesktopUpdater::default())
         .manage(RwLock::new(broker))
         .manage(async_runtime)
+        .manage(ai_status::AiStatus::default())
         .plugin(launch_at_login::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_os::init())
@@ -636,16 +638,33 @@ pub fn run_highlighter(has_parent: bool) {
         }
     };
 
+    let mut reported_states = None;
     let refresh_config = move || {
         if !has_parent {
             return false;
         }
 
-        match fetch_highlighter_config(
+        // Not in the `match`: it would keep the client locked for the report below.
+        let fetched = fetch_highlighter_config(
             &mut refresh_client.lock().expect("IPC client lock poisoned"),
             &refresh_runtime,
-        ) {
+        );
+        match fetched {
             Ok(config) => {
+                let states = refresh_llm_worker
+                    .borrow()
+                    .service_states(&config.ai_services_in_use(), config.ai_key_changes);
+                if reported_states.as_ref() != Some(&states) {
+                    reported_states = Some(states.clone());
+                    if let Err(error) = refresh_runtime.block_on(
+                        refresh_client
+                            .lock()
+                            .expect("IPC client lock poisoned")
+                            .report_ai_services(states),
+                    ) {
+                        eprintln!("failed to report the AI services: {error}");
+                    }
+                }
                 let switched =
                     config.rewrites.is_shown() != refresh_snapshot.borrow().rewrites.is_shown();
                 if switched {

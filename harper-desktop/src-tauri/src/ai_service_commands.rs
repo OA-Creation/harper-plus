@@ -8,7 +8,7 @@ use harper_ai_client::{
     AiClient, ApiKey, Failure, KeyStore, Provider, Service, StoreError, is_level,
 };
 use std::{sync::Arc, time::Duration};
-use tauri::State;
+use tauri::{AppHandle, Runtime, State};
 use tokio::sync::Mutex;
 
 /// Ports that model servers commonly use. The user can enter any other address.
@@ -55,12 +55,14 @@ pub async fn get_ai_services(
 /// keychain may wait for the user, and turning something off must not. A service without its key
 /// gets no text.
 #[tauri::command]
-pub async fn set_ai_services(
+pub async fn set_ai_services<R: Runtime>(
     enabled: bool,
     services: Vec<AiServiceEntry>,
     config: State<'_, Arc<Mutex<Config>>>,
+    app: AppHandle<R>,
 ) -> Result<AiServicesView, String> {
     let view = save_services(&mut *config.lock().await, enabled, services).await?;
+    crate::tray::refresh_tray_menu(&app);
     // The highlighter must stop using a service that is now off.
     #[cfg(target_os = "macos")]
     crate::mac_broker::notifications::post_settings_changed();

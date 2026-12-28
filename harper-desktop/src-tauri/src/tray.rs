@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -6,13 +6,15 @@ use tauri::tray::TrayIconBuilder;
 use tokio::time::sleep;
 use tracing::error;
 
-use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder};
+use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::runtime::Runtime as AsyncRuntime;
 use tokio::sync::Mutex;
 
+use crate::ai_status::AiStatus;
 use crate::config::Config;
 use crate::highlighter_service::HighlighterService;
+use crate::llm_worker::lock;
 use crate::ui_language::UiLanguage;
 use crate::ui_text::tr_in;
 use crate::windows::{open_issue_report, show_editor_window, show_settings_window};
@@ -21,19 +23,24 @@ const TRAY_ID: &str = "main";
 const REWRITES_ID: &str = "show-rewrites";
 
 /// Defines the layout of the tray menu.
-fn tray_menu<R: Runtime, M: Manager<R>>(
-    manager: &M,
-    language: UiLanguage,
-    shows_rewrites: bool,
-) -> tauri::Result<Menu<R>> {
+fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M, state: &MenuState) -> tauri::Result<Menu<R>> {
+    let language = state.language;
     let rewrites = CheckMenuItemBuilder::with_id(
         REWRITES_ID,
         tr_in(language, "Show Formal and Casual Versions"),
     )
-    .checked(shows_rewrites)
+    .checked(state.shows_rewrites)
     .build(manager)?;
-    MenuBuilder::new(manager)
-        .text("toggle-service", tr_in(language, "Toggle Service"))
+    let mut menu = MenuBuilder::new(manager);
+    for line in &state.ai_lines {
+        // Only information. A `&` would mark a shortcut.
+        let item = MenuItemBuilder::new(line.replace('&', "&&")).enabled(false);
+        menu = menu.item(&item.build(manager)?);
+    }
+    if !state.ai_lines.is_empty() {
+        menu = menu.separator();
+    }
+    menu.text("toggle-service", tr_in(language, "Toggle Service"))
         .item(&rewrites)
         .text("open-editor", tr_in(language, "Open Editor"))
         .text("settings", tr_in(language, "Settings"))
@@ -42,14 +49,54 @@ fn tray_menu<R: Runtime, M: Manager<R>>(
         .build()
 }
 
-pub fn update_tray_menu<R: Runtime>(
-    app: &AppHandle<R>,
+/// What the menu shows, apart from its fixed parts.
+#[derive(PartialEq)]
+struct MenuState {
     language: UiLanguage,
     shows_rewrites: bool,
-) -> tauri::Result<()> {
-    match app.tray_by_id(TRAY_ID) {
-        Some(tray) => tray.set_menu(Some(tray_menu(app, language, shows_rewrites)?)),
-        None => Ok(()),
+    ai_lines: Vec<String>,
+}
+
+impl MenuState {
+    fn new<R: Runtime>(app: &AppHandle<R>, config: &Config) -> Self {
+        Self {
+            language: config.ui_language,
+            shows_rewrites: config.rewrites.is_shown(),
+            ai_lines: app.state::<AiStatus>().menu_lines(config),
+        }
+    }
+}
+
+/// What the menu showed when it was last changed without an error.
+struct ShownMenu(StdMutex<Option<MenuState>>);
+
+/// Call it on the main thread, because a menu waits for it.
+fn update_tray_menu<R: Runtime>(app: &AppHandle<R>, config: &Config) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let state = MenuState::new(app, config);
+    let shown = app.state::<ShownMenu>();
+    if lock(&shown.0).as_ref() == Some(&state) {
+        return Ok(());
+    }
+    // An error leaves nothing here, so the next update tries again.
+    lock(&shown.0).take();
+    tray.set_menu(Some(tray_menu(app, &state)?))?;
+    *lock(&shown.0) = Some(state);
+    Ok(())
+}
+
+/// Shows changed settings and reports in the menu. Does not wait for it.
+pub fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) {
+    let menu_app = app.clone();
+    let result = app.run_on_main_thread(move || {
+        let config: State<Arc<Mutex<Config>>> = menu_app.state();
+        let _ = update_tray_menu(&menu_app, &config.blocking_lock())
+            .inspect_err(|error| error!("Could not update the menu: {error}"));
+    });
+    if let Err(error) = result {
+        error!("Could not update the menu: {error}");
     }
 }
 
@@ -62,7 +109,8 @@ fn toggle_rewrites(app: &AppHandle) {
         error!("Could not save the menu switch: {error}");
     }
     // The menu has already moved the tick, also when saving failed.
-    let _ = update_tray_menu(app, config.ui_language, config.rewrites.is_shown())
+    lock(&app.state::<ShownMenu>().0).take();
+    let _ = update_tray_menu(app, &config)
         .inspect_err(|err| error!("Could not update the menu: {err}"));
     drop(config);
     #[cfg(target_os = "macos")]
@@ -75,10 +123,9 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
 
     let initial_is_running = highlighter_service.is_running();
     let config: State<Arc<Mutex<Config>>> = app.state();
-    let menu = {
-        let config = config.blocking_lock();
-        tray_menu(app, config.ui_language, config.rewrites.is_shown())?
-    };
+    let state = MenuState::new(app, &config.blocking_lock());
+    let menu = tray_menu(app, &state)?;
+    app.manage(ShownMenu(StdMutex::new(Some(state))));
 
     let tray_icon = TrayIconBuilder::with_id(TRAY_ID)
         .icon(menu_bar_icon(initial_is_running)?)

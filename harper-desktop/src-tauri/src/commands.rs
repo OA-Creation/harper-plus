@@ -464,9 +464,10 @@ async fn get_ai_settings(config: State<'_, Arc<Mutex<Config>>>) -> Result<AiSett
 }
 
 #[tauri::command]
-async fn set_ai_settings(
+async fn set_ai_settings<R: Runtime>(
     mut ai_settings: AiSettings,
     config: State<'_, Arc<Mutex<Config>>>,
+    app: tauri::AppHandle<R>,
 ) -> Result<(), String> {
     ai_settings.service_address = ai_settings.service_address.trim().to_owned();
     ai_settings.model = ai_settings.model.trim().to_owned();
@@ -486,6 +487,7 @@ async fn set_ai_settings(
         config.ai_choices = previous_choices;
         return Err(error.to_string());
     }
+    crate::tray::refresh_tray_menu(&app);
     #[cfg(target_os = "macos")]
     crate::mac_broker::notifications::post_settings_changed();
     Ok(())
@@ -623,12 +625,7 @@ async fn set_ui_language<R: Runtime>(
         config.ui_language = previous;
         return Err(error.to_string());
     }
-    let shows_rewrites = config.rewrites.is_shown();
-    // The menu may wait for the main thread, which can be waiting for the settings.
-    drop(config);
-    if let Err(error) = crate::tray::update_tray_menu(&app, ui_language, shows_rewrites) {
-        tracing::error!("Could not change the language of the menu: {error}");
-    }
+    crate::tray::refresh_tray_menu(&app);
     Ok(())
 }
 

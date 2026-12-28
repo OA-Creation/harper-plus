@@ -4,7 +4,7 @@
 //! each result, and load a model when [`AiRoute::failed`] asks for it.
 
 use harper_ai_client::Failure;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A local service gets this long when another service can answer instead.
 pub const ANSWER_LIMIT: Duration = if cfg!(test) {
@@ -32,7 +32,8 @@ enum Pause {
 struct ServiceState {
     local: bool,
     pause: Option<Pause>,
-    problem: Option<Failure>,
+    /// Why it failed last, until it answers again.
+    problem: Option<(Failure, SystemTime)>,
     unreadable: u32,
     /// When its model was loaded because it was too slow, if it has neither answered nor paused
     /// since.
@@ -74,7 +75,7 @@ pub struct Load {
 #[derive(Debug)]
 pub struct AiRoute {
     services: Vec<ServiceState>,
-    last_answer: Option<usize>,
+    last_answer: Option<(usize, SystemTime)>,
     loads: u64,
 }
 
@@ -136,7 +137,7 @@ impl AiRoute {
             local: self.services[service].local,
             ..ServiceState::default()
         };
-        self.last_answer = Some(service);
+        self.last_answer = Some((service, SystemTime::now()));
     }
 
     /// Notes a failure. `limited_for` is how long the service refuses requests, if it said so.
@@ -151,7 +152,7 @@ impl AiRoute {
     ) -> Option<Load> {
         let can_load = self.answer_limit(service).is_some();
         let state = &mut self.services[service];
-        state.problem = Some(failure);
+        state.problem = Some((failure, SystemTime::now()));
         if failure == Failure::Response && state.unreadable + 1 < MAX_UNREADABLE {
             state.unreadable += 1;
             state.pause = None;
@@ -205,7 +206,7 @@ impl AiRoute {
                 state.loaded = Some(now);
             }
             Err(failure) => {
-                state.problem = Some(failure);
+                state.problem = Some((failure, SystemTime::now()));
                 let wait = match failure {
                     Failure::Timeout | Failure::Response => LATER,
                     _ => wait(failure, limited_for),
@@ -225,15 +226,15 @@ impl AiRoute {
         }
     }
 
-    /// Why the service failed last, until it answers again.
-    #[cfg_attr(not(test), expect(dead_code, reason = "it is not shown yet"))]
-    pub fn problem(&self, service: usize) -> Option<Failure> {
-        self.services[service].problem
+    /// Why another service is used instead of this one, and since when. It lasts until the service
+    /// answers, or until its model is loaded or the user asks to try again.
+    pub fn trouble(&self, service: usize) -> Option<(Failure, SystemTime)> {
+        let state = &self.services[service];
+        state.problem.filter(|_| state.pause.is_some())
     }
 
-    /// The service that gave the last answer.
-    #[cfg_attr(not(test), expect(dead_code, reason = "it is not shown yet"))]
-    pub fn last_answer(&self) -> Option<usize> {
+    /// The service that gave the last answer, and when.
+    pub fn last_answer(&self) -> Option<(usize, SystemTime)> {
         self.last_answer
     }
 }
@@ -247,6 +248,10 @@ mod tests {
 
     fn after(start: Instant, seconds: u64) -> Instant {
         start + Duration::from_secs(seconds)
+    }
+
+    fn trouble(route: &AiRoute, service: usize) -> Option<Failure> {
+        route.trouble(service).map(|(failure, _)| failure)
     }
 
     /// Fails a service without expecting it to load a model.
@@ -281,7 +286,7 @@ mod tests {
             let now = Instant::now();
             let mut route = AiRoute::new([true, false]);
             fail(&mut route, LOCAL, failure, now);
-            assert_eq!(route.problem(LOCAL), Some(failure));
+            assert_eq!(trouble(&route, LOCAL), Some(failure));
             assert_eq!(route.next(Some(LOCAL), now), Some(CLOUD));
             let before = after(now, seconds - 1);
             assert_eq!(route.next(None, before), Some(CLOUD), "{failure:?}");
@@ -311,12 +316,14 @@ mod tests {
         fail(&mut route, LOCAL, Failure::Timeout, now);
         assert_eq!(route.next(None, after(now, 9999)), Some(CLOUD));
         route.answered(CLOUD);
+        assert_eq!(trouble(&route, LOCAL), Some(Failure::Timeout));
 
         route.loaded(load, Ok(()), None, now);
+        assert_eq!(trouble(&route, LOCAL), None);
         assert_eq!(route.next(None, now), Some(LOCAL));
         route.answered(LOCAL);
-        assert_eq!(route.last_answer(), Some(LOCAL));
-        assert_eq!(route.problem(LOCAL), None);
+        assert_eq!(route.last_answer().unwrap().0, LOCAL);
+        assert_eq!(trouble(&route, LOCAL), None);
         time_out(&mut route, now);
     }
 
@@ -407,6 +414,7 @@ mod tests {
         let mut route = AiRoute::new([true, false]);
         for _ in 0..2 {
             fail(&mut route, LOCAL, Failure::Response, now);
+            assert_eq!(trouble(&route, LOCAL), None);
             assert_eq!(route.next(Some(LOCAL), now), Some(CLOUD));
             assert_eq!(route.next(None, now), Some(LOCAL));
         }
@@ -454,6 +462,8 @@ mod tests {
         fail(&mut route, 0, Failure::Credentials, now);
         assert!(route.failed(1, Failure::Timeout, None, now).is_some());
         route.retry_now();
+        assert_eq!(trouble(&route, 0), None);
+        assert_eq!(trouble(&route, 1), Some(Failure::Timeout));
         assert_eq!(route.next(None, now), Some(0));
         assert_eq!(route.next(Some(0), now), Some(2));
     }

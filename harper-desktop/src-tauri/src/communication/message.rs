@@ -1,3 +1,4 @@
+use crate::ai_status::AiServiceState;
 use crate::config::{
     AiServiceEntry, AiSettings, Config, InstalledWeirpack, Integration, RewriteSettings,
 };
@@ -22,6 +23,7 @@ pub enum Request {
     GetUiLanguage,
     GetRewriteSettings,
     SetRewritesOpen { bundle_id: String, open: bool },
+    ReportAiServices { states: Vec<AiServiceState> },
     ResolveIntegration { bundle_id: String },
     SetLintConfig { config: FlatConfig },
     IgnoreLint { ignored_lints: IgnoredLints },
