@@ -356,14 +356,6 @@ export class Client {
 		return await invoke<Integration[]>('get_integrations');
 	}
 
-	static async getAiSettings(): Promise<AiSettings> {
-		return await invoke<AiSettings>('get_ai_settings');
-	}
-
-	static async setAiSettings(settings: AiSettings): Promise<void> {
-		await invoke('set_ai_settings', { aiSettings: settings });
-	}
-
 	static async getAiServices(): Promise<AiServices> {
 		return await invoke<AiServices>('get_ai_services');
 	}
@@ -425,10 +417,6 @@ export class Client {
 	/** Checks one sample sentence, never the user's own text. */
 	static async testAiModel(service: AiService, choice: AiChoice): Promise<AiTestResult> {
 		return await invoke<AiTestResult>('test_ai_model', { ...serviceArgs(service), ...choice });
-	}
-
-	static async checkAiModel(): Promise<'offered' | 'unlisted'> {
-		return await invoke<'offered' | 'unlisted'>('check_ai_model');
 	}
 
 	static async getAutoEnableNewApps(): Promise<boolean> {

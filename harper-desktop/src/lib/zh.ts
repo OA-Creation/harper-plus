@@ -316,28 +316,14 @@ export const zh: Record<string, string> = {
 	// AI checking
 	'Check grammar with AI': '用 AI 检查语法',
 	'AI checking': 'AI 检查',
-	'Harper sends sentences to this service only while you use a selected input source.':
-		'只在你勾选的输入法下，把句子发给下面选的服务。',
-	Service: '服务',
 	'Key saved': '密钥已保存',
 	'No key': '未填密钥',
 	'Runs on this Mac': '在这台 Mac 上运行',
-	Custom: '自定义',
-	'A relay or your own server': '中转站或自己的服务',
-	'Harper still uses {current}. It switches to {name} after you add a key and choose a model.':
-		'现在仍用 {current}。{name} 填好密钥、选好模型后才切换。',
-	'Harper still uses {current}. It switches after you choose a model.':
-		'现在仍用 {current}。选好模型后才切换。',
-	'Harper still uses {current}. It switches after you add an address and a key, and choose a model.':
-		'现在仍用 {current}。填好地址和密钥、选好模型后才切换。',
-	'No key is saved. Harper uses only its own rules on this Mac.':
-		'没有密钥。现在只用 Harper 自带的规则检查。',
 	'API type': '接口',
 	'OpenAI-compatible': 'OpenAI 兼容',
 	'Anthropic-compatible': 'Anthropic 兼容',
 	Address: '地址',
 	'API key': '密钥',
-	'No key needed': '不用密钥',
 	Saved: '已保存',
 	Replace: '更换',
 	Delete: '删除',
@@ -362,10 +348,6 @@ export const zh: Record<string, string> = {
 	Refresh: '重新获取',
 	'This service does not list its models. Enter a model name.':
 		'这个服务不提供模型列表。请填写模型名。',
-	'Harper could not find {name}. Open it, then click Refresh.':
-		'没找到 {name}。请先打开它，再点“重新获取”。',
-	'{name} has no models yet. Download one, then click Refresh.':
-		'{name} 里还没有模型。请先下载一个，再点“重新获取”。',
 	'Your model has not changed.': '仍在用上面这个模型。',
 	'The service does not list {model}. It may have a new name, or it may be gone. Keep it or choose another.':
 		'服务的列表里没有 {model}，可能已改名或下线。你可以继续用，也可以另选。',

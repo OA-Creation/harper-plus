@@ -4,12 +4,12 @@ import type { AiService, AiServiceEntry } from '$lib/client';
 export interface AiPreset extends AiService {
 	id: string;
 	name: string;
-	/** Where to get a key. A service on this computer needs none. */
-	keyPage?: string;
+	/** Where to get a key. */
+	keyPage: string;
 }
 
 /** The services of other companies. */
-export const CLOUD_PRESETS: (AiPreset & { keyPage: string })[] = [
+export const CLOUD_PRESETS: AiPreset[] = [
 	{
 		id: 'anthropic',
 		name: 'Anthropic',
@@ -33,26 +33,6 @@ export const CLOUD_PRESETS: (AiPreset & { keyPage: string })[] = [
 	},
 ];
 
-export const AI_PRESETS: AiPreset[] = [
-	...CLOUD_PRESETS,
-	{
-		id: 'ollama',
-		name: 'Ollama',
-		provider: 'open-ai-compatible',
-		service_address: 'http://localhost:11434',
-	},
-	{
-		id: 'lm-studio',
-		name: 'LM Studio',
-		provider: 'open-ai-compatible',
-		service_address: 'http://localhost:1234',
-	},
-];
-
-export const CUSTOM = 'custom';
-
-const CUSTOM_STORAGE = 'harper-custom-ai-service';
-
 /** Whether both use the same key, as `Service::account` decides. */
 export function sharesKey(a: AiService, b: AiService) {
 	const address = ({ service_address }: AiService) => {
@@ -65,17 +45,8 @@ export function sharesKey(a: AiService, b: AiService) {
 	return a.provider === b.provider && address(a) === address(b);
 }
 
-export function sameService(a: AiService, b: AiService) {
-	const address = (service: AiService) => service.service_address.replace(/\/+$/, '');
-	return a.provider === b.provider && address(a) === address(b);
-}
-
 export function cloudPresetOf(service: AiService) {
 	return CLOUD_PRESETS.find((preset) => sharesKey(preset, service));
-}
-
-export function presetOf(service: AiService) {
-	return AI_PRESETS.find((preset) => sameService(preset, service));
 }
 
 /** Whether requests go to this computer. The server may still pass them on. */
@@ -86,32 +57,6 @@ export function isLocal(service: AiService) {
 	} catch {
 		return false;
 	}
-}
-
-/** The name of a service in messages. */
-export function serviceName(service: AiService) {
-	const preset = presetOf(service);
-	if (preset) return preset.name;
-	try {
-		return new URL(service.service_address).host;
-	} catch {
-		return service.service_address;
-	}
-}
-
-/** The custom service shown last, so that its address survives a look at another service. */
-export function lastCustomService(): AiService {
-	try {
-		const stored = JSON.parse(localStorage.getItem(CUSTOM_STORAGE) ?? '');
-		if (typeof stored.service_address === 'string' && stored.provider) return stored;
-	} catch {
-		// Nothing usable was stored.
-	}
-	return { provider: 'open-ai-compatible', service_address: '' };
-}
-
-export function rememberCustomService({ provider, service_address }: AiService) {
-	localStorage.setItem(CUSTOM_STORAGE, JSON.stringify({ provider, service_address }));
 }
 
 /** Whether a key press belongs to an input method. WebKit sends 229 for the one that ends it. */
