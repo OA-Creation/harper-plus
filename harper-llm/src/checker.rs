@@ -94,21 +94,19 @@ impl<T: LlmTransport> LlmChecker<T> {
     /// It fails after the last batch when an answer stopped early. The sentences
     /// without an answer then stay missing.
     pub async fn check_missing(&mut self, missing: Vec<String>) -> Result<()> {
-        self.check_missing_with(missing, |_| {}).await
+        self.check_missing_with(missing, |_, _| {}).await
     }
 
-    /// Like [`Self::check_missing`]. Calls `between` with the answers so far after each batch
-    /// that another one follows.
+    /// Like [`Self::check_missing`]. Calls `before` with each batch when it is next, and with
+    /// the answers so far.
     pub async fn check_missing_with(
         &mut self,
         missing: Vec<String>,
-        mut between: impl FnMut(&mut Self),
+        mut before: impl FnMut(&mut Self, &[String]),
     ) -> Result<()> {
         let mut cut_off = false;
-        for (i, batch) in batches(&self.config, missing).into_iter().enumerate() {
-            if i > 0 {
-                between(self);
-            }
+        for batch in batches(&self.config, missing) {
+            before(self, &batch);
             let outcomes = self.check_batch(&batch).await?;
             for (text, outcome) in batch.into_iter().zip(outcomes) {
                 if outcome == Outcome::Unanswered {

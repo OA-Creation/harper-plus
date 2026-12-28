@@ -110,6 +110,23 @@ impl<T: LlmTransport> LlmTransport for GatedTransport<T> {
     }
 }
 
+/// Lets a check whose text was replaced finish its request, but not start another one.
+struct UntilReplaced {
+    permission: Arc<dyn SendPermission>,
+    replaced: Arc<AtomicBool>,
+}
+
+impl SendPermission for UntilReplaced {
+    fn still_given(&self) -> bool {
+        self.permission.still_given()
+    }
+
+    fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        let replaced = || self.replaced.load(Ordering::SeqCst);
+        Box::pin(async move { !replaced() && self.permission.confirm().await && !replaced() })
+    }
+}
+
 struct Checked {
     document: Document,
     lints: Vec<Lint>,
@@ -123,6 +140,8 @@ struct Checked {
     unfinished: Option<String>,
     /// The sentences without an answer when the check failed.
     unanswered: Vec<String>,
+    /// The sentences of the request that is next or on its way.
+    asked: Vec<String>,
 }
 
 /// What the AI check knows about one sentence.
@@ -142,6 +161,8 @@ struct Check {
     results: Receiver<Checked>,
     /// Whether it includes a last sentence without final punctuation.
     with_unfinished: bool,
+    /// Whether its text was replaced. See [`UntilReplaced`].
+    replaced: Arc<AtomicBool>,
 }
 
 impl Check {
@@ -242,6 +263,28 @@ impl CurrentText {
     }
 }
 
+/// A check of an earlier text whose request goes on, because its answers are still useful. They
+/// only go to the cache.
+struct KeptCheck {
+    check: Check,
+    asked: Vec<String>,
+}
+
+impl KeptCheck {
+    /// An unfinished sentence that changes is asked anew, so its request is not worth keeping.
+    fn new(mut old: CurrentText) -> Option<Self> {
+        old.receive();
+        let check = old.check.take().filter(|check| !check.with_unfinished)?;
+        check.replaced.store(true, Ordering::SeqCst);
+        let asked = old.latest?.asked;
+        Some(Self { check, asked })
+    }
+
+    fn is_useful(&self, text: &str) -> bool {
+        self.check.is_running() && self.asked.iter().any(|sentence| text.contains(sentence))
+    }
+}
+
 /// Runs AI checks away from the highlighter event loop.
 ///
 /// The highlighter reads one editor at a time, so only the latest text is tracked. Answers are
@@ -250,12 +293,13 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     runtime: Runtime,
     make_transport: TransportFactory<T>,
     inputs: Option<CheckerInputs>,
-    // A check holds this lock during its request. Only one check exists at a time, and aborting
-    // it releases the lock, so nothing else waits for the network.
+    // A check holds this lock during its request, and aborting it releases the lock. Only the check
+    // of a newer text waits for it, so there is one request at a time.
     checker: Option<Arc<Mutex<LlmChecker<GatedTransport<T>>>>>,
     /// Splits sentences the way the checker does.
     config: LlmConfig,
     current: Option<CurrentText>,
+    kept: Option<KeptCheck>,
     /// Texts whose request failed since the last success. Survives `cancel`, so that switching
     /// apps during an outage does not send them again.
     failed_texts: FailedTexts,
@@ -280,6 +324,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             checker: None,
             config: LlmConfig::default(),
             current: None,
+            kept: None,
             failed_texts: FailedTexts::default(),
             key_failed: Arc::default(),
             last_unfinished: None,
@@ -310,6 +355,13 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             .as_ref()
             .is_none_or(|current| current.text != request.text)
         {
+            let old = self.current.take();
+            self.kept = self
+                .kept
+                .take()
+                .filter(|kept| kept.check.is_running())
+                .or_else(|| old.and_then(KeptCheck::new))
+                .filter(|kept| kept.is_useful(request.text));
             self.current = Some(CurrentText {
                 text: request.text.to_owned(),
                 sentences: OnceCell::new(),
@@ -534,6 +586,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     /// Aborts any request and discards its results. Cached sentences are kept.
     pub fn cancel(&mut self) {
         self.current = None;
+        self.kept = None;
         self.rewrites.cancel();
     }
 
@@ -599,6 +652,11 @@ fn start_check<T: LlmTransport + 'static>(
     permission: Arc<dyn SendPermission>,
 ) -> Check {
     let (sender, results) = mpsc::channel();
+    let replaced = Arc::new(AtomicBool::new(false));
+    let permission: Arc<dyn SendPermission> = Arc::new(UntilReplaced {
+        permission,
+        replaced: replaced.clone(),
+    });
     let task = runtime.spawn(async move {
         // The popup hashes ignored lints with this same kind of document.
         let document = Document::new_markdown_default_curated(&text);
@@ -620,6 +678,7 @@ fn start_check<T: LlmTransport + 'static>(
             lints: lookup.lints,
             interrupted: false,
             unanswered: unanswered_before,
+            asked: Vec::new(),
             failed: failed_before && (!lookup.missing.is_empty() || lookup.unfinished.is_some()),
             unfinished: lookup.unfinished.filter(|_| !request && !failed_before),
         });
@@ -629,7 +688,7 @@ fn start_check<T: LlmTransport + 'static>(
 
         checker.transport_mut().permission = Some(permission.clone());
         // Sentences answered before a failure are cached, so look them up either way.
-        let show_answers = |checker: &mut LlmChecker<_>| {
+        let show_answers = |checker: &mut LlmChecker<_>, next: &[String]| {
             let lookup = checker.lookup(&document);
             let _ = sender.send(Checked {
                 document: document.clone(),
@@ -639,6 +698,7 @@ fn start_check<T: LlmTransport + 'static>(
                 failed: false,
                 unfinished: None,
                 unanswered: Vec::new(),
+                asked: next.to_vec(),
             });
         };
         let requests = checker.check_missing_with(lookup.missing, show_answers);
@@ -683,6 +743,7 @@ fn start_check<T: LlmTransport + 'static>(
             lints: lookup.lints,
             interrupted,
             unanswered,
+            asked: Vec::new(),
             failed,
             unfinished: lookup.unfinished.filter(|_| succeeded),
         });
@@ -691,6 +752,7 @@ fn start_check<T: LlmTransport + 'static>(
         task,
         results,
         with_unfinished,
+        replaced,
     }
 }
 
