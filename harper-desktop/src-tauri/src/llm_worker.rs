@@ -19,9 +19,10 @@ use harper_core::{
     spell::{Dictionary, MutableDictionary},
 };
 use harper_llm::{
-    CursorSentence, LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport, Lookup, Sentence,
+    CursorSentence, LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport, Lookup, Rewriter,
+    Sentence,
     fix_all::{LlmSentence, LlmState},
-    sentences,
+    sentence_at_cursor, sentences,
 };
 use tokio::{
     runtime::{Builder, Runtime},
@@ -30,6 +31,7 @@ use tokio::{
 };
 
 use crate::config::{AiProvider, AiSettings};
+use crate::rewrite_worker::{RewriteView, RewriteWorker};
 
 const CHECK_DEBOUNCE: Duration = Duration::from_millis(600);
 /// A last sentence without final punctuation may still grow, so it waits for longer.
@@ -41,7 +43,7 @@ const UNFINISHED_INTERVAL: Duration = Duration::from_secs(8);
 const MAX_TEXT_BYTES: usize = 16_000;
 const MAX_FAILED_TEXTS: usize = 32;
 
-type FailedTexts = Arc<StdMutex<BTreeSet<String>>>;
+pub type FailedTexts = Arc<StdMutex<BTreeSet<String>>>;
 type TransportFactory<T> = Box<dyn Fn(&AiSettings) -> Option<T>>;
 
 pub struct LlmCheckRequest<'a> {
@@ -81,12 +83,12 @@ impl<F: Fn() -> bool + Send + Sync + 'static> SendPermission for F {
 
 #[derive(Debug, thiserror::Error)]
 #[error("checking may no longer be allowed")]
-struct NotConfirmed;
+pub struct NotConfirmed;
 
 /// Sends nothing without a new confirmation from the permission of the running check.
-struct GatedTransport<T> {
+pub struct GatedTransport<T> {
     transport: T,
-    permission: Option<Arc<dyn SendPermission>>,
+    pub permission: Option<Arc<dyn SendPermission>>,
     /// Whether the key was missing or refused, and no request got through since.
     key_failed: Arc<AtomicBool>,
 }
@@ -113,7 +115,7 @@ struct Checked {
     lints: Vec<Lint>,
     /// Sentences whose answer is still on its way, or that wait for their own check.
     pending: Vec<String>,
-    /// The check stopped before the end, and may start again.
+    /// The check stopped before the end without a failure, and may start again.
     interrupted: bool,
     /// The request failed for another reason than the key, so some sentences have no answer.
     failed: bool,
@@ -124,10 +126,6 @@ struct Checked {
 }
 
 /// What the AI check knows about one sentence.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the strip is not connected yet")
-)]
 #[derive(Debug, PartialEq)]
 pub enum Corrections {
     /// The check waits for a longer pause or for its turn.
@@ -185,10 +183,16 @@ impl CurrentText {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the strip is not connected yet")
-    )]
+    /// Whether a sentence still needs its check, as far as the received results tell. The end of
+    /// the task alone says nothing about the sentences that it left out.
+    fn has_more_to_check(&self) -> bool {
+        self.check.is_none()
+            || self
+                .latest
+                .as_ref()
+                .is_none_or(|checked| !checked.pending.is_empty())
+    }
+
     fn corrections(&self, at: &CursorSentence) -> Corrections {
         let without_answer = match &self.check {
             Some(check) if check.is_running() && (at.checked.complete || check.with_unfinished) => {
@@ -259,6 +263,7 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     key_failed: Arc<AtomicBool>,
     /// When the last check of an unfinished sentence started.
     last_unfinished: Option<Instant>,
+    pub rewrites: RewriteWorker<T>,
 }
 
 impl<T: LlmTransport + 'static> LlmWorker<T> {
@@ -278,6 +283,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             failed_texts: FailedTexts::default(),
             key_failed: Arc::default(),
             last_unfinished: None,
+            rewrites: RewriteWorker::new(),
         }
     }
 
@@ -343,10 +349,20 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     /// `permission` is confirmed before each request. When it is not given, the rest waits for a new
     /// check.
     pub fn send(&mut self, permission: impl SendPermission) {
-        if let Some(checker) = &self.checker
-            && let Some(current) = &mut self.current
-            && std::mem::take(&mut current.prepared)
-        {
+        let permission: Arc<dyn SendPermission> = Arc::new(permission);
+        let Some(current) = &mut self.current else {
+            return;
+        };
+        if !std::mem::take(&mut current.prepared) {
+            if current.has_more_to_check() {
+                self.rewrites.unprepare();
+            } else {
+                self.rewrites.send(&self.runtime, permission);
+            }
+            return;
+        }
+        self.rewrites.give_way();
+        if let Some(checker) = &self.checker {
             let unfinished = current
                 .latest
                 .as_mut()
@@ -360,7 +376,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 current.text.clone(),
                 unfinished.is_some(),
                 self.failed_texts.clone(),
-                Arc::new(permission),
+                permission,
             ));
         }
     }
@@ -370,6 +386,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         if let Some(current) = &mut self.current {
             current.prepared = false;
         }
+        self.rewrites.unprepare();
     }
 
     /// What the AI check knows about `text`, for "Fix all". A failed request leaves its sentences
@@ -425,6 +442,73 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             .cloned()
     }
 
+    /// What to show about the other versions of the sentence at `cursor`, a character offset in the
+    /// `text` that [`Self::lints`] just got. Prepares their request once the corrections are known.
+    ///
+    /// Call it only while the versions can be seen: otherwise nothing may be sent for them, and
+    /// [`Self::cancel_rewrite`] stops what is on its way.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    pub fn rewrite(&mut self, text: &str, cursor: usize) -> Option<RewriteView> {
+        let found = self
+            .current
+            .as_ref()
+            .filter(|current| current.text == text && !self.key_failed.load(Ordering::Relaxed))
+            .and_then(|current| {
+                let sentences = current.sentences(&self.config);
+                let at = sentence_at_cursor(text, sentences, &self.config, cursor)?;
+                Some((current.corrections(&at), at))
+            });
+        let Some((corrections, at)) = found else {
+            self.rewrites.cancel();
+            return None;
+        };
+        let state = self.rewrites.state(&at.text, corrections)?;
+        Some(RewriteView {
+            span: at.span,
+            sentence: at.text,
+            state,
+        })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    pub fn cancel_rewrite(&mut self) {
+        self.rewrites.cancel();
+    }
+
+    /// Sends the failed sentence at the cursor once more.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    pub fn retry_rewrite(&mut self) {
+        self.rewrites.retry();
+    }
+
+    /// Remembers a version that the user put into the text, so that it is not sent.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    pub fn rewrite_applied(&mut self, version: &str) {
+        self.rewrites.mark_applied(version.trim().to_owned());
+        // It can have more than one sentence.
+        let document = Document::new_markdown_default_curated(version);
+        let config = LlmConfig {
+            complete_sentences_only: false,
+            min_words: 0,
+            ..self.config.clone()
+        };
+        for sentence in sentences(&document, &config) {
+            self.rewrites.mark_applied(sentence.text);
+        }
+    }
+
     /// Whether the check of `text` stopped with an error.
     pub fn failed(&self, text: &str) -> bool {
         self.current
@@ -450,6 +534,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     /// Aborts any request and discards its results. Cached sentences are kept.
     pub fn cancel(&mut self) {
         self.current = None;
+        self.rewrites.cancel();
     }
 
     fn refresh_checker(&mut self, request: &LlmCheckRequest<'_>) {
@@ -471,17 +556,25 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             dictionary: request.dictionary.clone(),
         });
         self.config = checker_config(request);
-        self.checker = (self.make_transport)(request.settings).map(|transport| {
+        let transport = || {
+            Some(GatedTransport {
+                transport: (self.make_transport)(request.settings)?,
+                permission: None,
+                key_failed: self.key_failed.clone(),
+            })
+        };
+        let (checker, rewriter) = (transport(), transport());
+        self.checker = checker.map(|transport| {
             Arc::new(Mutex::new(LlmChecker::new(
-                GatedTransport {
-                    transport,
-                    permission: None,
-                    key_failed: self.key_failed.clone(),
-                },
+                transport,
                 self.config.clone(),
                 request.dialect,
             )))
         });
+        self.rewrites.replace_rewriter(
+            rewriter
+                .map(|transport| Rewriter::new(transport, self.config.clone(), request.dialect)),
+        );
     }
 }
 
@@ -543,7 +636,11 @@ fn start_check<T: LlmTransport + 'static>(
         // Sentences answered before a failure are cached, so look them up either way.
         let result = while_permitted(&*permission, checker.check_missing(lookup.missing)).await;
         let result = match result {
-            Some(Err(error)) if error.is::<NotConfirmed>() => None,
+            Some(Err(error))
+                if error.is::<NotConfirmed>() || is_failure(&error, Failure::Paused) =>
+            {
+                None
+            }
             result => result,
         };
         let interrupted = result.is_none();
@@ -600,7 +697,7 @@ fn unanswered(lookup: &Lookup, failed: bool) -> Vec<String> {
 }
 
 /// Runs `requests` until the permission ends, which gives `None`.
-async fn while_permitted<R>(
+pub async fn while_permitted<R>(
     permission: &dyn SendPermission,
     requests: impl Future<Output = R>,
 ) -> Option<R> {
@@ -616,16 +713,20 @@ async fn while_permitted<R>(
     .await
 }
 
-fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
+pub fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether the request failed because of the key. It cost nothing, and it may work once the user
 /// changes the key, which the worker cannot observe.
-fn is_key_failure(error: &anyhow::Error) -> bool {
+pub fn is_key_failure(error: &anyhow::Error) -> bool {
+    is_failure(error, Failure::Credentials)
+}
+
+fn is_failure(error: &anyhow::Error, kind: Failure) -> bool {
     error
         .downcast_ref::<harper_ai_client::Error>()
-        .is_some_and(|error| error.kind == Failure::Credentials)
+        .is_some_and(|error| error.kind == kind)
 }
 
 pub struct AiTransport(pub AiClient);
@@ -679,4 +780,4 @@ pub fn merge_llm_lints(organized: &mut BTreeMap<String, Vec<Lint>>, mut llm_lint
 
 #[cfg(test)]
 #[path = "llm_worker_tests.rs"]
-mod tests;
+pub mod tests;

@@ -238,38 +238,68 @@ fn shrink_shared_whitespace(original: &[char], mut hunk: Hunk) -> Hunk {
 /// Harper cannot show a zero-width lint, so a pure insertion is attached to a word:
 /// to the word that starts at the insertion point if there is one
 /// ("need book" -> underline "book", "a book"), otherwise to the word before it.
-/// If there is no word on either side (an insertion between two punctuation marks),
-/// the hunk keeps its zero width.
+/// If there is no word on either side, it moves past the spaces after it to the next word
+/// ("first , call" + " and" -> underline "call", "and call"). Without such a word, it is
+/// attached to the punctuation mark beside it. Only without any text beside it, the hunk keeps
+/// its zero width.
 pub fn anchor_insertion(original: &str, hunk: Hunk) -> Hunk {
     if hunk.start != hunk.end {
         return hunk;
     }
 
-    let chars: Vec<char> = original.chars().collect();
-    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '\'' | '’');
-    let next_end = (hunk.end..chars.len())
-        .find(|&i| !is_word(chars[i]) || is_chinese(chars[i]) != is_chinese(chars[hunk.end]))
-        .unwrap_or(chars.len());
-
-    if next_end > hunk.end {
-        let next: String = chars[hunk.end..next_end].iter().collect();
-        return Hunk {
-            start: hunk.start,
-            end: next_end,
-            replacement: hunk.replacement + &next,
-        };
+    // Whole tokens of the diff, so that no other hunk changes a part of what is underlined.
+    let tokens = tokenize(original);
+    let len = |token: &String| token.chars().count();
+    let is_word = |token: &&String| token.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    let is_text = |token: &&String| !token.trim().is_empty();
+    let starts: Vec<usize> = tokens
+        .iter()
+        .scan(0, |end, token| {
+            Some(std::mem::replace(end, *end + len(token)))
+        })
+        .collect();
+    // An insertion between two spaces is inside a token.
+    let index = starts.partition_point(|start| *start < hunk.start);
+    let inside = starts.get(index) != Some(&hunk.start) && hunk.start < original.chars().count();
+    let next = tokens.get(index).filter(|_| !inside);
+    let previous = index
+        .checked_sub(1)
+        .map(|index| &tokens[index])
+        .filter(|_| !inside);
+    let has_space_after = next.is_some_and(|next| next.trim().is_empty())
+        && hunk.replacement.starts_with(char::is_whitespace);
+    let after_spaces = match (inside, has_space_after) {
+        (true, _) => Some(index),
+        (false, true) => Some(index + 1),
+        _ => None,
     }
+    .and_then(|index| Some((*starts.get(index)?, &tokens[index])));
+    let before = |start: usize, inserted: &str, token: &String| Hunk {
+        start,
+        end: start + len(token),
+        replacement: format!("{inserted}{token}"),
+    };
 
-    let previous_start = (0..hunk.start)
-        .rev()
-        .find(|&i| !is_word(chars[i]) || is_chinese(chars[i]) != is_chinese(chars[hunk.start - 1]))
-        .map_or(0, |i| i + 1);
-    let previous: String = chars[previous_start..hunk.start].iter().collect();
-
-    Hunk {
-        start: previous_start,
-        end: hunk.end,
-        replacement: previous + &hunk.replacement,
+    if let Some(next) = next.filter(is_word) {
+        before(hunk.start, &hunk.replacement, next)
+    } else if let Some(previous) = previous.filter(is_word) {
+        Hunk {
+            start: hunk.start - len(previous),
+            end: hunk.end,
+            replacement: format!("{previous}{}", hunk.replacement),
+        }
+    } else if let Some((start, token)) = after_spaces {
+        before(start, &format!("{} ", hunk.replacement.trim()), token)
+    } else if let Some(next) = next.filter(is_text) {
+        before(hunk.start, &hunk.replacement, next)
+    } else if let Some(previous) = previous.filter(is_text) {
+        Hunk {
+            start: hunk.start - len(previous),
+            end: hunk.end,
+            replacement: format!("{previous}{}", hunk.replacement),
+        }
+    } else {
+        hunk
     }
 }
 
@@ -401,6 +431,18 @@ mod tests {
         assert_eq!(
             anchor_insertion("I cook在家.", hunk(8, 8, " now")),
             hunk(6, 8, "在家 now")
+        );
+        assert_eq!(
+            anchor_insertion("first , call", hunk(7, 7, " and")),
+            hunk(8, 12, "and call")
+        );
+        assert_eq!(
+            anchor_insertion("so, \"call\"", hunk(4, 4, "then ")),
+            hunk(4, 5, "then \"")
+        );
+        assert_eq!(
+            anchor_insertion("(ok) call", hunk(4, 4, ",")),
+            hunk(3, 4, "),")
         );
         assert_eq!(
             anchor_insertion("x", hunk(0, 1, "y")),

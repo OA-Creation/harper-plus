@@ -11,18 +11,26 @@ use std::{
     thread::sleep,
 };
 
-const YESTERDAY: &str = "Yesterday we go to the office.";
+pub const YESTERDAY: &str = "Yesterday we go to the office.";
 const TODAY: &str = "Today they goes to the office.";
 
 /// Fixes the two sentences above, and records every request.
 #[derive(Clone, Default)]
-struct FakeTransport {
+pub struct FakeTransport {
     prompts: Arc<Mutex<Vec<(String, String)>>>,
     finished: Arc<AtomicUsize>,
-    aborted: Arc<AtomicUsize>,
+    pub aborted: Arc<AtomicUsize>,
     delay: Duration,
-    fails: Arc<AtomicBool>,
-    no_key: Arc<AtomicBool>,
+    pub fails: Arc<AtomicBool>,
+    pub no_key: Arc<AtomicBool>,
+    /// Requests for other versions of a sentence, and whether only they fail.
+    pub rewrites: Arc<Mutex<Vec<String>>>,
+    pub rewrites_fail: Arc<AtomicBool>,
+    pub rewrites_wait: Arc<AtomicBool>,
+    /// One request at a time, as in the real client.
+    bucket: Arc<tokio::sync::Mutex<()>>,
+    /// Whether a usage limit makes the client refuse every request for now.
+    pub paused: Arc<AtomicBool>,
 }
 
 struct AbortCounter(Option<Arc<AtomicUsize>>);
@@ -43,6 +51,17 @@ impl LlmTransport for FakeTransport {
                 kind: Failure::Credentials,
             }
             .into());
+        }
+        let _turn = self.bucket.lock().await;
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(harper_ai_client::Error {
+                provider: Provider::Anthropic,
+                kind: Failure::Paused,
+            }
+            .into());
+        }
+        if system.contains("casual") {
+            return self.rewrite(user).await;
         }
         self.prompts
             .lock()
@@ -68,6 +87,24 @@ impl LlmTransport for FakeTransport {
 }
 
 impl FakeTransport {
+    async fn rewrite(&self, user: &str) -> anyhow::Result<String> {
+        let sentence = user.trim_start_matches("<s id=\"1\">");
+        let sentence = sentence.split("</s>").next().unwrap();
+        self.rewrites.lock().unwrap().push(sentence.to_owned());
+        let mut counter = AbortCounter(Some(self.aborted.clone()));
+        while self.rewrites_wait.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        counter.0 = None;
+        anyhow::ensure!(
+            !self.rewrites_fail.load(Ordering::SeqCst),
+            "simulated failure"
+        );
+        Ok(format!(
+            r#"{{"formal":{{"text":"Formally, {sentence}"}},"casual":{{"text":"Well, {sentence}"}}}}"#
+        ))
+    }
+
     fn slow() -> Self {
         Self {
             delay: Duration::from_secs(60),
@@ -75,17 +112,17 @@ impl FakeTransport {
         }
     }
 
-    fn worker(&self) -> LlmWorker<Self> {
+    pub fn worker(&self) -> LlmWorker<Self> {
         let transport = self.clone();
         LlmWorker::new(move |_| Some(transport.clone()))
     }
 
-    fn requests(&self) -> usize {
+    pub fn requests(&self) -> usize {
         self.prompts.lock().unwrap().len()
     }
 }
 
-fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
     while !condition() {
         assert!(start.elapsed() < Duration::from_secs(60), "timeout: {what}");
@@ -125,7 +162,7 @@ fn read_with(
     )
 }
 
-fn poll(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+pub fn poll(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
     poll_with(
         worker,
         text,
@@ -145,7 +182,7 @@ fn poll_settled(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> 
 }
 
 /// Waits until the check of the current text has ended, and returns its lints.
-fn finish(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
+pub fn finish(worker: &mut LlmWorker<FakeTransport>, text: &str) -> Vec<Lint> {
     poll_settled(worker, text);
     wait_until("the check ends", || {
         let current = worker.current.as_ref().unwrap();
@@ -842,4 +879,41 @@ fn a_sentence_without_an_answer_is_not_taken_for_a_correct_one() {
         worker.cancel();
     }
     assert_eq!(transport.requests(), 2);
+}
+
+#[test]
+fn a_rewrite_waits_until_the_results_of_an_ended_check_are_read() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(500),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    finish(&mut worker, YESTERDAY);
+    let text = format!("{YESTERDAY} {TODAY} {UNFINISHED}");
+    poll_settled(&mut worker, &text);
+    wait_until("the check starts", || {
+        poll(&mut worker, &text);
+        worker.current.as_ref().unwrap().latest.is_some()
+    });
+    worker.rewrite(&text, 3);
+    sleep(Duration::from_millis(650));
+    assert!(worker.rewrite(&text, 3).is_some());
+    wait_until("the check ends", || {
+        !worker
+            .current
+            .as_ref()
+            .unwrap()
+            .check
+            .as_ref()
+            .unwrap()
+            .is_running()
+    });
+
+    // The unfinished sentence is still to come, but the text was not read again yet.
+    let permission = Arc::new(());
+    let used = permission.clone();
+    worker.send(move || Arc::strong_count(&used) > 0);
+    assert_eq!(Arc::strong_count(&permission), 1);
+    poll(&mut worker, &text);
+    assert!(transport.rewrites.lock().unwrap().is_empty());
 }

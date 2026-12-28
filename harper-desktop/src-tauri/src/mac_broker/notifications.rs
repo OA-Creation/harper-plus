@@ -11,10 +11,20 @@ use core_foundation_sys::{
 };
 use std::{ffi::c_void, ptr};
 
+const SOURCE_ASKED: &str = "com.klaragraff.harper.input-source-asked";
 const SETTINGS_CHANGED: &str = "com.klaragraff.harper.input-source-settings-changed";
 
 pub fn post_settings_changed() {
-    let name = CFString::new(SETTINGS_CHANGED);
+    post(SETTINGS_CHANGED);
+}
+
+/// Asks every input source watcher for a report.
+pub fn post_source_asked() {
+    post(SOURCE_ASKED);
+}
+
+fn post(name: &'static str) {
+    let name = CFString::new(name);
     unsafe {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDistributedCenter(),
@@ -42,6 +52,10 @@ pub fn observe_enabled_sources(callback: impl Fn() + 'static) -> Observer {
     let name =
         unsafe { CFString::wrap_under_get_rule(kTISNotifyEnabledKeyboardInputSourcesChanged) };
     Observer::new(name, callback)
+}
+
+pub fn observe_source_asked(callback: impl Fn() + 'static) -> Observer {
+    Observer::new(CFString::new(SOURCE_ASKED), callback)
 }
 
 pub fn observe_settings(callback: impl Fn() + 'static) -> Observer {

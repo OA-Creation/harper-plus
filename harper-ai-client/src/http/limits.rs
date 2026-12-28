@@ -3,6 +3,9 @@ use super::*;
 use std::collections::HashMap;
 use tokio::{sync::Mutex as AsyncMutex, time::Instant};
 
+/// After a longer pause, callers should not wait for it.
+const SHORT_PAUSE: Duration = Duration::from_secs(120);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     /// Input tokens excluding cache reads and cache writes.
@@ -118,12 +121,15 @@ impl AiClient {
     ) -> Result<Value, Failure> {
         let bucket = self.bucket();
         let mut state = bucket.lock().await;
-        if state
-            .paused_until
-            .is_some_and(|until| until > Instant::now())
+        if let Some(until) = state.paused_until
+            && until > Instant::now()
         {
             *self.limited_until.lock().unwrap() = state.paused_until;
-            return Err(Failure::RateLimit);
+            return Err(if until <= Instant::now() + SHORT_PAUSE {
+                Failure::Paused
+            } else {
+                Failure::RateLimit
+            });
         }
         if let Some(start) = state.next_start {
             tokio::time::sleep_until(start).await;
@@ -238,6 +244,7 @@ impl Transport for AiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::Memory;
 
     #[test]
     fn retry_after_overrides_exponential_backoff_and_success_resets_it() {
@@ -255,6 +262,17 @@ mod tests {
         assert_eq!((state.paused_until.unwrap() - start).as_secs(), 17);
         state.observe(StatusCode::OK, &headers);
         assert_eq!(state.failures, 0);
+    }
+
+    #[tokio::test]
+    async fn only_a_short_pause_is_worth_waiting_for() {
+        let service = Service::new(Provider::Anthropic, "http://127.0.0.1:9").unwrap();
+        let client = AiClient::new(service, "paused", Arc::new(Memory::default()));
+        for (seconds, expected) in [(100, Failure::Paused), (3600, Failure::RateLimit)] {
+            client.bucket().lock().await.paused_until =
+                Some(Instant::now() + Duration::from_secs(seconds));
+            assert_eq!(client.complete("s", "u").await.unwrap_err().kind, expected);
+        }
     }
 
     #[test]

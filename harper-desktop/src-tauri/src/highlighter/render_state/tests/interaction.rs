@@ -489,7 +489,7 @@ fn an_error_with_several_fixes_joins_the_changes_once_one_is_picked() {
 }
 
 #[test]
-fn a_change_of_only_spaces_shows_them() {
+fn a_change_of_only_spaces_is_put_into_words() {
     let (mut overlay, _) = fixable(ready);
     let lint = &mut overlay.state.last_lints.as_mut().unwrap()[0].lint;
     lint.span = Span::new(lint.span.end, lint.span.end + 1);
@@ -497,7 +497,7 @@ fn a_change_of_only_spaces_shows_them() {
 
     overlay.click("See all 2 places");
 
-    assert!(overlay.shows("“ ” → “  ”"));
+    assert!(overlay.shows("a space → 2 spaces"));
 }
 
 #[test]

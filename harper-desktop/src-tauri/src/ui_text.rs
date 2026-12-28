@@ -103,6 +103,8 @@ fn chinese(text: &str) -> Option<&'static str> {
         "{count} changes" => "共 {count} 处修改",
         "added" => "加上",
         "removed" => "删除",
+        "a space" => "空格",
+        "{count} spaces" => "{count} 个空格",
 
         // Kinds of errors
         "Agreement" => "一致",

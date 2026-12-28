@@ -21,7 +21,7 @@ pub struct SentenceFix {
     pub start: usize,
     pub end: usize,
     pub replacement: String,
-    /// "grammar", "word", "punctuation" or "clarity".
+    /// "grammar", "word", "punctuation", "clarity" or "redundancy".
     pub kind: String,
     pub why: String,
 }
@@ -519,8 +519,14 @@ fn split_adjacent(original: &str, hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
                 .any(|c| c.old == old && c.new == part.replacement)
     };
     let explained = |part: &Hunk| {
-        let part = anchor_insertion(original, part.clone());
+        let raw = part;
+        let part = anchor_insertion(original, raw.clone());
+        // An addition cannot be shown on a word that another part replaces.
+        let is_free = parts
+            .iter()
+            .all(|other| other == raw || other.end <= part.start || part.end <= other.start);
         part.start < part.end
+            && is_free
             && change_of(&slice(part.start, part.end), &part.replacement, changes)
                 .is_some_and(has_reason)
     };
@@ -596,6 +602,14 @@ fn explained_fixes(
                 // changes, it can be the reason of another change.
                 None if only_one => (kind.to_owned(), why.to_owned()),
                 None => (kind.to_owned(), String::new()),
+            };
+            // One change of the model can remove a word and fix the punctuation after it.
+            let removes_words =
+                raw_new.trim().is_empty() && raw_old.contains(char::is_alphanumeric);
+            let kind = if removes_words && kind == "punctuation" {
+                "redundancy".to_owned()
+            } else {
+                kind
             };
             SentenceFix {
                 start: hunk.start,
@@ -732,7 +746,10 @@ fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> O
             .then(|| change_of(&old_text, new, &unknown))
             .flatten()
     });
-    Some(found.cloned().unwrap_or_else(|| {
+    if let Some(change) = found {
+        return Some(name_removed_words(change, &old_text, new));
+    }
+    Some({
         let why = if old.is_empty() && new == "," {
             "A comma (逗号) is missing here.\n这里缺一个逗号。".to_owned()
         } else if old.is_empty() {
@@ -746,7 +763,54 @@ fn change_at(original: &str, at: usize, edits: &[Hunk], changes: &[Change]) -> O
             why,
             ..matching.clone()
         }
-    }))
+    })
+}
+
+/// `change` with a reason for the removal of `old`. When the change also does other things, its
+/// reason can leave out the removed words: such a line only says that they are not needed. The
+/// English line must quote them, because words like "the" are in many reasons. Words that move
+/// to another place keep the reason.
+fn name_removed_words(change: &Change, old: &str, new: &str) -> Change {
+    // Without punctuation: a word can move away from its comma.
+    let words = |text: &str| -> Vec<String> {
+        words_with_ends(text)
+            .into_iter()
+            .map(|(word, _)| word)
+            .filter(|word| word.contains(char::is_alphanumeric))
+            .collect()
+    };
+    let removed = words(&old.to_lowercase());
+    let count = |text: &str| {
+        words(&text.to_lowercase())
+            .windows(removed.len())
+            .filter(|window| *window == removed)
+            .count()
+    };
+    if !new.is_empty()
+        || removed.is_empty()
+        || to_hunks(&change.old, &change.new).len() < 2
+        || count(&change.new) >= count(&change.old)
+    {
+        return change.clone();
+    }
+
+    let (why, zh) = change.why.split_once('\n').unwrap_or((&change.why, ""));
+    let old = words(old).join(" ");
+    let mut quoted = why.split(['"', '“', '”']).skip(1).step_by(2);
+    let why = if quoted.any(|part| count(part) > 0) {
+        why.to_owned()
+    } else {
+        format!("\"{old}\" is not needed here.")
+    };
+    let zh = if count(zh) > 0 {
+        zh.to_owned()
+    } else {
+        format!("这里不需要 {old}。")
+    };
+    Change {
+        why: format!("{why}\n{zh}"),
+        ..change.clone()
+    }
 }
 
 /// Joins two reasons that can each have a Chinese line. Without one of them, the fix counts as
@@ -883,6 +947,76 @@ mod tests {
                 "word".to_owned(),
                 "Spelling.".to_owned()
             )
+        );
+    }
+
+    #[test]
+    fn a_removed_word_in_a_joined_change_has_its_own_reason() {
+        let reasons_of = |why: &str, zh: &str| {
+            let fix = json!({
+                "id": 1,
+                "text": "Send me the file first, and call after I reply.",
+                "kind": "punctuation",
+                "why": "Two fixes.",
+                "changes": [
+                    { "old": "at first , call", "new": "first, and call", "kind": "punctuation", "why": why, "zh": zh },
+                    { "old": "reply", "new": "reply.", "kind": "punctuation", "why": "Add a period.", "zh": "加句号。" },
+                ],
+            });
+            reasons("Send me the file at first , call after I reply", fix)
+        };
+        let row =
+            |old: &str, kind: &str, why: &str| (old.to_owned(), kind.to_owned(), why.to_owned());
+
+        let joined = "Remove \"at\" and join the commands with \"and\".";
+        let zh = "两个祈使句要用 and 连接。";
+        assert_eq!(
+            reasons_of(joined, zh),
+            [
+                row("at ", "redundancy", &format!("{joined}\n这里不需要 at。")),
+                row("call", "punctuation", &format!("{joined}\n{zh}")),
+                row("reply", "punctuation", "Add a period.\n加句号。"),
+            ]
+        );
+        assert_eq!(
+            reasons_of("Join the commands with \"and\".", "不要 at，再加 and。")[0].2,
+            "\"at\" is not needed here.\n不要 at，再加 and。"
+        );
+
+        // "the" is in the reason and in the rest of the change, but it is not what they explain.
+        let fix = json!({
+            "id": 1,
+            "text": "Send me the file at first, and call after I reply.",
+            "kind": "punctuation",
+            "why": "Join the commands.",
+            "changes": [
+                { "old": "the file at the first , call", "new": "the file at first, and call", "kind": "punctuation", "why": "Use \"and\" to join the two commands.", "zh": zh },
+                { "old": "reply", "new": "reply.", "kind": "punctuation", "why": "Add a period.", "zh": "加句号。" },
+            ],
+        });
+        assert_eq!(
+            reasons("Send me the file at the first , call after I reply", fix)[0],
+            row(
+                "the ",
+                "redundancy",
+                "\"the\" is not needed here.\n这里不需要 the。"
+            )
+        );
+
+        // A word that moves keeps its reason, also when its comma does not move along.
+        let fix = json!({
+            "id": 1,
+            "text": "I went home yesterday and called him.",
+            "kind": "grammar",
+            "why": "Two fixes.",
+            "changes": [
+                { "old": "Yesterday, I went home", "new": "I went home yesterday", "kind": "clarity", "why": "Put the time at the end.", "zh": "时间放在句尾。" },
+                { "old": "call", "new": "called", "kind": "grammar", "why": "Use the past.", "zh": "用过去式。" },
+            ],
+        });
+        assert_eq!(
+            reasons("Yesterday, I went home and call him.", fix)[0].2,
+            "Put the time at the end.\n时间放在句尾。"
         );
     }
 
@@ -1924,6 +2058,156 @@ mod tests {
                 panic!("{original}");
             };
             assert_eq!(apply_fixes(original, &fixes), expected);
+        }
+    }
+
+    #[test]
+    fn an_addition_beside_punctuation_is_kept() {
+        for (original, fixed, change, shown) in [
+            // Without and with another change at the end of the sentence.
+            (
+                "Send it at first , call me later.",
+                "Send it first, and call me later.",
+                ("at first , call", "first, and call"),
+                "Send it first , and call me later.",
+            ),
+            (
+                "Send it at first , call me later",
+                "Send it first, and call me later.",
+                ("at first , call", "first, and call"),
+                "Send it first , and call me later.",
+            ),
+            (
+                "Send it first , call me later.",
+                "Send it first, and call me later.",
+                ("first , call", "first, and call"),
+                "Send it first , and call me later.",
+            ),
+            (
+                "Send it first , call me later.",
+                "Send it first, and then call me later.",
+                ("first , call", "first, and then call"),
+                "Send it first , and then call me later.",
+            ),
+            (
+                "Send it first ; call me later.",
+                "Send it first; then call me later.",
+                ("first ; call", "first; then call"),
+                "Send it first ; then call me later.",
+            ),
+            (
+                "Send it (first ) call me later.",
+                "Send it (first) and call me later.",
+                ("first ) call", "first) and call"),
+                "Send it (first ) and call me later.",
+            ),
+            (
+                "Send it first,call me later.",
+                "Send it first, and call me later.",
+                ("first,call", "first, and call"),
+                "Send it first, and call me later.",
+            ),
+            (
+                "Send it first , call me later .",
+                "Send it first, and call me later.",
+                ("first , call", "first, and call"),
+                "Send it first , and call me later .",
+            ),
+            (
+                "Send it first , 我 call later.",
+                "Send it first, and 我 call later.",
+                ("first , 我", "first, and 我"),
+                "Send it first , and 我 call later.",
+            ),
+            (
+                "Send it first , \"call\" me later.",
+                "Send it first, and \"call\" me later.",
+                ("first , \"call\"", "first, and \"call\""),
+                "Send it first , and \"call\" me later.",
+            ),
+            // More than one space: the model gets one, and the others stay.
+            (
+                "Send it first,  call me later.",
+                "Send it first, and call me later.",
+                ("first, call", "first, and call"),
+                "Send it first,  and call me later.",
+            ),
+            (
+                "Send it at first ,  call me later",
+                "Send it first, and call me later.",
+                ("at first , call", "first, and call"),
+                "Send it first ,  and call me later.",
+            ),
+            (
+                "Send it first,\r\ncall me later.",
+                "Send it first, and call me later.",
+                ("first, call", "first, and call"),
+                "Send it first,\r\nand call me later.",
+            ),
+            // Without a removed space.
+            (
+                "Send it first, \"call\" me later.",
+                "Send it first, and \"call\" me later.",
+                ("first, \"call\"", "first, and \"call\""),
+                "Send it first, and \"call\" me later.",
+            ),
+            (
+                "After that (or before) call me later.",
+                "After that (or before), call me later.",
+                ("before) call", "before), call"),
+                "After that (or before), call me later.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &[change, ("later", "later.")], 1.0);
+            assert_eq!(apply(original, &outcome), shown);
+        }
+    }
+
+    #[test]
+    fn an_addition_and_a_replacement_after_two_spaces_stay_together() {
+        let outcome = |space: &str| {
+            check(
+                &format!("Send it first,{space}call me later."),
+                "Send it first, and phone me later.",
+                &[("first, call", "first, and call"), ("call", "phone")],
+                1.0,
+            )
+        };
+        assert_eq!(
+            apply("Send it first,  call me later.", &outcome("  ")),
+            "Send it first, and phone me later."
+        );
+        assert_eq!(outcome("\r\n"), Outcome::Rejected(Rejection::LineBreak));
+    }
+
+    #[test]
+    fn an_addition_before_a_single_quote_does_not_overlap_the_next_fix() {
+        for (original, fixed, change, shown) in [
+            (
+                "Send it first,  'call' me later.",
+                "Send it first, and 'phone' me later.",
+                ("first, 'call'", "first, and 'phone'"),
+                "Send it first,  and 'phone' me later.",
+            ),
+            (
+                "Send it first, 'call' me later.",
+                "Send it first, and 'phone' me later.",
+                ("first, 'call'", "first, and 'phone'"),
+                "Send it first, and 'phone' me later.",
+            ),
+            (
+                "Send it first,  dogs' bark later.",
+                "Send it first, and dogs bark later.",
+                ("first, dogs' bark", "first, and dogs bark"),
+                "Send it first,  and dogs bark later.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &[change], 1.0);
+            let Outcome::Fixed(fixes) = &outcome else {
+                panic!("{outcome:?}");
+            };
+            assert!(fixes.windows(2).all(|pair| pair[0].end <= pair[1].start));
+            assert_eq!(apply(original, &outcome), shown);
         }
     }
 

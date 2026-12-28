@@ -57,7 +57,12 @@ fn chinese_font() -> Option<FontData> {
         ]
         .into_iter()
         .find_map(|path| match std::fs::read(path) {
-            Ok(bytes) => Some(bytes),
+            Ok(mut bytes) => {
+                if use_line_box_of(&mut bytes, &platform_fonts().0.font).is_none() {
+                    eprintln!("Could not align {path} with the main font");
+                }
+                Some(bytes)
+            }
             Err(error) => {
                 eprintln!("Could not load {path}: {error}");
                 None
@@ -73,6 +78,47 @@ pub fn draws_chinese() -> bool {
     return chinese_font().is_some();
     #[cfg(not(target_os = "macos"))]
     false
+}
+
+/// Gives `font` the line box of `main`, by changing the numbers in its header. egui centers the
+/// line of a fallback font in the line of the main font, so a Chinese font with a large line gap
+/// stands higher than the digits and English words next to it. egui's own `FontTweak` moves only
+/// the characters, not their background and strikethrough.
+///
+/// A font without the expected tables stays as it is.
+#[cfg(target_os = "macos")]
+fn use_line_box_of(font: &mut [u8], main: &[u8]) -> Option<()> {
+    // Font numbers are big-endian. A collection starts with the place of its first font.
+    let u16_at = |bytes: &[u8], at: usize| {
+        Some(u16::from_be_bytes(
+            bytes.get(at..at + 2)?.try_into().unwrap(),
+        ))
+    };
+    let u32_at = |bytes: &[u8], at: usize| {
+        Some(u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().unwrap()) as usize)
+    };
+    let table = |bytes: &[u8], tag: &[u8]| {
+        let start = if bytes.starts_with(b"ttcf") {
+            u32_at(bytes, 12)?
+        } else {
+            0
+        };
+        (0..usize::from(u16_at(bytes, start + 4)?))
+            .map(|index| start + 12 + 16 * index)
+            .find(|&record| bytes.get(record..record + 4) == Some(tag))
+            .and_then(|record| u32_at(bytes, record + 8))
+    };
+    let units_per_em = |bytes: &[u8]| Some(f32::from(u16_at(bytes, table(bytes, b"head")? + 18)?));
+
+    let scale = units_per_em(font)? / units_per_em(main)?;
+    let (from, to) = (table(main, b"hhea")?, table(font, b"hhea")?);
+    // The ascender, the descender and the line gap.
+    for at in [4, 6, 8] {
+        let value = f32::from(u16_at(main, from + at)?.cast_signed()) * scale;
+        let value = (value.round() as i16).to_be_bytes();
+        font.get_mut(to + at..to + at + 2)?.copy_from_slice(&value);
+    }
+    Some(())
 }
 
 /// Creates an independent overlay context using San Francisco on macOS and Atkinson elsewhere.
@@ -148,5 +194,25 @@ mod tests {
                 assert_ne!(glyphs[0].uv_rect.min, glyphs[1].uv_rect.min);
             }
         });
+    }
+
+    #[test]
+    fn chinese_stands_on_the_baseline_of_digits() {
+        let context = context();
+        for pixels_per_point in [1.0, 2.0] {
+            context.set_pixels_per_point(pixels_per_point);
+            let _ = context.run_ui(egui::RawInput::default(), |_| {});
+            let _ = context.run_ui(egui::RawInput::default(), |ui| {
+                for size in [11.0, 12.0, 13.0, 14.0] {
+                    for font in [FontId::proportional(size), bold(size)] {
+                        let color = egui::Color32::BLACK;
+                        let galley = ui.painter().layout_no_wrap("5口".to_owned(), font, color);
+                        let glyphs = &galley.rows[0].glyphs;
+                        // The background and the strikethrough follow this position too.
+                        assert_eq!(glyphs[0].pos.y, glyphs[1].pos.y, "{size}");
+                    }
+                }
+            });
+        }
     }
 }

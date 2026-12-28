@@ -284,7 +284,7 @@ async fn a_model_on_another_server_is_noticed() {
     let (client, _) = mock(Provider::OpenAiCompatible, 429, json!({})).await;
     client.complete("s", "u").await.unwrap_err();
     let error = client.runs_elsewhere().await.unwrap_err();
-    assert_eq!(error.kind, Failure::RateLimit);
+    assert_eq!(error.kind, Failure::Paused);
 
     let service = Service::new(Provider::OpenAiCompatible, "http://127.0.0.1:1").unwrap();
     let mut client = self::client(service);
@@ -361,7 +361,7 @@ async fn usage_and_backoff_are_scoped_to_service_and_model() {
         let another = AiClient::new(client.service.clone(), DEFAULT_MODEL, client.keys.clone());
         assert_eq!(
             another.complete("s", "u").await.unwrap_err().kind,
-            Failure::RateLimit
+            Failure::Paused
         );
         let other = AiClient::new(
             client.service.clone(),
