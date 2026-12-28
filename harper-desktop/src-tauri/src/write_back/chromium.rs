@@ -12,10 +12,10 @@ pub type MapRange<E> = fn(&E, &str, Span<char>, &Suggestion, CFRange) -> TextRes
 /// The user's selection around one edit, in the text that the edit leaves.
 #[derive(Clone, Copy)]
 pub struct Caret {
-    /// Where the typing left it.
-    now: CFRange,
+    /// Where the write left it.
+    pub now: CFRange,
     /// Where the user had it.
-    home: CFRange,
+    pub home: CFRange,
 }
 
 /// Applies one suggestion, then returns the caret to where the user had it.
@@ -90,7 +90,7 @@ fn edit_suggestion(edit: &TextEdit) -> Suggestion {
     }
 }
 
-fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<bool> {
+pub fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<bool> {
     if caret.now != caret.home {
         let target = target.clone();
         let text = text.to_owned();
@@ -116,7 +116,7 @@ fn move_caret_home(target: &impl Editor, text: &str, caret: Caret) -> TextResult
 }
 
 /// Where a selection lands when `replaced` becomes text that ends at `end`.
-fn shift_selection(selection: CFRange, replaced: CFRange, end: isize) -> CFRange {
+pub fn shift_selection(selection: CFRange, replaced: CFRange, end: isize) -> CFRange {
     let replaced_end = replaced.location + replaced.length;
     let shift = |offset: isize| {
         if offset >= replaced_end {
@@ -148,8 +148,10 @@ impl<E: Editor> Drop for Selection<E> {
             && let Ok(_timeout) = self.target.limit_wait()
             && self.target.check_focus().is_ok()
             && self.target.selected_range().ok() == Some(self.requested)
+            && self.target.set_selected_range(self.original).is_ok()
+            && self.target.check_guard().is_ok()
         {
-            let _ = self.target.set_selected_range(self.original);
+            super::pending::mark_written(false);
         }
     }
 }
@@ -242,6 +244,8 @@ fn apply_native_edit<E: Editor>(
     }
     target.check_guard()?;
     selected.restore = true;
+    // From here on, a key that the user presses replaces the selected text.
+    super::pending::mark_written(true);
     target.set_selected_range(range)?;
     let end = range.location + text.encode_utf16().count() as isize;
     let home = caret.map_or(selected.original, |caret| caret.home);

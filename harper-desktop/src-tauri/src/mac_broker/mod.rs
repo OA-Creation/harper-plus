@@ -35,7 +35,8 @@ use std::time::Duration;
 use std::{collections::HashMap, error::Error as StdError, sync::Mutex, time::Instant};
 
 use crate::os_broker::{
-    AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker, TextCursor,
+    AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker, SentenceWriter,
+    TextCursor,
 };
 use crate::read_gate::ReadGate;
 use crate::rect::ActionableLint;
@@ -51,6 +52,7 @@ use self::accessibility_text::RectCollector;
 use self::core_foundation_utilities::ax_element_attribute;
 use self::focused_target::FocusedTarget;
 use self::screenshot::ScreenshotPoll;
+use self::text_handler::TextHandler;
 use self::window_stability::{
     WINDOW_MOVEMENT_SETTLE_DURATION, WindowMovementState, frontmost_window_frame_for_pid,
     settled_window_state, window_frame_changed,
@@ -81,6 +83,7 @@ pub struct MacBroker {
     input_policy: Option<SendWrapper<Rc<dyn Fn() -> bool>>>,
     wants_cursor: Option<SendWrapper<WantsCursor>>,
     text_cursor: Option<TextCursor>,
+    sentence_writer: Option<SendWrapper<SentenceWriter>>,
 }
 
 impl MacBroker {
@@ -94,6 +97,7 @@ impl MacBroker {
             input_policy: None,
             wants_cursor: None,
             text_cursor: None,
+            sentence_writer: None,
             is_integration_enabled: Box::new(is_integration_enabled),
             application_icon_cache: Mutex::new(HashMap::new()),
             text_handler: Default::default(),
@@ -361,6 +365,7 @@ impl OsBroker for MacBroker {
 
     fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
         self.text_cursor = None;
+        self.sentence_writer = None;
         let input_policy = self
             .input_policy
             .as_ref()
@@ -467,6 +472,13 @@ impl OsBroker for MacBroker {
             && frontmost_window_frame_for_pid(pid)
                 .is_some_and(|frame| !window_frame_changed(window.frame, frame))
         {
+            let (target, handler) = (cursor.target, self.text_handler.clone());
+            let snapshot = cursor.text.clone();
+            self.sentence_writer = Some(SendWrapper::new(Box::new(move |edit| {
+                text_handler::schedule_write(target, move |target| {
+                    handler.write_sentence(target, &snapshot, edit)
+                })
+            })));
             self.text_cursor = Some(TextCursor {
                 app_id: bundle_identifier,
                 text: cursor.text,
@@ -480,6 +492,10 @@ impl OsBroker for MacBroker {
 
     fn take_text_cursor(&mut self) -> Option<TextCursor> {
         self.text_cursor.take()
+    }
+
+    fn take_sentence_writer(&mut self) -> Option<SentenceWriter> {
+        self.sentence_writer.take().map(SendWrapper::take)
     }
 
     fn cursor_position(&self) -> Option<egui::Pos2> {

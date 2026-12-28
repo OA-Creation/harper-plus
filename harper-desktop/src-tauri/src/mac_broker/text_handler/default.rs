@@ -1,7 +1,7 @@
 use super::{TextHandler, TextResult, TextTarget};
 use crate::write_back::{
     Editor,
-    replace::{replace_edit, replace_edits},
+    replace::{replace_edit, replace_edits, replace_sentence},
 };
 use harper_core::{Span, linting::Suggestion};
 use harper_llm::fix_all::TextEdit;
@@ -28,5 +28,14 @@ impl TextHandler for DefaultTextHandler {
         edits: Vec<TextEdit>,
     ) -> TextResult<()> {
         replace_edits(target, snapshot, edits)
+    }
+
+    fn write_sentence(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edit: TextEdit,
+    ) -> TextResult<()> {
+        replace_sentence(target, snapshot, &edit)
     }
 }

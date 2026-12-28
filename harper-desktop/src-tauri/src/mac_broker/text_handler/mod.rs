@@ -46,4 +46,7 @@ pub trait TextHandler: Send + Sync {
         snapshot: &str,
         edits: Vec<TextEdit>,
     ) -> TextResult<()>;
+    /// Replace one whole sentence at character offsets in the original snapshot.
+    fn write_sentence(&self, target: &TextTarget, snapshot: &str, edit: TextEdit)
+    -> TextResult<()>;
 }
