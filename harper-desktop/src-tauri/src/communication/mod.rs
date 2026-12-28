@@ -130,6 +130,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_server_receives_the_states_of_the_ai_services() {
+        let (writer, reader) = duplex(1024);
+        let (responses, replies) = duplex(1024);
+        let mut client = Client::new(replies, writer);
+        let mut server = Server::new(reader, responses, Arc::new(Mutex::new(Config::new())));
+        let expected = vec![crate::ai_status::AiServiceState {
+            id: "first".to_owned(),
+            trouble: Some(crate::ai_status::AiTrouble {
+                failure: harper_ai_client::Failure::RateLimit,
+                at: 7,
+            }),
+            answered_at: Some(5),
+        }];
+        let (ack, request) = tokio::join!(
+            client.report_ai_services(expected.clone()),
+            server.receive_request()
+        );
+        ack.unwrap();
+        assert!(matches!(
+            request.unwrap(),
+            Some(Request::ReportAiServices { states }) if states == expected
+        ));
+    }
+
+    #[tokio::test]
     async fn client_receives_debounce_ms_from_server() {
         let (client_request_writer, server_request_reader) = duplex(16_384);
         let (server_response_writer, client_response_reader) = duplex(16_384);

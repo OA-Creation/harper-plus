@@ -33,6 +33,7 @@ use tokio::{
 use crate::ai_services::{
     AiServices, AiSource, GatedTransport, ServiceTransport, Stop, check_missing,
 };
+use crate::ai_status::AiServiceState;
 use crate::config::AiServiceEntry;
 use crate::rewrite_worker::{RewriteView, RewriteWorker};
 
@@ -527,6 +528,12 @@ impl<T: ServiceTransport> LlmWorker<T> {
         let (_, service) =
             sentences.find(|(span, _)| span.start <= ai.span.start && ai.span.start < span.end)?;
         self.services.as_ref()?.source(*service)
+    }
+
+    /// The states of the services, to report to the main process.
+    pub fn service_states(&self) -> Vec<AiServiceState> {
+        let services = self.services.as_ref();
+        services.map_or(Vec::new(), |services| services.states())
     }
 
     /// What to show about the other versions of the sentence at `cursor`, a character offset in the

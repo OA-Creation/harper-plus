@@ -43,7 +43,7 @@ where
 
     async fn handle_request(&self, request: &Request) -> Response {
         match request {
-            Request::OpenSettings => Response::Ack,
+            Request::OpenSettings | Request::ReportAiServices { .. } => Response::Ack,
             Request::GetLintConfig => Response::GetLintConfig {
                 config: self.config.lock().await.lint_config.clone(),
             },

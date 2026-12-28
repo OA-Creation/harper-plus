@@ -16,6 +16,7 @@ use harper_llm::{
 use tokio::{task::JoinSet, time::timeout};
 
 use crate::ai_route::{AiRoute, Load};
+use crate::ai_status::{AiServiceState, AiTrouble, milliseconds};
 use crate::config::AiServiceEntry;
 use crate::llm_worker::{AiTransport, NotConfirmed, SendPermission, lock, without_answer};
 
@@ -60,6 +61,7 @@ pub struct AiSource {
 }
 
 struct AiService<T> {
+    id: String,
     name: String,
     transport: Arc<T>,
     provider: Provider,
@@ -85,6 +87,7 @@ impl<T: ServiceTransport> AiServices<T> {
             .iter()
             .filter_map(|entry| {
                 Some(AiService {
+                    id: entry.id.clone(),
                     name: entry.name.clone(),
                     transport: Arc::new(make_transport(entry)?),
                     provider: entry.provider.into(),
@@ -126,6 +129,23 @@ impl<T: ServiceTransport> AiServices<T> {
             service.transport.key_changed();
         }
         lock(&self.route).retry_now();
+    }
+
+    /// What the settings window and the menu bar show.
+    pub fn states(&self) -> Vec<AiServiceState> {
+        let route = lock(&self.route);
+        let last = route.last_answer();
+        let state = |(service, AiService { id, .. }): (usize, &AiService<T>)| AiServiceState {
+            id: id.clone(),
+            trouble: route.trouble(service).map(|(failure, at)| AiTrouble {
+                failure,
+                at: milliseconds(at),
+            }),
+            answered_at: last
+                .filter(|(last, _)| *last == service)
+                .map(|(_, at)| milliseconds(at)),
+        };
+        self.list.iter().enumerate().map(state).collect()
     }
 
     /// Who gave an answer, or `None` when there is only one service that could.

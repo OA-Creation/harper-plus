@@ -27,7 +27,10 @@ pub fn tr_in(language: UiLanguage, text: &str) -> &str {
 
 /// Translates a text and replaces each `{name}` with its value.
 pub fn tr_with(text: &str, values: &[(&str, &str)]) -> String {
-    let mut rest = tr(text);
+    fill(tr(text), values)
+}
+
+pub fn fill(mut rest: &str, values: &[(&str, &str)]) -> String {
     let mut filled = String::new();
     while let Some(start) = rest.find('{') {
         filled.push_str(&rest[..start]);
@@ -51,6 +54,18 @@ fn chinese(text: &str) -> Option<&'static str> {
         "Settings" => "设置",
         "Report Issue" => "反馈问题",
         "Quit" => "退出",
+        "AI uses {name}" => "AI 正在用 {name}",
+        "“{name}” is not running" => "“{name}”没有打开",
+        "Cannot connect to “{name}”" => "连不上“{name}”",
+        "“{name}” is too slow" => "“{name}”回答太慢",
+        "The key of “{name}” does not work" => "“{name}”的密钥不能用",
+        "“{name}” does not have this model" => "“{name}”没有这个模型",
+        "“{name}” has no credit left" => "“{name}”没有额度了",
+        "“{name}” is at its usage limit" => "“{name}”用得太多，被限制了",
+        "“{name}” refused the request" => "“{name}”拒绝了请求",
+        "Harper cannot read the answers of “{name}”" => "“{name}”的回答读不懂",
+        "“{name}” has an error" => "“{name}”出错了",
+        "“{name}” runs its model in another place" => "“{name}”的模型在别的地方运行",
 
         // Popup
         "Tip" => "小提示",

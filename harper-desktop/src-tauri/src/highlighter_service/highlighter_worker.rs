@@ -1,5 +1,6 @@
 use super::highlighter_process::HighlighterProcess;
 use crate::{
+    ai_status::AiStatus,
     communication::{Request, Server},
     config::Config,
     windows::show_settings_window,
@@ -80,6 +81,7 @@ impl HighlighterWorker {
 
                         let end =
                             run_server_until_shutdown(&mut server, shutdown_receiver, &app).await;
+                        AiStatus::report(&app, None);
                         highlighter_process.terminate().await;
                         end
                     },
@@ -186,6 +188,9 @@ where
                         }) {
                             eprintln!("failed to schedule settings window: {error}");
                         }
+                    }
+                    Ok(Some(Request::ReportAiServices { states })) => {
+                        AiStatus::report(app, Some(states));
                     }
                     Ok(Some(_)) => {}
                     Ok(None) => return End::Unexpected,

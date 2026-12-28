@@ -6,14 +6,14 @@ use tauri::tray::TrayIconBuilder;
 use tokio::time::sleep;
 use tracing::error;
 
-use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder};
+use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::runtime::Runtime as AsyncRuntime;
 use tokio::sync::Mutex;
 
+use crate::ai_status::AiStatus;
 use crate::config::Config;
 use crate::highlighter_service::HighlighterService;
-use crate::ui_language::UiLanguage;
 use crate::ui_text::tr_in;
 use crate::windows::{open_issue_report, show_editor_window, show_settings_window};
 
@@ -21,19 +21,25 @@ const TRAY_ID: &str = "main";
 const REWRITES_ID: &str = "show-rewrites";
 
 /// Defines the layout of the tray menu.
-fn tray_menu<R: Runtime, M: Manager<R>>(
-    manager: &M,
-    language: UiLanguage,
-    shows_rewrites: bool,
-) -> tauri::Result<Menu<R>> {
+fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M, config: &Config) -> tauri::Result<Menu<R>> {
+    let language = config.ui_language;
     let rewrites = CheckMenuItemBuilder::with_id(
         REWRITES_ID,
         tr_in(language, "Show Formal and Casual Versions"),
     )
-    .checked(shows_rewrites)
+    .checked(config.rewrites.is_shown())
     .build(manager)?;
-    MenuBuilder::new(manager)
-        .text("toggle-service", tr_in(language, "Toggle Service"))
+    let mut menu = MenuBuilder::new(manager);
+    let ai_lines = manager.state::<AiStatus>().menu_lines(config);
+    for line in &ai_lines {
+        // Only information. A `&` would mark a shortcut.
+        let item = MenuItemBuilder::new(line.replace('&', "&&")).enabled(false);
+        menu = menu.item(&item.build(manager)?);
+    }
+    if !ai_lines.is_empty() {
+        menu = menu.separator();
+    }
+    menu.text("toggle-service", tr_in(language, "Toggle Service"))
         .item(&rewrites)
         .text("open-editor", tr_in(language, "Open Editor"))
         .text("settings", tr_in(language, "Settings"))
@@ -42,14 +48,24 @@ fn tray_menu<R: Runtime, M: Manager<R>>(
         .build()
 }
 
-pub fn update_tray_menu<R: Runtime>(
-    app: &AppHandle<R>,
-    language: UiLanguage,
-    shows_rewrites: bool,
-) -> tauri::Result<()> {
+/// Call it on the main thread, because a menu waits for it.
+pub fn update_tray_menu<R: Runtime>(app: &AppHandle<R>, config: &Config) -> tauri::Result<()> {
     match app.tray_by_id(TRAY_ID) {
-        Some(tray) => tray.set_menu(Some(tray_menu(app, language, shows_rewrites)?)),
+        Some(tray) => tray.set_menu(Some(tray_menu(app, config)?)),
         None => Ok(()),
+    }
+}
+
+/// Shows changed settings in the menu.
+pub fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) {
+    let menu_app = app.clone();
+    let result = app.run_on_main_thread(move || {
+        let config: State<Arc<Mutex<Config>>> = menu_app.state();
+        let _ = update_tray_menu(&menu_app, &config.blocking_lock())
+            .inspect_err(|error| error!("Could not update the menu: {error}"));
+    });
+    if let Err(error) = result {
+        error!("Could not update the menu: {error}");
     }
 }
 
@@ -62,7 +78,7 @@ fn toggle_rewrites(app: &AppHandle) {
         error!("Could not save the menu switch: {error}");
     }
     // The menu has already moved the tick, also when saving failed.
-    let _ = update_tray_menu(app, config.ui_language, config.rewrites.is_shown())
+    let _ = update_tray_menu(app, &config)
         .inspect_err(|err| error!("Could not update the menu: {err}"));
     drop(config);
     #[cfg(target_os = "macos")]
@@ -75,10 +91,7 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
 
     let initial_is_running = highlighter_service.is_running();
     let config: State<Arc<Mutex<Config>>> = app.state();
-    let menu = {
-        let config = config.blocking_lock();
-        tray_menu(app, config.ui_language, config.rewrites.is_shown())?
-    };
+    let menu = tray_menu(app, &config.blocking_lock())?;
 
     let tray_icon = TrayIconBuilder::with_id(TRAY_ID)
         .icon(menu_bar_icon(initial_is_running)?)

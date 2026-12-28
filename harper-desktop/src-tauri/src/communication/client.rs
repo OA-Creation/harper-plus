@@ -1,3 +1,4 @@
+use crate::ai_status::AiServiceState;
 use crate::config::RewriteSettings;
 use crate::ui_language::UiLanguage;
 use harper_core::{
@@ -149,6 +150,14 @@ where
             open,
         })
         .await
+    }
+
+    pub async fn report_ai_services(
+        &mut self,
+        states: Vec<AiServiceState>,
+    ) -> Result<(), ProtocolError> {
+        self.send_ack_request(Request::ReportAiServices { states })
+            .await
     }
 
     pub async fn get_ai_settings(&mut self) -> Result<AiAccess, ProtocolError> {
