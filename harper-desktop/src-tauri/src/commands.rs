@@ -4,7 +4,7 @@
 use crate::ai_model_commands::*;
 use crate::ai_service_commands::*;
 use crate::ai_status::*;
-use crate::config::{AiChoice, AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
+use crate::config::{AiChoice, AiProvider, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
 use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, OsBroker};
@@ -12,16 +12,13 @@ use crate::ui_language::UiLanguage;
 use crate::{IntegrationView, PlatformBroker};
 use base64::{Engine as _, engine::general_purpose};
 #[cfg(target_os = "macos")]
-use harper_ai_client::ModelCheck;
-#[cfg(target_os = "macos")]
-use harper_ai_client::{AiClient, ApiKey, KeyStore, Keychain};
-use harper_ai_client::{Provider as AiClientProvider, Service, is_level};
+use harper_ai_client::{ApiKey, KeyStore, Keychain};
+use harper_ai_client::{Provider as AiClientProvider, Service};
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints,
     linting::FlatConfig,
     spell::{Dictionary, MutableDictionary},
 };
-use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 use tauri::ipc::Invoke;
 use tauri::{Emitter, Manager, Runtime, State};
@@ -56,8 +53,6 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         ignore_lint,
         add_to_dictionary,
         get_integrations,
-        get_ai_settings,
-        set_ai_settings,
         get_ai_services,
         set_ai_services,
         get_ai_service_states,
@@ -71,8 +66,6 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         save_ai_api_key,
         #[cfg(target_os = "macos")]
         delete_ai_api_key,
-        #[cfg(target_os = "macos")]
-        check_ai_model,
         list_ai_models,
         get_local_ai_levels,
         test_ai_model,
@@ -446,10 +439,6 @@ async fn get_integrations(
         .collect())
 }
 
-fn ai_service(settings: &AiSettings) -> Result<Service, String> {
-    ai_service_at(settings.provider, &settings.service_address)
-}
-
 pub fn ai_service_at(provider: AiProvider, service_address: &str) -> Result<Service, String> {
     let provider = match provider {
         AiProvider::Anthropic => AiClientProvider::Anthropic,
@@ -459,54 +448,6 @@ pub fn ai_service_at(provider: AiProvider, service_address: &str) -> Result<Serv
         "Enter a correct service address. Use HTTPS, or HTTP for a service on your computer."
             .to_owned()
     })
-}
-
-#[tauri::command]
-async fn get_ai_settings(config: State<'_, Arc<Mutex<Config>>>) -> Result<AiSettings, String> {
-    Ok(config.lock().await.stored_ai_settings())
-}
-
-#[tauri::command]
-async fn set_ai_settings<R: Runtime>(
-    mut ai_settings: AiSettings,
-    config: State<'_, Arc<Mutex<Config>>>,
-    app: tauri::AppHandle<R>,
-) -> Result<(), String> {
-    ai_settings.service_address = ai_settings.service_address.trim().to_owned();
-    ai_settings.model = ai_settings.model.trim().to_owned();
-    if ai_settings.model.is_empty() {
-        return Err("Enter a model name.".to_owned());
-    }
-    ai_settings.level = ai_settings.level.filter(|level| is_level(level));
-    ai_service(&ai_settings)?;
-
-    let mut config = config.lock().await;
-    let choices = remembered_choices(&config.ai_choices, [&config.ai_settings, &ai_settings]);
-    let previous = (config.ai_settings.clone(), config.ai_services.clone());
-    config.use_only(ai_settings)?;
-    let previous_choices = std::mem::replace(&mut config.ai_choices, choices);
-    if let Err(error) = config.save_to_system().await {
-        (config.ai_settings, config.ai_services) = previous;
-        config.ai_choices = previous_choices;
-        return Err(error.to_string());
-    }
-    crate::tray::refresh_tray_menu(&app);
-    #[cfg(target_os = "macos")]
-    crate::mac_broker::notifications::post_settings_changed();
-    Ok(())
-}
-
-fn remembered_choices<'a>(
-    choices: &BTreeMap<String, AiChoice>,
-    used: impl IntoIterator<Item = &'a AiSettings>,
-) -> BTreeMap<String, AiChoice> {
-    let mut choices = choices.clone();
-    for settings in used {
-        if let Ok(service) = ai_service(settings) {
-            choices.insert(service.account(), settings.into());
-        }
-    }
-    choices
 }
 
 /// The model and level last used with a service, or `None` if it was never used.
@@ -567,28 +508,6 @@ async fn delete_ai_api_key(
         .map_err(|_| "Harper could not delete the key from the keychain (钥匙串).".to_owned())?;
     config.lock().await.ai_key_changes += 1;
     Ok(())
-}
-
-#[cfg(target_os = "macos")]
-#[derive(Debug, Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "kebab-case")]
-enum AiModelCheckStatus {
-    Offered,
-    Unlisted,
-}
-
-#[cfg(target_os = "macos")]
-#[tauri::command]
-async fn check_ai_model(
-    config: State<'_, Arc<Mutex<Config>>>,
-) -> Result<AiModelCheckStatus, String> {
-    let settings = config.lock().await.ai_settings.clone();
-    let client = AiClient::new(ai_service(&settings)?, settings.model, Arc::new(Keychain));
-    match client.check_model().await {
-        ModelCheck::Offered => Ok(AiModelCheckStatus::Offered),
-        ModelCheck::Unlisted => Ok(AiModelCheckStatus::Unlisted),
-        ModelCheck::Unavailable(error) => Err(error.to_string()),
-    }
 }
 
 #[tauri::command]
@@ -821,37 +740,4 @@ fn search_apps(
         .read()
         .map_err(|error| format!("Failed to read platform broker: {error}"))?
         .search_apps(&query)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ai_service, remembered_choices};
-    use crate::config::{AiProvider, AiSettings};
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn each_service_keeps_its_own_model_and_level() {
-        let first = AiSettings {
-            level: Some("low".to_owned()),
-            ..AiSettings::default()
-        };
-        let second = AiSettings {
-            provider: AiProvider::OpenAiCompatible,
-            service_address: "https://ai.example.com/v1".to_owned(),
-            model: "writer-model".to_owned(),
-            ..AiSettings::default()
-        };
-        let changed = AiSettings {
-            model: "other-model".to_owned(),
-            ..second.clone()
-        };
-        let account = |settings| ai_service(settings).unwrap().account();
-
-        let choices = remembered_choices(&BTreeMap::new(), [&first, &second]);
-        let choices = remembered_choices(&choices, [&second, &changed]);
-
-        assert_eq!(choices.len(), 2);
-        assert_eq!(choices[&account(&first)], (&first).into());
-        assert_eq!(choices[&account(&second)], (&changed).into());
-    }
 }
