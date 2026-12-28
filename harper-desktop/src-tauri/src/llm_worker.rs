@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harper_ai_client::{AiClient, Failure, KeyStore, Provider, Service, Transport};
+use harper_ai_client::{AiClient, Failure, KeyStore, Transport};
 use harper_core::{
     Dialect, Document, IgnoredLints,
     linting::Lint,
@@ -26,11 +26,15 @@ use harper_llm::{
 };
 use tokio::{
     runtime::{Builder, Runtime},
-    sync::Mutex,
+    sync::{Mutex, watch},
     task::JoinHandle,
+    time::timeout,
 };
 
-use crate::config::{AiProvider, AiSettings};
+use crate::ai_services::{
+    AiServices, GatedTransport, ServiceTransport, Stop, check_missing, failure_of,
+};
+use crate::config::AiServiceEntry;
 use crate::rewrite_worker::{RewriteView, RewriteWorker};
 
 const CHECK_DEBOUNCE: Duration = Duration::from_millis(600);
@@ -42,15 +46,20 @@ const UNFINISHED_INTERVAL: Duration = Duration::from_secs(8);
 /// Longer texts are not sent, to limit the cost of opening a large document.
 const MAX_TEXT_BYTES: usize = 16_000;
 const MAX_FAILED_TEXTS: usize = 32;
+/// How long a check waits until its text is read again. That happens many times a second.
+const READ_LIMIT: Duration = Duration::from_secs(2);
 
 pub type FailedTexts = Arc<StdMutex<BTreeSet<String>>>;
-type TransportFactory<T> = Box<dyn Fn(&AiSettings) -> Option<T>>;
+type TransportFactory<T> = Box<dyn Fn(&AiServiceEntry) -> Option<T>>;
 
 pub struct LlmCheckRequest<'a> {
     pub text: &'a str,
     /// The delay of the local lints, which must exist first because they win over AI lints.
     pub local_debounce: Duration,
-    pub settings: &'a AiSettings,
+    /// Those that may get the text, in their order.
+    pub services: &'a [AiServiceEntry],
+    /// Tells when a key was saved or deleted.
+    pub key_changes: u64,
     pub dialect: Dialect,
     pub dictionary: &'a MutableDictionary,
 }
@@ -58,7 +67,7 @@ pub struct LlmCheckRequest<'a> {
 /// Everything a cached answer depends on besides the sentence.
 #[derive(PartialEq)]
 struct CheckerInputs {
-    settings: AiSettings,
+    services: Vec<AiServiceEntry>,
     dialect: Dialect,
     dictionary: MutableDictionary,
 }
@@ -91,34 +100,11 @@ impl<F: Fn() -> bool + Send + Sync + 'static> SendPermission for F {
 #[error("checking may no longer be allowed")]
 pub struct NotConfirmed;
 
-/// Sends nothing without a new confirmation from the permission of the running check.
-pub struct GatedTransport<T> {
-    transport: T,
-    pub permission: Option<Arc<dyn SendPermission>>,
-    /// Whether the key was missing or refused, and no request got through since.
-    key_failed: Arc<AtomicBool>,
-}
-
-impl<T: LlmTransport> LlmTransport for GatedTransport<T> {
-    async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
-        let confirmed = match &self.permission {
-            Some(permission) => permission.confirm().await,
-            None => false,
-        };
-        anyhow::ensure!(confirmed, NotConfirmed);
-        let result = self.transport.complete(system, user).await;
-        match &result {
-            Ok(_) => self.key_failed.store(false, Ordering::Relaxed),
-            Err(error) if is_key_failure(error) => self.key_failed.store(true, Ordering::Relaxed),
-            Err(_) => {}
-        }
-        result
-    }
-}
-
 /// Lets a check whose text was replaced finish its request, but not start another one.
 struct UntilReplaced {
     permission: Arc<dyn SendPermission>,
+    /// Changes each time the event loop finds the same text again, with the settings of that time.
+    reads: watch::Receiver<()>,
     replaced: Arc<AtomicBool>,
 }
 
@@ -130,6 +116,15 @@ impl SendPermission for UntilReplaced {
     fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         let replaced = || self.replaced.load(Ordering::SeqCst);
         Box::pin(async move { !replaced() && self.permission.confirm().await && !replaced() })
+    }
+
+    fn confirm_switch(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(async move {
+            let mut reads = self.reads.clone();
+            reads.mark_unchanged();
+            // The event loop may be busy and not know yet that the user went on.
+            matches!(timeout(READ_LIMIT, reads.changed()).await, Ok(Ok(()))) && self.confirm().await
+        })
     }
 }
 
@@ -300,7 +295,7 @@ impl KeptCheck {
 ///
 /// The highlighter reads one editor at a time, so only the latest text is tracked. Answers are
 /// cached per sentence, and returning to an earlier text does not send its sentences again.
-pub struct LlmWorker<T: LlmTransport + 'static> {
+pub struct LlmWorker<T: ServiceTransport> {
     runtime: Runtime,
     make_transport: TransportFactory<T>,
     inputs: Option<CheckerInputs>,
@@ -314,15 +309,17 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     /// Texts whose request failed since the last success. Survives `cancel`, so that switching
     /// apps during an outage does not send them again.
     failed_texts: FailedTexts,
-    /// See [`GatedTransport`].
-    key_failed: Arc<AtomicBool>,
+    services: Option<Arc<AiServices<T>>>,
+    key_changes: u64,
+    /// See [`UntilReplaced`].
+    reads: watch::Sender<()>,
     /// When the last check of an unfinished sentence started.
     last_unfinished: Option<Instant>,
     pub rewrites: RewriteWorker<T>,
 }
 
-impl<T: LlmTransport + 'static> LlmWorker<T> {
-    pub fn new(make_transport: impl Fn(&AiSettings) -> Option<T> + 'static) -> Self {
+impl<T: ServiceTransport> LlmWorker<T> {
+    pub fn new(make_transport: impl Fn(&AiServiceEntry) -> Option<T> + 'static) -> Self {
         Self {
             runtime: Builder::new_multi_thread()
                 .worker_threads(1)
@@ -337,7 +334,9 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             current: None,
             kept: None,
             failed_texts: FailedTexts::default(),
-            key_failed: Arc::default(),
+            services: None,
+            key_changes: 0,
+            reads: watch::Sender::default(),
             last_unfinished: None,
             rewrites: RewriteWorker::new(),
         }
@@ -352,7 +351,12 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     ///
     /// A last sentence without final punctuation gets its own check after a longer pause.
     pub fn lints(&mut self, request: LlmCheckRequest<'_>, ignored: &IgnoredLints) -> Vec<Lint> {
-        if !request.settings.enabled || request.text.len() > MAX_TEXT_BYTES {
+        if request.services.is_empty()
+            && let Some(services) = &self.services
+        {
+            services.stop_loads();
+        }
+        if request.services.is_empty() || request.text.len() > MAX_TEXT_BYTES {
             self.cancel();
             return Vec::new();
         }
@@ -384,6 +388,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 latest: None,
             });
         }
+        self.reads.send_replace(());
         let current = self.current.as_mut().expect("current text was just set");
 
         let settled = current.since.elapsed();
@@ -442,6 +447,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 unfinished.is_some(),
                 self.failed_texts.clone(),
                 permission,
+                self.reads.subscribe(),
             ));
         }
     }
@@ -463,7 +469,10 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             return LlmState::Unavailable;
         };
         let checked_sentences = current.sentences(&self.config);
-        let key_failed = self.key_failed.load(Ordering::Relaxed);
+        let key_failed = self
+            .services
+            .as_ref()
+            .is_some_and(|services| services.all_keys_failed());
         let sentences = checked_sentences
             .iter()
             .map(|sentence| LlmSentence {
@@ -532,10 +541,14 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     }
 
     fn cursor_sentence(&self, text: &str, cursor: usize) -> Option<(&CurrentText, CursorSentence)> {
+        // The versions come from the first service only.
+        self.services
+            .as_ref()
+            .filter(|first| !first.key_failed(0))?;
         let current = self
             .current
             .as_ref()
-            .filter(|current| current.text == text && !self.key_failed.load(Ordering::Relaxed))?;
+            .filter(|current| current.text == text)?;
         let sentences = current.sentences(&self.config);
         let at = sentence_at_cursor(text, sentences, &self.config, cursor)?;
         Some((current, at))
@@ -596,32 +609,31 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
 
     fn refresh_checker(&mut self, request: &LlmCheckRequest<'_>) {
         let unchanged = self.inputs.as_ref().is_some_and(|inputs| {
-            inputs.settings == *request.settings
+            inputs.services == request.services
                 && inputs.dialect == request.dialect
                 && inputs.dictionary == *request.dictionary
         });
+        let keys_changed =
+            std::mem::replace(&mut self.key_changes, request.key_changes) != request.key_changes;
+        // Also before the services are replaced, because the new ones read the same keys.
+        if keys_changed && let Some(services) = &self.services {
+            services.key_changed();
+            lock(&self.failed_texts).clear();
+        }
         if unchanged {
             return;
         }
         self.cancel();
         lock(&self.failed_texts).clear();
-        // A stopped check can still write to the old one.
-        self.key_failed = Arc::default();
         self.inputs = Some(CheckerInputs {
-            settings: request.settings.clone(),
+            services: request.services.to_vec(),
             dialect: request.dialect,
             dictionary: request.dictionary.clone(),
         });
         self.config = checker_config(request);
-        let transport = || {
-            Some(GatedTransport {
-                transport: (self.make_transport)(request.settings)?,
-                permission: None,
-                key_failed: self.key_failed.clone(),
-            })
-        };
-        let (checker, rewriter) = (transport(), transport());
-        self.checker = checker.map(|transport| {
+        self.services = AiServices::new(request.services, &self.make_transport);
+        let transport = || self.services.as_ref().map(AiServices::transport);
+        self.checker = transport().map(|transport| {
             Arc::new(Mutex::new(LlmChecker::new(
                 transport,
                 self.config.clone(),
@@ -629,7 +641,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             )))
         });
         self.rewrites.replace_rewriter(
-            rewriter
+            transport()
                 .map(|transport| Rewriter::new(transport, self.config.clone(), request.dialect)),
         );
     }
@@ -647,18 +659,20 @@ fn checker_config(request: &LlmCheckRequest<'_>) -> LlmConfig {
     }
 }
 
-fn start_check<T: LlmTransport + 'static>(
+fn start_check<T: ServiceTransport>(
     runtime: &Runtime,
     checker: Arc<Mutex<LlmChecker<GatedTransport<T>>>>,
     text: String,
     with_unfinished: bool,
     failed_texts: FailedTexts,
     permission: Arc<dyn SendPermission>,
+    reads: watch::Receiver<()>,
 ) -> Check {
     let (sender, results) = mpsc::channel();
     let replaced = Arc::new(AtomicBool::new(false));
     let permission: Arc<dyn SendPermission> = Arc::new(UntilReplaced {
         permission,
+        reads,
         replaced: replaced.clone(),
     });
     let task = runtime.spawn(async move {
@@ -705,30 +719,21 @@ fn start_check<T: LlmTransport + 'static>(
                 asked: next.to_vec(),
             });
         };
-        let requests = checker.check_missing_with(lookup.missing, show_answers);
-        let result = while_permitted(&*permission, requests).await;
-        let result = match result {
-            Some(Err(error))
-                if error.is::<NotConfirmed>() || is_failure(&error, Failure::Paused) =>
-            {
-                None
+        let requests = check_missing(&mut checker, &document, lookup.missing, show_answers);
+        let result = while_permitted(&*permission, requests)
+            .await
+            .unwrap_or(Err(Stop::Interrupted));
+        let interrupted = result == Err(Stop::Interrupted);
+        let failed = result == Err(Stop::Failed);
+        let succeeded = result.is_ok();
+        if succeeded {
+            lock(&failed_texts).clear();
+        } else if failed {
+            let mut failed_texts = lock(&failed_texts);
+            if failed_texts.len() >= MAX_FAILED_TEXTS {
+                failed_texts.pop_first();
             }
-            result => result,
-        };
-        let interrupted = result.is_none();
-        let failed = matches!(&result, Some(Err(error)) if !is_key_failure(error));
-        let succeeded = matches!(result, Some(Ok(())));
-        match result {
-            Some(Ok(())) => lock(&failed_texts).clear(),
-            Some(Err(error)) if is_key_failure(&error) => {}
-            None => {}
-            Some(Err(_)) => {
-                let mut failed_texts = lock(&failed_texts);
-                if failed_texts.len() >= MAX_FAILED_TEXTS {
-                    failed_texts.pop_first();
-                }
-                failed_texts.insert(text);
-            }
+            failed_texts.insert(text);
         }
         let lookup = checker.lookup(&document);
         let unanswered = unanswered(&lookup, failed);
@@ -795,15 +800,9 @@ pub fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Whether the request failed because of the key. It cost nothing, and it may work once the user
-/// changes the key, which the worker cannot observe.
+/// changes the key.
 pub fn is_key_failure(error: &anyhow::Error) -> bool {
-    is_failure(error, Failure::Credentials)
-}
-
-fn is_failure(error: &anyhow::Error, kind: Failure) -> bool {
-    error
-        .downcast_ref::<harper_ai_client::Error>()
-        .is_some_and(|error| error.kind == kind)
+    failure_of(error) == Some(Failure::Credentials)
 }
 
 pub struct AiTransport(pub AiClient);
@@ -814,21 +813,18 @@ impl LlmTransport for AiTransport {
     }
 }
 
-/// Builds a client for the selected service. Its key is read in the background for each request.
-/// Without a key, only a service on this computer gets requests.
-pub fn platform_transport() -> impl Fn(&AiSettings) -> Option<AiTransport> {
+/// Builds a client for a service. Its key is read in the background for each request. Without a
+/// key, only a service on this computer gets requests.
+pub fn transport_to(entry: &AiServiceEntry, keys: Arc<dyn KeyStore>) -> Option<AiTransport> {
+    let client = AiClient::new(entry.service()?, entry.model.clone(), keys)
+        .key_optional()
+        .with_level(entry.level.clone());
+    Some(AiTransport(client))
+}
+
+pub fn platform_transport() -> impl Fn(&AiServiceEntry) -> Option<AiTransport> {
     let keys = platform_key_store();
-    move |settings| {
-        let provider = match settings.provider {
-            AiProvider::Anthropic => Provider::Anthropic,
-            AiProvider::OpenAiCompatible => Provider::OpenAiCompatible,
-        };
-        let service = Service::new(provider, &settings.service_address).ok()?;
-        let client = AiClient::new(service, settings.model.clone(), keys.clone()?)
-            .key_optional()
-            .with_level(settings.level.clone());
-        Some(AiTransport(client))
-    }
+    move |entry| transport_to(entry, keys.clone()?)
 }
 
 /// Harper stores AI keys only in the macOS keychain, so other platforms have no AI check.

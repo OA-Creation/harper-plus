@@ -226,11 +226,13 @@ impl AiRoute {
     }
 
     /// Why the service failed last, until it answers again.
+    #[cfg_attr(not(test), expect(dead_code, reason = "it is not shown yet"))]
     pub fn problem(&self, service: usize) -> Option<Failure> {
         self.services[service].problem
     }
 
     /// The service that gave the last answer.
+    #[cfg_attr(not(test), expect(dead_code, reason = "it is not shown yet"))]
     pub fn last_answer(&self) -> Option<usize> {
         self.last_answer
     }

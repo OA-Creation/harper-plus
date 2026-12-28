@@ -10,12 +10,12 @@ use std::{
 };
 
 use harper_core::Span;
-use harper_llm::{LlmTransport, Rewrite, RewriteOutcome, Rewriter, rewrite::can_rewrite};
+use harper_llm::{Rewrite, RewriteOutcome, Rewriter, rewrite::can_rewrite};
 use tokio::{runtime::Runtime, sync::Mutex, task::JoinHandle};
 
+use crate::ai_services::{GatedTransport, ServiceTransport};
 use crate::llm_worker::{
-    Corrections, FailedTexts, GatedTransport, NotConfirmed, SendPermission, is_key_failure, lock,
-    while_permitted,
+    Corrections, FailedTexts, NotConfirmed, SendPermission, is_key_failure, lock, while_permitted,
 };
 
 /// The cursor must stay in a sentence for this long, so that passing through a text sends nothing.
@@ -65,7 +65,7 @@ impl Drop for Request {
     }
 }
 
-pub struct RewriteWorker<T: LlmTransport + 'static> {
+pub struct RewriteWorker<T: ServiceTransport> {
     // Only the request locks this for longer, and at most one exists.
     rewriter: Option<Arc<Mutex<Rewriter<GatedTransport<T>>>>>,
     target: Option<Target>,
@@ -75,7 +75,7 @@ pub struct RewriteWorker<T: LlmTransport + 'static> {
     applied: HashSet<String>,
 }
 
-impl<T: LlmTransport + 'static> RewriteWorker<T> {
+impl<T: ServiceTransport> RewriteWorker<T> {
     pub fn new() -> Self {
         Self {
             rewriter: None,
