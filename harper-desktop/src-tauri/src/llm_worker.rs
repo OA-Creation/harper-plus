@@ -19,7 +19,7 @@ use harper_core::{
     spell::{Dictionary, MutableDictionary},
 };
 use harper_llm::{
-    LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport, Sentence,
+    CursorSentence, LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport, Lookup, Sentence,
     fix_all::{LlmSentence, LlmState},
     sentences,
 };
@@ -119,12 +119,37 @@ struct Checked {
     failed: bool,
     /// The last sentence, when this check left it out because it has no final punctuation.
     unfinished: Option<String>,
+    /// The sentences without an answer when the check failed.
+    unanswered: Vec<String>,
+}
+
+/// What the AI check knows about one sentence.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the strip is not connected yet")
+)]
+#[derive(Debug, PartialEq)]
+pub enum Corrections {
+    /// The check waits for a longer pause or for its turn.
+    NotStarted,
+    Running,
+    Failed,
+    /// The sentence after its corrections.
+    Known(String),
 }
 
 /// A running or finished check. Dropping it aborts the request and discards its results.
 struct Check {
     task: JoinHandle<()>,
     results: Receiver<Checked>,
+    /// Whether it includes a last sentence without final punctuation.
+    with_unfinished: bool,
+}
+
+impl Check {
+    fn is_running(&self) -> bool {
+        !self.task.is_finished()
+    }
 }
 
 impl Drop for Check {
@@ -158,6 +183,45 @@ impl CurrentText {
             sentences.retain(|sentence| sentence.complete || sentence.span.end >= end);
             sentences
         })
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    fn corrections(&self, at: &CursorSentence) -> Corrections {
+        let without_answer = match &self.check {
+            Some(check) if check.is_running() && (at.checked.complete || check.with_unfinished) => {
+                Corrections::Running
+            }
+            _ => Corrections::NotStarted,
+        };
+        let Some(checked) = &self.latest else {
+            return without_answer;
+        };
+        let contains = |list: &[String]| list.contains(&at.checked.text);
+        if contains(&checked.unanswered) {
+            return Corrections::Failed;
+        }
+        if contains(&checked.pending) {
+            return without_answer;
+        }
+        let mut lints: Vec<&Lint> = checked
+            .lints
+            .iter()
+            .filter(|lint| lint.span.start >= at.span.start && lint.span.end <= at.span.end)
+            .collect();
+        lints.sort_by_key(|lint| std::cmp::Reverse(lint.span.start));
+        let mut corrected = at.text.chars().collect();
+        for lint in lints {
+            if let Some(suggestion) = lint.suggestions.first() {
+                suggestion.apply(
+                    lint.span.pulled_by(at.span.start).unwrap_or(lint.span),
+                    &mut corrected,
+                );
+            }
+        }
+        Corrections::Known(corrected.into_iter().collect())
     }
 
     /// Takes the newest results. An interrupted check starts again once the text has waited anew.
@@ -452,6 +516,7 @@ fn start_check<T: LlmTransport + 'static>(
         }
         let failed_before = lock(&failed_texts).contains(&text);
         let request = !lookup.missing.is_empty() && !failed_before;
+        let unanswered_before = unanswered(&lookup, failed_before);
         let _ = sender.send(Checked {
             document: document.clone(),
             lints: lookup.lints,
@@ -466,6 +531,7 @@ fn start_check<T: LlmTransport + 'static>(
                     .collect()
             },
             interrupted: false,
+            unanswered: unanswered_before,
             failed: failed_before && (!lookup.missing.is_empty() || lookup.unfinished.is_some()),
             unfinished: lookup.unfinished.filter(|_| !request && !failed_before),
         });
@@ -496,6 +562,7 @@ fn start_check<T: LlmTransport + 'static>(
             }
         }
         let lookup = checker.lookup(&document);
+        let unanswered = unanswered(&lookup, failed);
         let _ = sender.send(Checked {
             document,
             lints: lookup.lints,
@@ -515,11 +582,21 @@ fn start_check<T: LlmTransport + 'static>(
                     .collect()
             },
             interrupted,
+            unanswered,
             failed,
             unfinished: lookup.unfinished.filter(|_| succeeded),
         });
     });
-    Check { task, results }
+    Check {
+        task,
+        results,
+        with_unfinished,
+    }
+}
+
+fn unanswered(lookup: &Lookup, failed: bool) -> Vec<String> {
+    let sentences = lookup.missing.iter().chain(&lookup.unfinished);
+    sentences.filter(|_| failed).cloned().collect()
 }
 
 /// Runs `requests` until the permission ends, which gives `None`.
