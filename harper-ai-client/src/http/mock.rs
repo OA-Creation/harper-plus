@@ -209,6 +209,31 @@ async fn timeout_and_cancel() {
         assert!(task.await.unwrap_err().is_cancelled());
     }
 }
+
+#[test]
+fn a_local_model_gets_more_time() {
+    for (address, low, high) in [
+        ("http://localhost:11434", 180, 180),
+        ("https://example.org", 60, 120),
+    ] {
+        for (level, seconds) in [("low", low), ("high", high)] {
+            let service = Service::new(Provider::OpenAiCompatible, address).unwrap();
+            let client = client(service).with_level(Some(level.to_owned()));
+            assert_eq!(client.timeout, Duration::from_secs(seconds), "{address}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_local_server_is_offline() {
+    let (listener, service) = listen(Provider::OpenAiCompatible).await;
+    drop(listener);
+    let mut client = client(service).key_optional();
+    client.keys = Arc::new(Memory::default());
+    let error = client.complete("s", "u").await.unwrap_err();
+    assert_eq!(error.kind, Failure::Offline);
+}
+
 #[tokio::test]
 async fn lists_are_advisory() {
     for provider in PROVIDERS {

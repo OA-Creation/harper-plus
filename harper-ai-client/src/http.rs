@@ -151,11 +151,13 @@ impl Service {
 
 impl AiClient {
     pub fn new(service: Service, model: impl Into<String>, keys: Arc<dyn KeyStore>) -> Self {
+        // A model on this computer first has to load, and then writes more slowly.
+        let timeout = Duration::from_secs(if service.is_local() { 180 } else { 60 });
         Self {
             service,
             model: model.into(),
             keys,
-            timeout: Duration::from_secs(60),
+            timeout,
             key_optional: false,
             level: None,
             request_time: Mutex::default(),
@@ -170,7 +172,7 @@ impl AiClient {
     /// Asks the model to think at this level. Without a level, the service uses its default.
     pub fn with_level(mut self, level: Option<String>) -> Self {
         if matches!(level.as_deref(), Some("high" | "xhigh" | "max")) {
-            self.timeout = Duration::from_secs(120);
+            self.timeout = self.timeout.max(Duration::from_secs(120));
         }
         self.level = level;
         self
