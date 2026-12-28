@@ -1,9 +1,12 @@
 //! The input source reported by the watcher process, readable at any time from any thread.
 use std::{
     sync::{Mutex, MutexGuard, PoisonError, mpsc::Receiver},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Notify;
+
+/// macOS tells the watcher about a switch 20 to 30 milliseconds later.
+const SWITCH_DELAY: Duration = Duration::from_millis(100);
 
 /// The watcher's line for a source that it started to read at `read_at`.
 pub fn report(id: &str, read_at: SystemTime) -> String {
@@ -14,6 +17,8 @@ pub fn report(id: &str, read_at: SystemTime) -> String {
 struct Reading {
     id: String,
     read_at: SystemTime,
+    /// Keeps an older reading from counting as new after the clock was set back.
+    received: Instant,
 }
 
 /// The source in a report, unless macOS named none or it was read more than `max_age` before `now`.
@@ -25,6 +30,7 @@ fn reported_source(report: &str, now: SystemTime, max_age: Duration) -> Option<R
     (age <= max_age && !id.is_empty()).then(|| Reading {
         id: id.to_owned(),
         read_at,
+        received: Instant::now(),
     })
 }
 
@@ -71,14 +77,25 @@ impl LatestSource {
             .is_some_and(|reading| reading.id == id)
     }
 
-    /// Waits for a source that was read after `asked_at`, and returns whether it is `id`. Returns
-    /// false if there is none within `limit`.
-    pub async fn confirm_new(&self, id: &str, asked_at: SystemTime, limit: Duration) -> bool {
+    /// Asks the watcher with `ask` and returns whether the source is `id`. Waits first, so that the
+    /// answer includes a switch from just before this call. Returns false if there is no answer
+    /// within `limit`.
+    pub async fn ask(&self, id: &str, ask: impl FnOnce(), limit: Duration) -> bool {
+        tokio::time::sleep(SWITCH_DELAY).await;
+        let asked = (SystemTime::now(), Instant::now());
+        ask();
+        self.confirm_new(id, asked, limit).await
+    }
+
+    /// Waits for a source that was read and received after `asked`, and returns whether it is `id`.
+    /// Returns false if there is none within `limit`.
+    async fn confirm_new(&self, id: &str, asked: (SystemTime, Instant), limit: Duration) -> bool {
         let answer = async {
             loop {
                 let changed = self.changed.notified();
                 if let Some(reading) = &*self.reading()
-                    && reading.read_at >= asked_at
+                    && reading.read_at >= asked.0
+                    && reading.received >= asked.1
                 {
                     return reading.id == id;
                 }
@@ -98,7 +115,7 @@ impl LatestSource {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::mpsc::channel, thread, time::Instant};
+    use std::{sync::mpsc::channel, thread};
 
     const ABC: &str = "com.apple.keylayout.ABC";
     const WECHAT: &str = "com.tencent.inputmethod.wetype";
@@ -108,6 +125,7 @@ mod tests {
         Reading {
             id: id.to_owned(),
             read_at: SystemTime::now(),
+            received: Instant::now(),
         }
     }
 
@@ -236,13 +254,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_answer_includes_a_switch_from_just_before_the_question() {
+        for (id, confirmed) in [(ABC, true), (WECHAT, false)] {
+            let latest = LatestSource::new();
+            latest.set(Some(reading(ABC)));
+            let start = Instant::now();
+            let ask = || {
+                assert!(start.elapsed() >= SWITCH_DELAY);
+                latest.set(Some(reading(id)));
+            };
+            assert_eq!(latest.ask(ABC, ask, LONG).await, confirmed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_report_from_before_the_question_does_not_answer_it() {
+        let latest = LatestSource::new();
+        let early = async {
+            tokio::task::yield_now().await;
+            latest.set(Some(reading(ABC)));
+        };
+        let (confirmed, ()) =
+            tokio::join!(latest.ask(ABC, || {}, Duration::from_millis(50)), early);
+        assert!(!confirmed);
+    }
+
+    #[tokio::test]
+    async fn an_old_reading_does_not_answer_after_the_clock_was_set_back() {
+        let latest = LatestSource::new();
+        latest.set(Some(Reading {
+            read_at: SystemTime::now() + LONG,
+            ..reading(ABC)
+        }));
+        let short = Duration::from_millis(50);
+        assert!(!latest.ask(ABC, || {}, short).await);
+    }
+
+    #[tokio::test]
     async fn only_a_source_read_after_the_request_confirms() {
         let latest = LatestSource::new();
         latest.set(Some(reading(ABC)));
         let asked_at = SystemTime::now() + Duration::from_secs(1);
+        let asked = (asked_at, Instant::now());
         let short = Duration::from_millis(50);
         assert!(latest.is(ABC));
-        assert!(!latest.confirm_new(ABC, asked_at, short).await);
+        assert!(!latest.confirm_new(ABC, asked, short).await);
 
         for (id, confirmed) in [(ABC, true), (WECHAT, false)] {
             let answer = async {
@@ -255,9 +311,10 @@ mod tests {
                 latest.set(Some(Reading {
                     id: id.to_owned(),
                     read_at: asked_at,
+                    received: Instant::now(),
                 }));
             };
-            let (result, ()) = tokio::join!(latest.confirm_new(ABC, asked_at, LONG), answer);
+            let (result, ()) = tokio::join!(latest.confirm_new(ABC, asked, LONG), answer);
             assert_eq!(result, confirmed);
             latest.set(None);
         }
