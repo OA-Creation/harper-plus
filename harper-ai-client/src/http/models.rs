@@ -16,8 +16,8 @@ pub struct ModelInfo {
 }
 
 impl AiClient {
-    /// Lists the models of the service. Sends no text. [`Failure::Request`] and
-    /// [`Failure::Response`] mean that the service has no list that Harper can read.
+    /// Lists the models of the service. Sends no text. [`Failure::Request`],
+    /// [`Failure::NotFound`] and [`Failure::Response`] mean that the service has no list that Harper can read.
     pub async fn list_models(&self) -> Result<Vec<ModelInfo>, Error> {
         let mut url = self.service.endpoint("models");
         if self.service.provider == Provider::Anthropic {
@@ -38,11 +38,7 @@ impl AiClient {
         if !self.service.is_local() {
             return None;
         }
-        let ollama = http_client(&self.service)
-            .ok()?
-            .post(self.service.at_root("api/show"))
-            .json(&json!({ "model": self.model }));
-        if let Ok(value) = self.limited(ollama).await
+        if let Ok(value) = self.ollama_model().await
             && let Some(levels) = ollama_levels(&value)
         {
             return Some(levels);
@@ -51,9 +47,58 @@ impl AiClient {
         lm_studio_levels(&list, &self.model)
     }
 
+    /// Whether a model server on this computer runs the selected model on another one. An error
+    /// means that it is not known.
+    pub async fn runs_elsewhere(&self) -> Result<bool, Error> {
+        if names_cloud_model(&self.model) {
+            return Ok(true);
+        }
+        if !self.service.is_local() {
+            return Ok(false);
+        }
+        match self.ollama_model().await {
+            Ok(value) => Ok(names_remote(&value)),
+            // Not Ollama, or Ollama without this model. Another relay cannot be noticed here.
+            Err(Failure::NotFound | Failure::Request) => Ok(false),
+            Err(error) => Err(self.error(error)),
+        }
+    }
+
+    /// Makes a server on this computer load the selected model. Sends no text of the user, and
+    /// waits for longer than [`Self::answer_within`] allows.
+    pub async fn load_model(&self) -> Result<(), Error> {
+        let (path, _) = self.body("", "", None);
+        let body = json!({
+            "model": self.model, "max_tokens": 1,
+            "messages": [{"role": "user", "content": "Hi"}]
+        });
+        let request = http_client(&self.service)
+            .map(|http| http.post(self.service.endpoint(path)).json(&body));
+        match request {
+            Ok(request) => self.limited(request).await,
+            Err(error) => Err(error),
+        }
+        .map(drop)
+        .map_err(|e| self.error(e))
+    }
+
+    async fn ollama_model(&self) -> Result<Value, Failure> {
+        let request = http_client(&self.service)?
+            .post(self.service.at_root("api/show"))
+            .json(&json!({ "model": self.model }));
+        self.limited(request).await
+    }
+
     async fn get(&self, url: String) -> Result<Value, Failure> {
         self.limited(http_client(&self.service)?.get(url)).await
     }
+}
+
+/// Ollama names the server of a model that is not on this computer.
+fn names_remote(value: &Value) -> bool {
+    ["remote_host", "remote_model"]
+        .iter()
+        .any(|key| !value[*key].is_null() && value[*key] != "")
 }
 
 fn parse_models(value: &Value) -> Vec<ModelInfo> {

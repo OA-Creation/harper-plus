@@ -104,7 +104,13 @@ impl AiClient {
     }
 
     pub async fn limited(&self, request: RequestBuilder) -> Result<Value, Failure> {
-        self.limited_at(request, None).await
+        self.limited_at(request.timeout(self.timeout), None).await
+    }
+
+    /// How long the limit still lasts that a request of this client ran into.
+    pub fn limited_for(&self) -> Option<Duration> {
+        let until = (*self.limited_until.lock().unwrap())?;
+        until.checked_duration_since(Instant::now())
     }
 
     // Serialize requests per provider and model. A cancelled future releases the lock.
@@ -118,6 +124,7 @@ impl AiClient {
         if let Some(until) = state.paused_until
             && until > Instant::now()
         {
+            *self.limited_until.lock().unwrap() = state.paused_until;
             return Err(if until <= Instant::now() + SHORT_PAUSE {
                 Failure::Paused
             } else {
@@ -128,7 +135,9 @@ impl AiClient {
             tokio::time::sleep_until(start).await;
         }
         state.next_start = Some(Instant::now() + Duration::from_millis(250));
-        let value = self.send(request, level, &mut state).await?;
+        let result = self.send(request, level, &mut state).await;
+        *self.limited_until.lock().unwrap() = state.paused_until;
+        let value = result?;
         state.usage.record(&value["usage"]);
         Ok(value)
     }
@@ -203,17 +212,29 @@ impl Transport for AiClient {
         let http = http_client(&self.service).map_err(|e| self.error(e))?;
         let send = |level| {
             let (path, body) = self.body(system, user, level);
-            let request = http.post(self.service.endpoint(path)).json(&body);
+            let request = http
+                .post(self.service.endpoint(path))
+                .timeout(self.timeout)
+                .json(&body);
             self.limited_at(request, level)
         };
-        let mut level = self.level.as_deref();
-        if self.level_rejected().await {
-            level = None;
-        }
-        let mut result = send(level).await;
-        if level.is_some() && result == Err(Failure::Request) && self.level_rejected().await {
-            result = send(None).await;
-        }
+        let answer = async {
+            let mut level = self.level.as_deref();
+            if self.level_rejected().await {
+                level = None;
+            }
+            let mut result = send(level).await;
+            if level.is_some() && result == Err(Failure::Request) && self.level_rejected().await {
+                result = send(None).await;
+            }
+            result
+        };
+        let result = match self.answer_limit {
+            Some(limit) => tokio::time::timeout(limit, answer)
+                .await
+                .unwrap_or(Err(Failure::Timeout)),
+            None => answer.await,
+        };
         result
             .and_then(|v| self.parse(&v))
             .map_err(|e| self.error(e))
