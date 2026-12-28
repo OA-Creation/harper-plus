@@ -244,7 +244,10 @@ fn the_popup_of_a_local_lint_adds_the_ai_reason_when_it_arrives() {
     let mut lint = lint_at(100.0).lint;
     lint.suggestions = vec![Suggestion::ReplaceWith("the".chars().collect())];
     lint.message = "The \"h\" comes before the \"e\".\n字母 h 在 e 前面。".to_owned();
-    *answer.borrow_mut() = Some(lint.clone());
+    *answer.borrow_mut() = Some(AiLint {
+        lint: lint.clone(),
+        source: None,
+    });
     // An AI lint for another word arrives too, before the lint of the popup.
     let lints = || {
         let mut other = lint_at(200.0);
@@ -270,11 +273,34 @@ fn the_popup_of_an_ai_lint_shows_its_reason_once() {
     let mut lint = lint_at(100.0);
     lint.rule_name = LLM_ORIGIN_TAG.to_owned();
     let mut state = state(vec![lint]);
-    state.matching_ai_lint = Box::new(|_, lint| Some(lint.clone()));
-
+    let source = Rc::new(RefCell::new(None));
+    let answer = source.clone();
+    state.matching_ai_lint = Box::new(move |_, lint| {
+        let (lint, source) = (lint.clone(), answer.borrow().clone());
+        Some(AiLint { lint, source })
+    });
     state.open_popup(Some(0), || None);
+    let mut overlay = Overlay::new(state);
+    let starting_with = |overlay: &mut Overlay, start: &str| {
+        let texts = overlay.texts();
+        texts
+            .iter()
+            .filter(|(text, _)| text.starts_with(start))
+            .count()
+    };
+    assert_eq!(starting_with(&mut overlay, "Example message"), 1);
+    assert_eq!(starting_with(&mut overlay, "AI →"), 0);
+    assert_eq!(starting_with(&mut overlay, "From"), 0);
 
-    assert!(state.ai_lint.is_none());
+    // With more than one service, the card says who answered.
+    for (local, text) in [(true, "From My model"), (false, "From My model (cloud)")] {
+        let name = "My model".to_owned();
+        *source.borrow_mut() = Some(crate::ai_services::AiSource { name, local });
+        assert!(overlay.state.update_ai_lint());
+        assert!(overlay.shows(text));
+        assert_eq!(starting_with(&mut overlay, "Example message"), 1);
+        assert_eq!(starting_with(&mut overlay, "AI →"), 0);
+    }
 }
 
 const TEXT: &str = "你好 👩‍💻 teh dog runz.";

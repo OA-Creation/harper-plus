@@ -32,6 +32,9 @@ pub struct Sentence {
 pub struct Lookup {
     /// Lints for the sentences that are in the cache.
     pub lints: Vec<Lint>,
+    /// Which service answered for the sentences that are in the cache. See
+    /// [`LlmTransport::service`].
+    pub services: Vec<(Span<char>, usize)>,
     /// The text of the sentences that are not in the cache yet.
     pub missing: Vec<String>,
     /// The last sentence of the document, if it is not in the cache and only
@@ -56,6 +59,11 @@ impl std::error::Error for AnswerCutOff {}
 /// cancellation and request limits.
 pub trait LlmTransport: Send + Sync {
     fn complete(&self, system: &str, user: &str) -> impl Future<Output = Result<String>> + Send;
+
+    /// A number for the service that answers now, which [`Lookup::services`] gives back.
+    fn service(&self) -> usize {
+        0
+    }
 }
 
 /// One checker per transport and settings snapshot. Replace it when switching
@@ -64,7 +72,8 @@ pub struct LlmChecker<T> {
     transport: T,
     config: LlmConfig,
     dialect: Dialect,
-    cache: LruCache<String, Outcome>,
+    /// The answer for each sentence and the service that gave it.
+    cache: LruCache<String, (Outcome, usize)>,
 }
 
 impl<T: LlmTransport> LlmChecker<T> {
@@ -90,7 +99,8 @@ impl<T: LlmTransport> LlmChecker<T> {
         let mut result = Lookup::default();
         let mut seen = HashSet::new();
         for sentence in all_sentences(document, &self.config) {
-            if let Some(outcome) = self.cache.get(&sentence.text) {
+            if let Some((outcome, service)) = self.cache.get(&sentence.text) {
+                result.services.push((sentence.span, *service));
                 result.lints.extend(outcome_to_lints(&sentence, outcome));
             } else if self.config.complete_sentences_only && !sentence.complete {
                 let (before, rest) = document.get_source().split_at(sentence.span.end);
@@ -128,7 +138,7 @@ impl<T: LlmTransport> LlmChecker<T> {
                 if outcome == Outcome::Unanswered {
                     cut_off = true;
                 } else {
-                    self.cache.put(text, outcome);
+                    self.cache.put(text, (outcome, self.transport.service()));
                 }
             }
         }

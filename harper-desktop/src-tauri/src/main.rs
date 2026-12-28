@@ -8,7 +8,7 @@ mod tray;
 mod windows;
 
 use self::debug_broker::DebugBroker;
-use self::highlighter::{Highlighter, StripAction, StripContent};
+use self::highlighter::{AiLint, Highlighter, StripAction, StripContent};
 use self::highlighter_service::HighlighterService;
 use self::tray::set_up_tray_menu;
 use crate::ai_services::ServiceTransport;
@@ -500,8 +500,12 @@ pub fn run_highlighter(has_parent: bool) {
         )
     };
     let match_llm_worker = llm_worker.clone();
-    let matching_ai_lint =
-        move |text: &str, lint: &Lint| match_llm_worker.borrow().matching_lint(text, lint);
+    let matching_ai_lint = move |text: &str, lint: &Lint| {
+        let worker = match_llm_worker.borrow();
+        let lint = worker.matching_lint(text, lint)?;
+        let source = worker.source_of(text, &lint);
+        Some(AiLint { lint, source })
+    };
     let send_llm_worker = llm_worker.clone();
     #[cfg(target_os = "macos")]
     let send_checks = {

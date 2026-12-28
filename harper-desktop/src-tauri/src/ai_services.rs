@@ -52,7 +52,15 @@ impl ServiceTransport for AiTransport {
     }
 }
 
+/// Who gave an AI suggestion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiSource {
+    pub name: String,
+    pub local: bool,
+}
+
 struct AiService<T> {
+    name: String,
     transport: Arc<T>,
     provider: Provider,
     local: bool,
@@ -77,6 +85,7 @@ impl<T: ServiceTransport> AiServices<T> {
             .iter()
             .filter_map(|entry| {
                 Some(AiService {
+                    name: entry.name.clone(),
                     transport: Arc::new(make_transport(entry)?),
                     provider: entry.provider.into(),
                     local: entry.is_local(),
@@ -117,6 +126,15 @@ impl<T: ServiceTransport> AiServices<T> {
             service.transport.key_changed();
         }
         lock(&self.route).retry_now();
+    }
+
+    /// Who gave an answer, or `None` when there is only one service that could.
+    pub fn source(&self, service: usize) -> Option<AiSource> {
+        let AiService { name, local, .. } = self.list.get(service)?;
+        (self.list.len() > 1).then(|| AiSource {
+            name: name.clone(),
+            local: *local,
+        })
     }
 
     /// The user asks for another try.
@@ -219,6 +237,10 @@ impl<T: ServiceTransport> GatedTransport<T> {
 }
 
 impl<T: ServiceTransport> LlmTransport for GatedTransport<T> {
+    fn service(&self) -> usize {
+        self.service
+    }
+
     async fn complete(&self, system: &str, user: &str) -> anyhow::Result<String> {
         self.confirm().await?;
         let service = &self.services.list[self.service];

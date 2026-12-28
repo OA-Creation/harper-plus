@@ -576,6 +576,25 @@ async fn a_rewrite_waits_for_a_service_that_is_ready_soon() {
     assert!(lock(&local.requests).is_empty() && lock(&cloud.requests).is_empty());
 }
 
+#[tokio::test]
+async fn every_sentence_remembers_who_answered() {
+    let (local, cloud) = (Server::new(Mode::Unreadable), Server::new(Mode::Works));
+    let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    check(&mut checker, WALK, || true).await.unwrap();
+    local.set(Mode::Works);
+    let text = format!("{LUNCH} {WALK}");
+    check(&mut checker, &text, || true).await.unwrap();
+    let document = Document::new_markdown_default_curated(&text);
+    let answers = checker.lookup(&document).services;
+    let who: Vec<_> = answers.iter().map(|(_, service)| *service).collect();
+    assert_eq!(who, [0, 1]);
+    let is_local = |service| services.source(service).map(|source| source.local);
+    assert_eq!((is_local(0), is_local(1)), (Some(true), Some(false)));
+
+    let alone = AiServices::new(&[local.entry(true)], transport).unwrap();
+    assert_eq!(alone.source(0), None);
+}
+
 /// Reads and sends `text` until `done`.
 fn use_worker(
     worker: &mut LlmWorker<AiTransport>,
@@ -601,6 +620,33 @@ fn use_worker(
         worker.send(|| true);
         sleep(Duration::from_millis(10));
     }
+}
+
+#[test]
+fn a_lint_belongs_to_the_service_that_answered_for_its_sentence() {
+    let (local, cloud) = (Server::new(Mode::Unreadable), Server::new(Mode::Works));
+    let both = [local.entry(true), cloud.entry(false)];
+    let mut worker = LlmWorker::new(transport);
+    use_worker(&mut worker, WALK, &both, 0, |_| {
+        cloud.sentences().len() == 1
+    });
+    local.set(Mode::Works);
+    let text = format!("{WALK} {LUNCH}");
+    let lint = |start| harper_core::linting::Lint {
+        span: harper_core::Span::new(start, start + 2),
+        ..Default::default()
+    };
+    let is_local = |worker: &LlmWorker<AiTransport>, start| {
+        let source = worker.source_of(&text, &lint(start));
+        source.map(|source| source.local)
+    };
+    let second = WALK.len() + 1;
+    use_worker(&mut worker, &text, &both, 0, |worker| {
+        is_local(worker, second).is_some()
+    });
+    assert_eq!(is_local(&worker, 0), Some(false));
+    assert_eq!(is_local(&worker, second), Some(true));
+    assert_eq!(worker.source_of(WALK, &lint(0)), None);
 }
 
 #[test]

@@ -14,12 +14,21 @@ use window_manager::{WindowManager, WindowManagerCallbacks};
 use harper_core::{Document, linting::Lint};
 use harper_llm::fix_all::VisibleLint;
 
+use crate::ai_services::AiSource;
 use crate::fix_all::FixAllList;
 use crate::os_broker::{LintText, OsBroker, TextCursor};
 use crate::rect::ActionableLint;
 
 type PlanFixAll = Box<dyn FnMut(&str, &[VisibleLint]) -> FixAllList>;
-type MatchingAiLint = Box<dyn FnMut(&str, &Lint) -> Option<Lint>>;
+type MatchingAiLint = Box<dyn FnMut(&str, &Lint) -> Option<AiLint>>;
+
+/// An AI lint, and who gave it if there is more than one service.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AiLint {
+    pub lint: Lint,
+    pub source: Option<AiSource>,
+}
+
 type SendChecks = Box<dyn FnMut()>;
 type CancelChecks = Box<dyn FnMut()>;
 type IgnoreLint = Box<dyn FnMut(&Lint, &Document)>;
@@ -45,7 +54,7 @@ impl Highlighter {
         os_broker: impl OsBroker + 'static,
         lint_text: impl FnMut(&str, &str) -> BTreeMap<String, Vec<Lint>> + 'static,
         plan_fix_all: impl FnMut(&str, &[VisibleLint]) -> FixAllList + 'static,
-        matching_ai_lint: impl FnMut(&str, &Lint) -> Option<Lint> + 'static,
+        matching_ai_lint: impl FnMut(&str, &Lint) -> Option<AiLint> + 'static,
         send_checks: impl FnMut() + 'static,
         cancel_checks: impl FnMut() + 'static,
         ignore_lint: impl FnMut(&Lint, &Document) + 'static,
