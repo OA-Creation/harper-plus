@@ -487,7 +487,7 @@ impl Config {
             ui_language: deserialize_optional_field(object, "ui_language")?
                 .unwrap_or_else(UiLanguage::from_system),
         };
-        config.load_ai_services(deserialize_optional_field(object, "ai_services")?);
+        config.load_ai_services(deserialize_optional_field(object, "ai_services")?)?;
         Ok(config)
     }
 }

@@ -178,3 +178,32 @@ fn a_list_that_cannot_work_is_refused() {
     no_model.enabled = false;
     config.set_ai_services(vec![no_model]).unwrap();
 }
+
+#[test]
+fn a_list_changed_in_the_file_is_checked_like_any_other() {
+    let mut config = Config::new();
+    let entries = vec![
+        entry("local", "http://localhost:8000", false),
+        entry("cloud", "https://ai.example.com", true),
+    ];
+    config.set_ai_services(entries).unwrap();
+    let mut file = saved(&config);
+    let list = &mut file["ai_services"]["entries"];
+    list[0]["enabled"] = true.into();
+    list[1]["enabled"] = false.into();
+    let restored = Config::deserialize_main(&file.to_string()).unwrap();
+    assert_eq!(
+        saved(&restored)["ai_settings"]["service_address"],
+        "http://localhost:8000"
+    );
+
+    for (field, value) in [
+        ("id", "cloud"),
+        ("model", ""),
+        ("service_address", "nowhere"),
+    ] {
+        let mut bad = file.clone();
+        bad["ai_services"]["entries"][0][field] = value.into();
+        assert!(Config::deserialize_main(&bad.to_string()).is_err());
+    }
+}

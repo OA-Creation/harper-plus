@@ -2,6 +2,7 @@
 
 use super::{AiChoice, AiProvider, AiSettings, Config};
 use harper_ai_client::{Provider, Service, names_cloud_model};
+use serde::de::Error as _;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The id of the service that was in use before Harper kept a list.
@@ -169,11 +170,13 @@ impl Config {
         settings
     }
 
-    pub fn load_ai_services(&mut self, stored: Option<StoredAiServices>) {
-        if let Some(stored) = stored {
-            self.ai_settings.enabled = stored.enabled;
-            self.ai_services = Some(local_first(stored.entries));
-        }
+    pub fn load_ai_services(&mut self, stored: Option<StoredAiServices>) -> serde_json::Result<()> {
+        let Some(stored) = stored else {
+            return Ok(());
+        };
+        self.ai_settings.enabled = stored.enabled;
+        self.set_ai_services(stored.entries)
+            .map_err(serde_json::Error::custom)
     }
 }
 
