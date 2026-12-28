@@ -438,4 +438,22 @@ export const zh: Record<string, string> = {
 	'Other service': '其他服务',
 	'A relay, or another computer at home': '中转站，或家里另一台电脑',
 	'A new service is off. Turn it on when it is ready.': '新加的服务先是关闭的，设好后自己打开。',
+	Name: '名称',
+	'Your choice. Harper uses this name in its messages and menu.':
+		'自己起。提示和菜单里都用这个名字。',
+	'The address that your local service shows. It can run in any app.':
+		'填本地服务自己显示的地址。用什么软件运行都可以。',
+	'For most local services, choose “OpenAI-compatible”.': '大多数本地服务选“OpenAI 兼容”。',
+	'This Mac': '这台 Mac',
+	'No key needed. Add one only if the service asks for it.': '不用密钥，需要时才填',
+	'No models found. Download one and click Refresh, or enter a model name.':
+		'没有找到模型。请先下载一个，再点“重新获取”；也可以自己填模型名。',
+	'Harper could not find {name}. Open it, then try again.':
+		'“{name}”没有打开。请先打开它，再试一次。',
+	'{name} took too long to answer. Try again, or choose a smaller model.':
+		'{name} 太久没有回应。请再试一次，或换一个小一点的模型。',
+	'{name} could not run this model. This Mac may not have enough free memory. Try a smaller model.':
+		'{name} 运行不了这个模型，可能是这台 Mac 的内存不够。请换一个小一点的模型。',
+	'You can also enter a name.': '也可以自己填名字。',
+	'Enter a correct address first': '先填正确的地址',
 };
