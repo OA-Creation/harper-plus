@@ -52,6 +52,11 @@ mod ai_model_commands;
 )]
 mod ai_route;
 mod ai_service_commands;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the AI check does not use it yet")
+)]
+mod ai_services;
 mod app_restart;
 mod args;
 pub mod color;
