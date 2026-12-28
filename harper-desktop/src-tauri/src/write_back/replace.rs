@@ -43,14 +43,15 @@ pub fn replace_edits(target: &impl Editor, snapshot: &str, edits: Vec<TextEdit>)
 }
 
 fn replace_value(target: &impl Editor, snapshot: &str, updated: &str) -> TextResult<()> {
-    // The value has this character where a picture or a file is, and writing it back loses that.
-    if snapshot.contains('\u{fffc}') {
-        return Err(PictureInText.into());
-    }
     target.check_guard()?;
     target.check_focus()?;
     target.check_guard()?;
-    check_snapshot(snapshot, &target.read_text()?)?;
+    let current = target.read_text()?;
+    // The value has this character where a picture or a file is, and writing it back loses that.
+    if current.contains('\u{fffc}') {
+        return Err(PictureInText.into());
+    }
+    check_snapshot(snapshot, &current)?;
     target.check_focus()?;
     target.check_guard()?;
     super::pending::mark_written(true);

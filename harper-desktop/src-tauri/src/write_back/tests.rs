@@ -878,8 +878,14 @@ fn a_text_with_a_picture_is_not_written_back_as_a_whole() {
         let app = Fake::new(text);
         let before = text.replace('\u{fffc}', "");
         let span = edits(&before, &[("teh", "the")])[0].span;
-        assert!(suggest(&app, &before, span).is_err());
+        let error = suggest(&app, &before, span).unwrap_err();
+        assert_eq!(WriteFailure::of(&*error), WriteFailure::PictureInText);
+        let fixes = edits(&before, &[("teh", "the"), ("recieve", "receive")]);
+        click(&app, Path::Replace, &before, fixes);
+        let error = finish(&app).unwrap_err();
+        assert_eq!(WriteFailure::of(&*error), WriteFailure::PictureInText);
         assert_eq!(app.0.borrow().writes(), 0);
+        assert_eq!(app.text(), text);
 
         let app = Fake::new(&before);
         suggest(&app, &before, span).unwrap();
