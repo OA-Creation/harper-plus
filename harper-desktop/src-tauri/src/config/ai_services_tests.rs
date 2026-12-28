@@ -1,0 +1,180 @@
+use super::*;
+
+fn settings(provider: AiProvider, address: &str, model: &str) -> AiSettings {
+    AiSettings {
+        provider,
+        service_address: address.to_owned(),
+        model: model.to_owned(),
+        level: Some("low".to_owned()),
+        enabled: true,
+    }
+}
+
+fn entry(id: &str, address: &str, enabled: bool) -> AiServiceEntry {
+    AiServiceEntry {
+        id: id.to_owned(),
+        name: format!("My {id}"),
+        provider: AiProvider::OpenAiCompatible,
+        service_address: address.to_owned(),
+        model: "writer".to_owned(),
+        level: None,
+        enabled,
+        runs_elsewhere: false,
+    }
+}
+
+fn reload(config: &Config) -> Config {
+    Config::deserialize_main(&config.serialize_main().unwrap()).unwrap()
+}
+
+fn saved(config: &Config) -> serde_json::Value {
+    serde_json::from_str(&config.serialize_main().unwrap()).unwrap()
+}
+
+fn ids(entries: &[AiServiceEntry]) -> Vec<&str> {
+    entries.iter().map(|entry| entry.id.as_str()).collect()
+}
+
+#[test]
+fn an_old_config_keeps_its_service_and_turns_on_nothing_else() {
+    let mut config = Config::new();
+    config.ai_settings = settings(AiProvider::Anthropic, "https://api.anthropic.com/", "used");
+    let choice = |model: &str| AiChoice {
+        model: model.to_owned(),
+        level: None,
+    };
+    for (account, model) in [
+        ("anthropic:https://api.anthropic.com", "used"),
+        ("openai:http://localhost:8000", "small"),
+        ("openai:https://api.deepseek.com", "other"),
+        ("unknown", "ignored"),
+    ] {
+        config.ai_choices.insert(account.to_owned(), choice(model));
+    }
+    let before = saved(&config);
+    let config = reload(&config);
+
+    let entries = config.ai_services();
+    let summary: Vec<_> = entries
+        .iter()
+        .map(|entry| (entry.name.as_str(), entry.model.as_str(), entry.enabled))
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("localhost:8000", "small", false),
+            ("Anthropic", "used", true),
+            ("DeepSeek", "other", false),
+        ]
+    );
+    assert_eq!(entries[1].level.as_deref(), Some("low"));
+    assert_eq!(entries[1].service_address, "https://api.anthropic.com/");
+    assert_eq!(entries, reload(&config).ai_services());
+
+    assert!(before.get("ai_services").is_none());
+    assert_eq!(saved(&config), before);
+}
+
+#[test]
+fn an_old_service_that_cannot_work_is_kept_but_off() {
+    let mut config = Config::new();
+    config.ai_settings = settings(AiProvider::Anthropic, "not an address", "used");
+    let entries = config.ai_services();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].service_address, "not an address");
+    assert!(!entries[0].enabled);
+}
+
+#[test]
+fn the_list_survives_saving() {
+    let mut config = Config::new();
+    let mut local = entry("a", "http://127.0.0.1:8000/v1", true);
+    local.level = Some("none".to_owned());
+    let mut relay = entry("b", "http://localhost:9000", false);
+    relay.runs_elsewhere = true;
+    let entries = vec![local, relay, entry("c", "https://ai.example.com", true)];
+    config.set_ai_services(entries.clone()).unwrap();
+    for enabled in [true, false] {
+        config.ai_settings.enabled = enabled;
+        let restored = reload(&config);
+        assert_eq!(restored.ai_services(), entries);
+        assert_eq!(restored.ai_settings, config.ai_settings);
+    }
+}
+
+#[test]
+fn local_services_come_first_in_any_list() {
+    let mut relay = entry("relay", "http://localhost:9000", true);
+    relay.runs_elsewhere = true;
+    let mut cloud_model = entry("cloud-model", "http://localhost:11434", true);
+    cloud_model.model = "writer:120b-cloud".to_owned();
+    let mut config = Config::new();
+    config
+        .set_ai_services(vec![
+            entry("cloud", "https://ai.example.com", true),
+            relay,
+            entry("local-1", "http://localhost:8000", true),
+            cloud_model,
+            entry("home", "https://home.example", true),
+            entry("local-2", "http://[::1]:8000", true),
+        ])
+        .unwrap();
+    let expected = [
+        "local-1",
+        "local-2",
+        "cloud",
+        "relay",
+        "cloud-model",
+        "home",
+    ];
+    assert_eq!(ids(&config.ai_services()), expected);
+    assert_eq!(config.ai_settings.service_address, "http://localhost:8000");
+
+    let mut file = saved(&config);
+    let list = file["ai_services"]["entries"].as_array_mut().unwrap();
+    list.reverse();
+    let restored = Config::deserialize_main(&file.to_string()).unwrap();
+    let restored = restored.ai_services();
+    assert_eq!(ids(&restored)[..2], ["local-2", "local-1"]);
+}
+
+#[test]
+fn an_older_harper_gets_only_a_service_that_is_on() {
+    let mut config = Config::new();
+    let cloud = entry("cloud", "https://ai.example.com", true);
+    config.set_ai_services(vec![cloud.clone()]).unwrap();
+    let file = saved(&config);
+    assert_eq!(
+        file["ai_settings"]["service_address"],
+        "https://ai.example.com"
+    );
+    assert_eq!(file["ai_settings"]["enabled"], true);
+
+    let off = AiServiceEntry {
+        enabled: false,
+        ..cloud
+    };
+    config.set_ai_services(vec![off]).unwrap();
+    assert_eq!(saved(&config)["ai_settings"]["enabled"], false);
+    assert!(config.ai_settings.enabled);
+    assert!(reload(&config).ai_settings.enabled);
+}
+
+#[test]
+fn a_list_that_cannot_work_is_refused() {
+    let mut config = Config::new();
+    let good = entry("a", "https://ai.example.com", true);
+    let mut no_model = good.clone();
+    no_model.model = " ".to_owned();
+    for bad in [
+        vec![good.clone(), good.clone()],
+        vec![entry("", "https://ai.example.com", false)],
+        vec![no_model.clone()],
+        vec![entry("a", "http://ai.example.com", true)],
+    ] {
+        assert!(config.set_ai_services(bad).is_err());
+        assert!(config.ai_services.is_none());
+    }
+    no_model.enabled = false;
+    config.set_ai_services(vec![no_model]).unwrap();
+}

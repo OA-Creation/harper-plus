@@ -1,6 +1,8 @@
+mod ai_services;
 mod error;
 mod integration;
 mod weirpack;
+pub use ai_services::AiServiceEntry;
 pub use weirpack::InstalledWeirpack;
 
 use crate::{PlatformBroker, os_broker::OsBroker, ui_language::UiLanguage};
@@ -94,6 +96,8 @@ pub struct Config {
     pub ai_settings: AiSettings,
     /// Keyed by [`harper_ai_client::Service::account`].
     pub ai_choices: BTreeMap<String, AiChoice>,
+    /// `None` until the user changes the list. See [`Config::ai_services`].
+    pub ai_services: Option<Vec<AiServiceEntry>>,
     pub debounce_ms: u64,
     /// Whether the main process may check for and install updates automatically.
     pub auto_update: bool,
@@ -118,6 +122,7 @@ impl Config {
             input_source_ids: Self::default_input_source_ids(),
             ai_settings: AiSettings::default(),
             ai_choices: BTreeMap::new(),
+            ai_services: None,
             debounce_ms: 0,
             auto_update: true,
             last_update_check: None,
@@ -414,7 +419,7 @@ impl Config {
 
     #[allow(dead_code)]
     fn serialize_main(&self) -> serde_json::Result<String> {
-        serde_json::to_string(&serde_json::json!({
+        let mut value = serde_json::json!({
             "weirpacks": &self.weirpacks,
             "dialect": &self.dialect,
             "ignored_lints": &self.ignored_lints,
@@ -423,14 +428,18 @@ impl Config {
             "auto_enable_new_apps": self.auto_enable_new_apps,
             "onboarding_state": self.onboarding_state,
             "input_source_ids": &self.input_source_ids,
-            "ai_settings": &self.ai_settings,
+            "ai_settings": self.stored_ai_settings(),
             "ai_choices": &self.ai_choices,
             "debounce_ms": self.debounce_ms,
             "auto_update": self.auto_update,
             "last_update_check": self.last_update_check,
             "highlighter_service_enabled": self.highlighter_service_enabled,
             "ui_language": self.ui_language,
-        }))
+        });
+        if let Some(services) = self.stored_ai_services() {
+            value["ai_services"] = serde_json::to_value(services)?;
+        }
+        serde_json::to_string(&value)
     }
 
     #[allow(dead_code)]
@@ -440,7 +449,7 @@ impl Config {
             .as_object_mut()
             .ok_or_else(|| serde_json::Error::custom("config must be a JSON object"))?;
 
-        Ok(Self {
+        let mut config = Self {
             weirpacks: deserialize_optional_field(object, "weirpacks")?.unwrap_or_default(),
             mutable_dictionary: MutableDictionary::new(),
             dialect: deserialize_field(object, "dialect")?,
@@ -462,6 +471,7 @@ impl Config {
                 .unwrap_or_else(Self::default_input_source_ids),
             ai_settings: deserialize_optional_field(object, "ai_settings")?.unwrap_or_default(),
             ai_choices: deserialize_optional_field(object, "ai_choices")?.unwrap_or_default(),
+            ai_services: None,
             debounce_ms: deserialize_optional_field(object, "debounce_ms")?.unwrap_or(0),
             auto_update: deserialize_optional_field(object, "auto_update")?.unwrap_or(true),
             last_update_check: deserialize_optional_field::<Option<u64>>(
@@ -476,7 +486,9 @@ impl Config {
             .unwrap_or(true),
             ui_language: deserialize_optional_field(object, "ui_language")?
                 .unwrap_or_else(UiLanguage::from_system),
-        })
+        };
+        config.load_ai_services(deserialize_optional_field(object, "ai_services")?);
+        Ok(config)
     }
 }
 

@@ -51,6 +51,12 @@ impl Service {
         Url::parse(&self.base).is_ok_and(|url| is_loopback(&url))
     }
 
+    /// The host, with the port if it is not the usual one.
+    pub fn host(&self) -> &str {
+        let host = self.base.split_once("://").map_or("", |(_, rest)| rest);
+        host.split('/').next().unwrap_or_default()
+    }
+
     pub fn account(&self) -> String {
         let protocol = match self.provider {
             Provider::Anthropic => "anthropic",
@@ -62,6 +68,13 @@ impl Service {
     pub fn configured(&self, store: &dyn KeyStore) -> Result<bool, StoreError> {
         Ok(store.read(self)?.is_some())
     }
+}
+
+/// Whether the name is one that Ollama gives to models which run on its own servers, although
+/// the requests go to this computer: https://docs.ollama.com/cloud
+pub fn names_cloud_model(model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    model.ends_with("-cloud") || model.ends_with(":cloud")
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -206,6 +219,24 @@ mod tests {
         store.delete(&first).unwrap();
         store.delete(&first).unwrap();
         assert!(!first.configured(&store).unwrap());
+    }
+
+    #[test]
+    fn hosts_and_cloud_models_are_named() {
+        for (address, host) in [
+            ("https://API.example.org:443/v1/", "api.example.org"),
+            ("http://localhost:8000", "localhost:8000"),
+            ("http://[::1]:8000/v1", "[::1]:8000"),
+        ] {
+            let service = Service::new(Provider::OpenAiCompatible, address).unwrap();
+            assert_eq!(service.host(), host);
+        }
+        for model in ["gpt-oss:120b-cloud", "writer:cloud", " Writer:Cloud "] {
+            assert!(names_cloud_model(model));
+        }
+        for model in ["gemma4:e4b", "cloud-writer:9b", "cloud"] {
+            assert!(!names_cloud_model(model));
+        }
     }
 
     #[test]
