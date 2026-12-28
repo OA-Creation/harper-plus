@@ -1180,3 +1180,42 @@ fn a_request_for_an_unfinished_sentence_goes_on_while_it_stays_the_same() {
         assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
     }
 }
+
+#[test]
+fn a_rewrite_waits_for_a_kept_check() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(1500),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    finish(&mut worker, YESTERDAY);
+    let text = format!("{YESTERDAY} {TODAY}");
+    poll_settled(&mut worker, &text);
+    wait_until("the second request starts", || transport.requests() == 2);
+    poll(&mut worker, &text);
+
+    // The sentence at the cursor has its answer, and the new text asks nothing that is not on its
+    // way already.
+    let text = format!("{text} ");
+    poll_settled(&mut worker, &text);
+    worker.rewrite(&text, 3);
+    sleep(Duration::from_millis(650));
+    assert!(worker.kept.as_ref().unwrap().check.is_running());
+    poll(&mut worker, &text);
+    worker.rewrite(&text, 3);
+    let permission = Arc::new(());
+    let used = permission.clone();
+    worker.send(move || Arc::strong_count(&used) > 0);
+    assert_eq!(Arc::strong_count(&permission), 1);
+    assert_eq!(transport.finished.load(Ordering::SeqCst), 1);
+
+    wait_until("the rewrite is sent", || {
+        poll(&mut worker, &text);
+        worker.rewrite(&text, 3);
+        worker.send(|| true);
+        !transport.rewrites.lock().unwrap().is_empty()
+    });
+    assert_eq!(transport.finished.load(Ordering::SeqCst), 2);
+    assert_eq!(transport.requests(), 2);
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
+}
