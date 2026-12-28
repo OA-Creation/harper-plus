@@ -58,8 +58,8 @@ impl AiClient {
         }
         match self.ollama_model().await {
             Ok(value) => Ok(names_remote(&value)),
-            // Not Ollama.
-            Err(Failure::NotFound | Failure::Request | Failure::Response) => Ok(false),
+            // Not Ollama, or Ollama without this model. Another relay cannot be noticed here.
+            Err(Failure::NotFound | Failure::Request) => Ok(false),
             Err(error) => Err(self.error(error)),
         }
     }
@@ -98,7 +98,7 @@ impl AiClient {
 fn names_remote(value: &Value) -> bool {
     ["remote_host", "remote_model"]
         .iter()
-        .any(|key| value[*key].as_str().is_some_and(|name| !name.is_empty()))
+        .any(|key| !value[*key].is_null() && value[*key] != "")
 }
 
 fn parse_models(value: &Value) -> Vec<ModelInfo> {

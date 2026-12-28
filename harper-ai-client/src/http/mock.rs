@@ -262,15 +262,25 @@ async fn a_model_on_another_server_is_noticed() {
     for (answer, elsewhere) in [
         (json!({"remote_host": "https://cloud.example"}), true),
         (json!({"remote_model": "writer"}), true),
-        (json!({"remote_host": "", "details": {}}), false),
+        (json!({"remote_host": {"name": "cloud.example"}}), true),
+        (
+            json!({"remote_host": "", "remote_model": null, "details": {}}),
+            false,
+        ),
     ] {
         let (mut client, rx) = mock(Provider::OpenAiCompatible, 200, answer).await;
         client.model = "writer".to_owned();
         assert_eq!(client.runs_elsewhere().await, Ok(elsewhere));
         assert!(rx.await.unwrap().starts_with("POST /api/show "));
     }
-    let (client, _) = mock(Provider::OpenAiCompatible, 404, json!({})).await;
-    assert_eq!(client.runs_elsewhere().await, Ok(false));
+    for status in [400, 404] {
+        let (client, _) = mock(Provider::OpenAiCompatible, status, json!({})).await;
+        assert_eq!(client.runs_elsewhere().await, Ok(false));
+    }
+    let too_long = json!("x".repeat(3_000_000));
+    let (client, _) = mock(Provider::OpenAiCompatible, 200, too_long).await;
+    let error = client.runs_elsewhere().await.unwrap_err();
+    assert_eq!(error.kind, Failure::Response);
     let (client, _) = mock(Provider::OpenAiCompatible, 429, json!({})).await;
     client.complete("s", "u").await.unwrap_err();
     let error = client.runs_elsewhere().await.unwrap_err();
