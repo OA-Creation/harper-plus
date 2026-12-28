@@ -320,6 +320,17 @@ test('an answer for an older address adds nothing', async () => {
 	expect(saved.services[0].service_address).toBe('http://localhost:9000');
 });
 
+test('a new address keeps the mark that the model runs in another place', async () => {
+	saved.services = [local({ runs_elsewhere: true })];
+	await open('My model');
+	await enter('ai-address', `${LOCAL}/v1`);
+	expect(row('local')).toMatchObject({ enabled: false, runs_elsewhere: true, local: false });
+	await click('Choose a model');
+	await click('small-model');
+	await click('Use My model');
+	expect(text()).toContain('Sentences leave this Mac and go to My model.');
+});
+
 test('a model on another server moves below and shows a warning', async () => {
 	saved.services = [local(), local({ id: 'second', name: 'Second' }), entry({ enabled: false })];
 	elsewhere = () => true;
