@@ -109,6 +109,10 @@ fn chinese(text: &str) -> Option<&'static str> {
         // Strip with the other versions of a sentence
         "Formal" => "书面",
         "Casual" => "口语",
+        "Two other ways to say this sentence" => "光标这句的另外两种说法",
+        "Another way to say this sentence" => "光标这句的另一种说法",
+        "At the cursor: {sentence}" => "光标这句：{sentence}",
+        "Show this version" => "看这一种说法",
         "Fold" => "收起",
         "Fold it in this app. Nothing is sent while it is folded." => {
             "在这个应用里收起。收起时不发给 AI。"

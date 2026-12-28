@@ -711,6 +711,7 @@ fn fetch_highlighter_config(
             last_update_check: None,
             highlighter_service_enabled: true,
             ui_language: client.get_ui_language().await?,
+            rewrites: client.get_rewrite_settings().await?,
         })
     })
 }

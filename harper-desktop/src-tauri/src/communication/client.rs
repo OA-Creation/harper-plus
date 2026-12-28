@@ -1,4 +1,4 @@
-use crate::config::AiSettings;
+use crate::config::{AiSettings, RewriteSettings};
 use crate::ui_language::UiLanguage;
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints, linting::FlatConfig, spell::MutableDictionary,
@@ -128,6 +128,27 @@ where
                 expected: "GetUiLanguage",
             }),
         }
+    }
+
+    pub async fn get_rewrite_settings(&mut self) -> Result<RewriteSettings, ProtocolError> {
+        match self.send_request(Request::GetRewriteSettings).await? {
+            Response::GetRewriteSettings { settings } => Ok(settings),
+            _ => Err(ProtocolError::UnexpectedResponse {
+                expected: "GetRewriteSettings",
+            }),
+        }
+    }
+
+    pub async fn set_rewrites_open(
+        &mut self,
+        bundle_id: &str,
+        open: bool,
+    ) -> Result<(), ProtocolError> {
+        self.send_ack_request(Request::SetRewritesOpen {
+            bundle_id: bundle_id.to_owned(),
+            open,
+        })
+        .await
     }
 
     pub async fn get_ai_settings(&mut self) -> Result<AiSettings, ProtocolError> {

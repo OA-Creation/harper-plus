@@ -1,5 +1,4 @@
 use super::*;
-use crate::highlighter::fonts;
 use harper_core::Span;
 
 const SENTENCE: &str = "The thing that I want to tell you is that the meeting has been moved.";
@@ -12,10 +11,26 @@ fn place(width: f32) -> StripPlace {
 }
 
 fn open(state: RewriteState) -> StripContent {
-    StripContent::Open(RewriteView {
-        span: Span::new(0, SENTENCE.len()),
-        sentence: SENTENCE.to_owned(),
-        state,
+    StripContent::Open {
+        view: RewriteView {
+            span: Span::new(0, SENTENCE.len()),
+            sentence: SENTENCE.to_owned(),
+            state,
+        },
+        among_others: false,
+    }
+}
+
+fn ready() -> StripContent {
+    let version = |text: &str| {
+        Some(Rewrite {
+            text: text.to_owned(),
+            note: "A short note.".to_owned(),
+        })
+    };
+    open(RewriteState::Ready {
+        formal: version("I would like to inform you that the meeting has moved."),
+        casual: version("Just so you know, the meeting moved."),
     })
 }
 
@@ -100,6 +115,51 @@ impl Screen {
 }
 
 #[test]
+fn both_versions_are_shown_whole_and_inside_the_bounds() {
+    let mut screen = Screen::new(800.0);
+    let frame = screen.settled(&ready());
+    let bounds = frame.bounds.unwrap();
+    assert!(bounds.bottom() <= 600.0 - MARGIN + 0.5, "{bounds}");
+    assert!(bounds.width() <= MAX_WIDTH + 0.5, "{bounds}");
+    for text in [
+        "Formal",
+        "I would like to inform you that the meeting has moved.",
+        "Casual",
+        "Just so you know, the meeting moved.",
+        "A short note.",
+    ] {
+        let rect = frame.find(text).expect(text);
+        assert!(bounds.contains_rect(rect), "{text}");
+    }
+}
+
+#[test]
+fn a_narrow_window_shows_one_version_at_a_time() {
+    let mut screen = Screen::new(300.0);
+    let casual = "Just so you know, the meeting moved.";
+    assert_eq!(screen.settled(&ready()).find(casual), None);
+    assert_eq!(screen.click(&ready(), "Casual"), None);
+    assert!(screen.settled(&ready()).find(casual).is_some());
+}
+
+#[test]
+fn one_missing_version_leaves_no_empty_row() {
+    let content = open(RewriteState::Ready {
+        formal: None,
+        casual: Some(Rewrite {
+            text: "Just so you know, the meeting moved.".to_owned(),
+            note: String::new(),
+        }),
+    });
+    for width in [800.0, 300.0] {
+        let frame = Screen::new(width).settled(&content);
+        assert_eq!(frame.find("Formal"), None);
+        assert!(frame.find("Another way to say this sentence").is_some());
+        assert!(frame.find("Just so you know, the meeting moved.").is_some());
+    }
+}
+
+#[test]
 fn it_is_measured_before_it_is_shown_and_stays_inside_its_bounds() {
     let mut screen = Screen::new(800.0);
     let failed = open(RewriteState::Failed);
@@ -124,10 +184,7 @@ fn the_buttons_open_fold_and_retry() {
         screen.click(&folded, "Formal · Casual"),
         Some(StripAction::Open)
     );
-    assert_eq!(
-        screen.click(&open(RewriteState::Waiting), "Fold"),
-        Some(StripAction::Fold)
-    );
+    assert_eq!(screen.click(&ready(), "Fold"), Some(StripAction::Fold));
     let failed = open(RewriteState::Failed);
     assert_eq!(screen.click(&failed, "Try again"), Some(StripAction::Retry));
     let waiting = screen.settled(&open(RewriteState::Waiting));
@@ -150,20 +207,57 @@ fn the_natural_note_folds_by_itself_and_can_be_opened_again() {
 }
 
 #[test]
+fn a_long_answer_scrolls_inside_a_third_of_the_screen() {
+    let long = Some(Rewrite {
+        text: "word ".repeat(400),
+        note: String::new(),
+    });
+    let content = open(RewriteState::Ready {
+        formal: long.clone(),
+        casual: long,
+    });
+    let bounds = Screen::new(800.0).settled(&content).bounds.unwrap();
+    assert!(bounds.height() <= 200.5, "{bounds}");
+}
+
+#[test]
 fn it_is_measured_again_when_the_window_gets_narrower_or_wider() {
     let mut screen = Screen::new(800.0);
-    screen.settled(&open(RewriteState::Waiting));
+    screen.settled(&ready());
     for width in [380.0, 300.0, 420.0, 800.0] {
         screen.width = width;
-        assert_eq!(
-            screen
-                .frame(&open(RewriteState::Waiting), Vec::new())
-                .bounds,
-            None
-        );
-        let bounds = screen.settled(&open(RewriteState::Waiting)).bounds.unwrap();
+        assert_eq!(screen.frame(&ready(), Vec::new()).bounds, None);
+        let bounds = screen.settled(&ready()).bounds.unwrap();
         let window = place(width).window;
         assert!((bounds.max - (window.max - egui::Vec2::splat(MARGIN))).length() < 1.0);
         assert!(window.contains_rect(bounds), "{width}: {bounds}");
     }
+}
+
+#[test]
+fn a_short_strip_before_does_not_cut_off_the_versions() {
+    for width in [800.0, 300.0] {
+        let fresh = Screen::new(width).settled(&ready()).bounds.unwrap();
+        for before in [StripContent::Folded, open(RewriteState::Waiting)] {
+            let mut screen = Screen::new(width);
+            screen.settled(&before);
+            assert_eq!(screen.settled(&ready()).bounds, Some(fresh), "{before:?}");
+        }
+    }
+    let mut screen = Screen::new(300.0);
+    let content = |casual: &str| {
+        let version = |text: &str| Rewrite {
+            text: text.to_owned(),
+            note: String::new(),
+        };
+        open(RewriteState::Ready {
+            formal: Some(version("It moved.")),
+            casual: Some(version(casual)),
+        })
+    };
+    let long = content(&"some words ".repeat(20));
+    let short = screen.settled(&long).bounds.unwrap();
+    screen.click(&long, "Casual");
+    let whole = screen.settled(&long).bounds.unwrap();
+    assert!(whole.height() > short.height() + 80.0, "{short} {whole}");
 }
