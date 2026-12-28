@@ -2,20 +2,28 @@
 //!
 //! The corrections come first. Requests to one service and model wait for each other, so none starts
 //! here while the AI check has something to send, and a new check stops the one that is running.
+//! The services are the same as those of the check, and so are the rules for going to the next one.
 
 use std::{
     collections::HashSet,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
-use harper_core::Span;
-use harper_llm::{Rewrite, RewriteOutcome, Rewriter, rewrite::can_rewrite};
-use tokio::{runtime::Runtime, sync::Mutex, task::JoinHandle};
+use harper_core::{Dialect, Span};
+use harper_llm::{LlmConfig, Rewrite, RewriteOutcome, Rewriter, rewrite::can_rewrite};
+use tokio::{
+    runtime::Runtime,
+    sync::{Mutex, watch},
+    task::JoinHandle,
+};
 
-use crate::ai_services::{GatedTransport, ServiceTransport};
+use crate::ai_services::{AiServices, GatedTransport, ServiceTransport, Stop, rewrite_sentence};
 use crate::llm_worker::{
-    Corrections, FailedTexts, NotConfirmed, SendPermission, is_key_failure, lock, while_permitted,
+    Corrections, FailedTexts, SendPermission, UntilReplaced, lock, while_permitted,
 };
 
 /// The cursor must stay in a sentence for this long, so that passing through a text sends nothing.
@@ -57,15 +65,20 @@ struct Target {
 struct Request {
     sentence: String,
     task: JoinHandle<()>,
+    /// Changes each time the strip still wants this sentence. See [`UntilReplaced`].
+    reads: watch::Sender<()>,
+    dropped: Arc<AtomicBool>,
 }
 
 impl Drop for Request {
     fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
         self.task.abort();
     }
 }
 
 pub struct RewriteWorker<T: ServiceTransport> {
+    services: Option<Arc<AiServices<T>>>,
     // Only the request locks this for longer, and at most one exists.
     rewriter: Option<Arc<Mutex<Rewriter<GatedTransport<T>>>>>,
     target: Option<Target>,
@@ -78,6 +91,7 @@ pub struct RewriteWorker<T: ServiceTransport> {
 impl<T: ServiceTransport> RewriteWorker<T> {
     pub fn new() -> Self {
         Self {
+            services: None,
             rewriter: None,
             target: None,
             failed: FailedTexts::default(),
@@ -86,11 +100,20 @@ impl<T: ServiceTransport> RewriteWorker<T> {
     }
 
     /// Forgets all answers, because they depend on the settings.
-    pub fn replace_rewriter(&mut self, rewriter: Option<Rewriter<GatedTransport<T>>>) {
+    pub fn replace_rewriter(
+        &mut self,
+        services: Option<Arc<AiServices<T>>>,
+        config: LlmConfig,
+        dialect: Dialect,
+    ) {
         self.cancel();
         // A stopped request can still write to the old one.
         self.failed = FailedTexts::default();
-        self.rewriter = rewriter.map(|rewriter| Arc::new(Mutex::new(rewriter)));
+        self.rewriter = services.as_ref().map(|services| {
+            let rewriter = Rewriter::new(services.transport(), config, dialect);
+            Arc::new(Mutex::new(rewriter))
+        });
+        self.services = services;
     }
 
     /// Aborts any request. Known answers are kept.
@@ -124,6 +147,9 @@ impl<T: ServiceTransport> RewriteWorker<T> {
             lock(&self.failed).remove(&sentence);
             target.request = None;
             target.without_corrections = true;
+            if let Some(services) = &self.services {
+                services.retry_now();
+            }
         }
     }
 
@@ -175,6 +201,7 @@ impl<T: ServiceTransport> RewriteWorker<T> {
         if let Some(state) = self.known(&corrected) {
             return Some(state);
         }
+        let is_ready_soon = self.services.as_ref()?.is_ready_soon();
         let target = self.target.as_mut()?;
         if lock(&self.failed).contains(&corrected) {
             target.failed = Some(corrected);
@@ -184,16 +211,21 @@ impl<T: ServiceTransport> RewriteWorker<T> {
             && request.sentence == corrected
         {
             if !request.task.is_finished() {
+                request.reads.send_replace(());
                 return Some(RewriteState::Waiting);
             }
-            // It stopped because checking was not allowed for a moment.
-            target.since = Instant::now();
+            // It stopped because checking was not allowed for a moment, or no service was ready.
+            if !is_ready_soon {
+                target.since = Instant::now();
+            }
         }
         target.request = None;
         if target.since.elapsed() < CURSOR_DEBOUNCE {
             return None;
         }
-        target.prepared = Some(corrected);
+        if !is_ready_soon {
+            target.prepared = Some(corrected);
+        }
         Some(RewriteState::Waiting)
     }
 
@@ -206,18 +238,27 @@ impl<T: ServiceTransport> RewriteWorker<T> {
             let rewriter = rewriter.clone();
             let failed = self.failed.clone();
             let to_send = sentence.clone();
+            let reads = watch::Sender::default();
+            let dropped = Arc::<AtomicBool>::default();
+            let permission: Arc<dyn SendPermission> = Arc::new(UntilReplaced {
+                permission,
+                reads: reads.subscribe(),
+                replaced: dropped.clone(),
+            });
             let task = runtime.spawn(async move {
                 let mut rewriter = rewriter.lock().await;
                 rewriter.transport_mut().permission = Some(permission.clone());
-                let result = while_permitted(&*permission, rewriter.rewrite(&to_send)).await;
-                if let Some(Err(error)) = result
-                    && !error.is::<NotConfirmed>()
-                    && !is_key_failure(&error)
-                {
+                let request = rewrite_sentence(&mut rewriter, &to_send);
+                if while_permitted(&*permission, request).await == Some(Err(Stop::Failed)) {
                     lock(&failed).insert(to_send);
                 }
             });
-            target.request = Some(Request { sentence, task });
+            target.request = Some(Request {
+                sentence,
+                task,
+                reads,
+                dropped,
+            });
         }
     }
 

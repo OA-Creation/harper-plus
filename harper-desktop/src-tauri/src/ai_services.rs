@@ -10,7 +10,9 @@ use std::{
 
 use harper_ai_client::{Error, Failure, Provider};
 use harper_core::Document;
-use harper_llm::{AnswerCutOff, LlmChecker, LlmConfig, LlmTransport, batches};
+use harper_llm::{
+    AnswerCutOff, LlmChecker, LlmConfig, LlmTransport, Rewriter, batches, rewrite::VersionsRefused,
+};
 use tokio::{task::JoinSet, time::timeout};
 
 use crate::ai_route::{AiRoute, Load};
@@ -115,6 +117,16 @@ impl<T: ServiceTransport> AiServices<T> {
             service.transport.key_changed();
         }
         lock(&self.route).retry_now();
+    }
+
+    /// The user asks for another try.
+    pub fn retry_now(&self) {
+        lock(&self.route).retry_now();
+    }
+
+    /// Whether no service is ready, but one will be soon. Until then nothing is sent.
+    pub fn is_ready_soon(&self) -> bool {
+        lock(&self.route).is_ready_soon(&[], Instant::now())
     }
 
     pub fn stop_loads(&self) {
@@ -254,8 +266,69 @@ pub enum Stop {
     Failed,
 }
 
+/// One try to get answers, in which each service gets the same text at most once.
+struct Round<T> {
+    services: Arc<AiServices<T>>,
+    tried: Vec<usize>,
+    failures: Vec<Failure>,
+}
+
+impl<T: ServiceTransport> Round<T> {
+    fn new(transport: &GatedTransport<T>) -> Result<Self, Stop> {
+        let services = transport.services.clone();
+        // Nothing was sent, and the text waits before it asks again.
+        if services.is_ready_soon() {
+            return Err(Stop::Interrupted);
+        }
+        Ok(Self {
+            services,
+            tried: Vec::new(),
+            failures: Vec::new(),
+        })
+    }
+
+    /// Points `transport` to the next service that is ready.
+    fn next(&mut self, transport: &mut GatedTransport<T>) -> Result<usize, Stop> {
+        let Some(service) = self.services.next(self.tried.last().copied()) else {
+            let is_ready_soon =
+                || lock(&self.services.route).is_ready_soon(&self.tried, Instant::now());
+            let all = |kind| self.failures.iter().all(|failure| *failure == kind);
+            // Without a key nothing was checked, so the text can wait for a service that was left
+            // out. Any other failure ends the wait, or the text could go around for ever.
+            return Err(
+                if all(Failure::Paused) || all(Failure::Credentials) && is_ready_soon() {
+                    Stop::Interrupted
+                } else if all(Failure::Credentials) && self.services.all_keys_failed() {
+                    Stop::KeyFailed
+                } else {
+                    Stop::Failed
+                },
+            );
+        };
+        transport.service = service;
+        transport.switched = !self.tried.is_empty();
+        self.tried.push(service);
+        Ok(service)
+    }
+
+    fn answered(&self, service: usize) {
+        lock(&self.services.route).answered(service);
+    }
+
+    fn failed(&mut self, service: usize, error: &anyhow::Error) -> Result<Failure, Stop> {
+        if error.is::<NotConfirmed>() {
+            return Err(Stop::Interrupted);
+        }
+        // Any other error is about the text of the answer.
+        let failure = failure_of(error).unwrap_or(Failure::Response);
+        self.failures.push(failure);
+        self.services.failed(service, failure);
+        Ok(failure)
+    }
+}
+
 /// Sends the `missing` sentences of `document` to the first service that is ready, and those that
-/// it does not answer to the next one. Each service gets a sentence at most once.
+/// it does not answer to the next one.
 ///
 /// Calls `before` with each batch when it is next.
 pub async fn check_missing<T: ServiceTransport>(
@@ -264,47 +337,17 @@ pub async fn check_missing<T: ServiceTransport>(
     mut missing: Vec<String>,
     before: impl Fn(&mut LlmChecker<GatedTransport<T>>, &[String]),
 ) -> Result<(), Stop> {
-    let services = checker.transport_mut().services.clone();
-    let is_ready_soon =
-        |tried: &[usize]| lock(&services.route).is_ready_soon(tried, Instant::now());
-    // Nothing was sent, and the text waits before it asks again.
-    if is_ready_soon(&[]) {
-        return Err(Stop::Interrupted);
-    }
-    let mut failures = Vec::new();
-    let mut tried = Vec::new();
+    let mut round = Round::new(checker.transport_mut())?;
+    let services = round.services.clone();
     while !missing.is_empty() {
-        let Some(service) = services.next(tried.last().copied()) else {
-            let all = |kind| failures.iter().all(|failure| *failure == kind);
-            // Without a key nothing was checked, so the text can wait for a service that was left
-            // out. Any other failure ends the wait, or the text could go around for ever.
-            return Err(
-                if all(Failure::Paused) || all(Failure::Credentials) && is_ready_soon(&tried) {
-                    Stop::Interrupted
-                } else if all(Failure::Credentials) && services.all_keys_failed() {
-                    Stop::KeyFailed
-                } else {
-                    Stop::Failed
-                },
-            );
-        };
-        let transport = checker.transport_mut();
-        transport.service = service;
-        transport.switched = !tried.is_empty();
-        tried.push(service);
+        let service = round.next(checker.transport_mut())?;
         for batch in services.batches(service, checker.config(), &missing) {
             before(checker, &batch);
             let Err(error) = checker.check_missing(batch).await else {
-                lock(&services.route).answered(service);
+                round.answered(service);
                 continue;
             };
-            if error.is::<NotConfirmed>() {
-                return Err(Stop::Interrupted);
-            }
-            // Any other error is about the text of the answer.
-            let failure = failure_of(&error).unwrap_or(Failure::Response);
-            failures.push(failure);
-            services.failed(service, failure);
+            let failure = round.failed(service, &error)?;
             if !services.goes_on(service, failure, error.is::<AnswerCutOff>()) {
                 break;
             }
@@ -313,6 +356,33 @@ pub async fn check_missing<T: ServiceTransport>(
         missing.retain(|sentence| left.contains(sentence));
     }
     Ok(())
+}
+
+/// Asks for the other versions of `sentence` until a service answers. The rewriter keeps them.
+pub async fn rewrite_sentence<T: ServiceTransport>(
+    rewriter: &mut Rewriter<GatedTransport<T>>,
+    sentence: &str,
+) -> Result<(), Stop> {
+    let mut round = Round::new(rewriter.transport_mut())?;
+    loop {
+        let service = match round.next(rewriter.transport_mut()) {
+            // The only service is paused, which is not worth asking again and again.
+            Err(Stop::Interrupted) if !round.services.is_ready_soon() => return Err(Stop::Failed),
+            next => next?,
+        };
+        match rewriter.rewrite(sentence).await {
+            Ok(_) => {
+                round.answered(service);
+                return Ok(());
+            }
+            // The service works, so the sentence does not go to another one.
+            Err(error) if error.is::<VersionsRefused>() => {
+                round.answered(service);
+                return Err(Stop::Failed);
+            }
+            Err(error) => round.failed(service, &error)?,
+        };
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@ use super::*;
 use crate::ai_route::ANSWER_LIMIT;
 use crate::config::{AiProvider, Config};
 use crate::llm_worker::{AiTransport, LlmCheckRequest, LlmWorker, transport_to};
+use crate::rewrite_worker::RewriteState;
 use harper_ai_client::{ApiKey, KeyStore, PausingKeyStore, Service, StoreError};
 use harper_core::{Dialect, IgnoredLints, spell::MutableDictionary};
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ enum Mode {
     Status(u16),
     Unreadable,
     CutOff,
+    /// Gives versions of a sentence that have another meaning.
+    Unsafe,
     /// Answers only the request that loads the model.
     Slow,
     SlowToLoad,
@@ -138,7 +141,8 @@ fn answer(
         }
         Mode::Unreadable => (200, content("Sorry?")),
         Mode::CutOff => (200, content(r#"{"fixes":[{"id":1,"te"#)),
-        _ => (200, content(r#"{"fixes":[]}"#)),
+        Mode::Unsafe => (200, content(r#"{"formal":{"text":"They won't walk."}}"#)),
+        _ => (200, content(r#"{"fixes":[],"natural":true}"#)),
     };
     let length = body.len();
     write!(
@@ -503,6 +507,75 @@ async fn a_slow_model_is_loaded_without_user_text_and_used_again() {
     assert_eq!(cloud.sentences(), [[WALK]]);
 }
 
+fn rewriter(
+    entries: &[AiServiceEntry],
+) -> (
+    Arc<AiServices<AiTransport>>,
+    Rewriter<GatedTransport<AiTransport>>,
+) {
+    let services = AiServices::new(entries, transport).unwrap();
+    let mut transport = services.transport();
+    transport.permission = Some(Arc::new(|| true));
+    let rewriter = Rewriter::new(transport, LlmConfig::default(), Dialect::American);
+    (services, rewriter)
+}
+
+#[tokio::test]
+async fn a_rewrite_goes_to_the_next_service_when_the_first_one_fails() {
+    // Whether the text reaches the local server, and whether the cloud gets it then.
+    for (mode, gets_text, goes_on) in [
+        (Mode::Status(401), false, true),
+        (Mode::Unknown, false, true),
+        (Mode::Remote, false, true),
+        (Mode::Slow, true, true),
+        (Mode::Unreadable, true, true),
+        (Mode::Works, true, false),
+        (Mode::Unsafe, true, false),
+    ] {
+        let (local, cloud) = (Server::new(mode), Server::new(Mode::Works));
+        let (services, mut rewriter) = rewriter(&[local.entry(true), cloud.entry(false)]);
+        let result = rewrite_sentence(&mut rewriter, WALK).await;
+        assert_eq!(result.is_err(), mode == Mode::Unsafe, "{mode:?}");
+        assert_eq!(local.sentences().len(), usize::from(gets_text), "{mode:?}");
+        assert_eq!(cloud.sentences().len(), usize::from(goes_on), "{mode:?}");
+        assert_eq!(rewriter.cached(WALK).is_some(), result.is_ok(), "{mode:?}");
+        let last = lock(&services.route).last_answer();
+        assert_eq!(last, Some(usize::from(goes_on)), "{mode:?}");
+        if mode == Mode::Slow {
+            wait_for("the model is loaded", || local.loads() == 1).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rewrite_with_only_local_services_does_not_reach_the_cloud() {
+    for mode in [Mode::Status(500), Mode::Unknown, Mode::Remote] {
+        let (local, cloud) = (Server::new(mode), Server::new(Mode::Works));
+        let mut off = cloud.entry(false);
+        off.enabled = false;
+        let mut config = Config::new();
+        config
+            .set_ai_services(vec![off, local.entry(true)])
+            .unwrap();
+        let (_services, mut rewriter) = rewriter(&config.ai_services_in_use());
+        let result = rewrite_sentence(&mut rewriter, WALK).await;
+        assert_eq!(result, Err(Stop::Failed), "{mode:?}");
+        assert!(local.sentences().is_empty(), "{mode:?}");
+        assert!(lock(&cloud.requests).is_empty(), "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_rewrite_waits_for_a_service_that_is_ready_soon() {
+    let (local, cloud) = (Server::new(Mode::Works), Server::new(Mode::Works));
+    let (services, mut rewriter) = rewriter(&[local.entry(true), cloud.entry(false)]);
+    services.failed(0, Failure::Offline);
+    services.failed(1, Failure::Offline);
+    let result = rewrite_sentence(&mut rewriter, WALK).await;
+    assert_eq!(result, Err(Stop::Interrupted));
+    assert!(lock(&local.requests).is_empty() && lock(&cloud.requests).is_empty());
+}
+
 /// Reads and sends `text` until `done`.
 fn use_worker(
     worker: &mut LlmWorker<AiTransport>,
@@ -560,6 +633,99 @@ fn a_text_that_is_not_read_again_does_not_go_to_another_service() {
         cloud.sentences() == [[WALK]]
     });
     assert!(!worker.failed(WALK));
+}
+
+/// A worker whose local service checked `WALK` and then got it again for its versions.
+fn worker_with_a_slow_rewrite(local: &Server, both: &[AiServiceEntry]) -> LlmWorker<AiTransport> {
+    let mut worker = LlmWorker::new(transport);
+    use_worker(&mut worker, WALK, both, 0, |_| local.sentences().len() == 1);
+    use_strip(&mut worker, both, 0, |worker, _| {
+        // The check has its answer.
+        let checked = worker.rewrite(WALK, 3).is_some();
+        if checked {
+            local.set(Mode::Slow);
+        }
+        checked
+    });
+    use_strip(&mut worker, both, 0, |_, _| local.sentences().len() == 2);
+    worker
+}
+
+/// Like [`use_worker`] for `WALK` with an open strip, whose state `done` also gets.
+fn use_strip(
+    worker: &mut LlmWorker<AiTransport>,
+    services: &[AiServiceEntry],
+    key_changes: u64,
+    mut done: impl FnMut(&mut LlmWorker<AiTransport>, Option<RewriteState>) -> bool,
+) {
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(30), "timeout");
+        let reads = std::cell::Cell::new(0);
+        use_worker(worker, WALK, services, key_changes, |_| {
+            reads.replace(reads.get() + 1) == 1
+        });
+        let state = worker.rewrite(WALK, 3).map(|view| view.state);
+        if done(worker, state) {
+            return;
+        }
+        worker.send(|| true);
+    }
+}
+
+#[test]
+fn a_rewrite_goes_on_only_while_the_strip_still_wants_it() {
+    let (local, cloud) = (Server::new(Mode::Works), Server::new(Mode::Works));
+    let both = [local.entry(true), cloud.entry(false)];
+    let mut worker = worker_with_a_slow_rewrite(&local, &both);
+    // The text is read, but not the cursor.
+    let start = Instant::now();
+    use_worker(&mut worker, WALK, &both, 0, |_| {
+        start.elapsed() > ANSWER_LIMIT + Duration::from_secs(3)
+    });
+    assert!(lock(&cloud.requests).is_empty());
+    use_strip(&mut worker, &both, 0, |_, state| {
+        state == Some(RewriteState::Natural)
+    });
+    assert_eq!(cloud.sentences(), [[WALK]]);
+}
+
+#[test]
+fn a_rewrite_that_was_given_up_does_not_go_on() {
+    for give_up in [LlmWorker::cancel_rewrite, LlmWorker::cancel] {
+        let (local, cloud) = (Server::new(Mode::Works), Server::new(Mode::Works));
+        let both = [local.entry(true), cloud.entry(false)];
+        let mut worker = worker_with_a_slow_rewrite(&local, &both);
+        give_up(&mut worker);
+        sleep(ANSWER_LIMIT * 2);
+        assert!(lock(&cloud.requests).is_empty());
+    }
+}
+
+#[test]
+fn the_strip_waits_while_no_service_is_ready() {
+    let (local, cloud) = (Server::new(Mode::Works), Server::new(Mode::Status(401)));
+    let both = [local.entry(true), cloud.entry(false)];
+    let mut worker = worker_with_a_slow_rewrite(&local, &both);
+    local.set(Mode::SlowToLoad);
+    use_strip(&mut worker, &both, 0, |_, state| {
+        state == Some(RewriteState::Failed)
+    });
+    assert_eq!(cloud.sentences().len(), 1);
+    worker.retry_rewrite();
+    use_strip(&mut worker, &both, 0, |_, _| cloud.sentences().len() == 2);
+    // The model still loads, so nothing more is sent.
+    let start = Instant::now();
+    use_strip(&mut worker, &both, 0, |_, state| {
+        assert_eq!(state, Some(RewriteState::Waiting));
+        start.elapsed() > Duration::from_secs(1)
+    });
+    assert_eq!((local.sentences().len(), cloud.sentences().len()), (2, 2));
+    cloud.set(Mode::Works);
+    use_strip(&mut worker, &both, 1, |_, state| {
+        state == Some(RewriteState::Natural)
+    });
+    assert_eq!((local.sentences().len(), cloud.sentences().len()), (2, 3));
 }
 
 #[test]
