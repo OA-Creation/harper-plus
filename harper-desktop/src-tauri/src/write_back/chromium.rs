@@ -148,8 +148,10 @@ impl<E: Editor> Drop for Selection<E> {
             && let Ok(_timeout) = self.target.limit_wait()
             && self.target.check_focus().is_ok()
             && self.target.selected_range().ok() == Some(self.requested)
+            && self.target.set_selected_range(self.original).is_ok()
+            && self.target.check_guard().is_ok()
         {
-            let _ = self.target.set_selected_range(self.original);
+            super::pending::mark_written(false);
         }
     }
 }
@@ -242,6 +244,8 @@ fn apply_native_edit<E: Editor>(
     }
     target.check_guard()?;
     selected.restore = true;
+    // From here on, a key that the user presses replaces the selected text.
+    super::pending::mark_written(true);
     target.set_selected_range(range)?;
     let end = range.location + text.encode_utf16().count() as isize;
     let home = caret.map_or(selected.original, |caret| caret.home);
@@ -273,7 +277,6 @@ fn apply_native_edit<E: Editor>(
         target.check_guard()?;
         super::pending::check_deadline(deadline)?;
         selected.restore = false;
-        super::pending::mark_written();
         // Never yield or stop between chunks once posting has begun.
         for event in &events {
             target.post(event);

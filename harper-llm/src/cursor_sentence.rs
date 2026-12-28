@@ -168,6 +168,7 @@ mod tests {
             "Hi all\nWe had lunch| with Ann.",
             "We met Mr. Lee,\nAnn and her| friend.",
             "We had\tlunch with| Ann.",
+            "We had \u{fffc} lunch with| Ann.",
         ] {
             assert_eq!(found(text), None, "{text}");
         }

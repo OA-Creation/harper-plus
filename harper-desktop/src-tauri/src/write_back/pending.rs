@@ -18,9 +18,10 @@ thread_local! {
     static WRITTEN: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Call it right before the first step that can change the text.
-pub fn mark_written() {
-    WRITTEN.set(true);
+/// Set it right before the first step that can change the text, and clear it only when that step
+/// was undone in time.
+pub fn mark_written(written: bool) {
+    WRITTEN.set(written);
 }
 
 /// Whether the last scheduled write may have changed the text, also when it failed.

@@ -95,9 +95,11 @@ impl<T: LlmTransport> Rewriter<T> {
 }
 
 /// Whether `sentence` has no line break, tab or other control character. A rewritten sentence
-/// takes its unusual spaces from the original, and Harper never types these.
+/// takes its unusual spaces from the original, and Harper never types these. A picture, which text
+/// shows as U+FFFC, would be lost.
 pub fn can_rewrite(sentence: &str) -> bool {
-    !sentence.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    !sentence
+        .contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fffc}'))
 }
 
 fn system_prompt(dialect: Dialect) -> String {

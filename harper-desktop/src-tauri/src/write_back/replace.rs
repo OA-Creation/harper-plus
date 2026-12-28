@@ -37,7 +37,7 @@ fn replace_value(target: &impl Editor, snapshot: &str, updated: &str) -> TextRes
     check_snapshot(snapshot, &target.read_text()?)?;
     target.check_focus()?;
     target.check_guard()?;
-    super::pending::mark_written();
+    super::pending::mark_written(true);
     target.replace_text(updated)
 }
 

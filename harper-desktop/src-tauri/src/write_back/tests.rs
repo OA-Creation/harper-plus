@@ -804,13 +804,14 @@ fn a_change_at_any_moment_never_damages_the_text_around_the_sentence() {
                 let app = Fake::with(SAID_TWICE, |app| app.change = Some((at, change)));
                 let result = write(&app, path, &[second_sentence()]);
                 let app = app.0.borrow();
-                assert_eq!(app.writes() > 0, may_have_written(), "{path:?} {change:?}");
-                if app.writes() == 0 {
+                let seen = format!("{path:?} {change:?} before call {at}");
+                assert!(app.writes() == 0 || may_have_written(), "{seen}");
+                if !may_have_written() {
                     assert!(result.is_err());
                     refused += 1;
-                    if !matches!(change, Change::TypeKey | Change::EditText) {
-                        assert_eq!(app.text(), SAID_TWICE);
-                    }
+                    // Only what the user did, next to all of the old text.
+                    let text = app.text().replacen('X', "", 1).replace(" more", "");
+                    assert_eq!(text, SAID_TWICE, "{seen}");
                 }
             }
             assert!(refused > 0, "{path:?} {change:?}");
