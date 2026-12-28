@@ -177,6 +177,15 @@ impl Drop for Check {
     }
 }
 
+/// Also the sentences without final punctuation.
+fn every_sentence(text: &str, config: &LlmConfig) -> Vec<Sentence> {
+    let config = LlmConfig {
+        complete_sentences_only: false,
+        ..config.clone()
+    };
+    sentences(&Document::new_markdown_default_curated(text), &config)
+}
+
 struct CurrentText {
     text: String,
     /// The sentences that get checked, once "Fix all" has asked for them.
@@ -191,13 +200,8 @@ struct CurrentText {
 impl CurrentText {
     fn sentences(&self, config: &LlmConfig) -> &[Sentence] {
         self.sentences.get_or_init(|| {
-            let document = Document::new_markdown_default_curated(&self.text);
-            let config = LlmConfig {
-                complete_sentences_only: false,
-                ..config.clone()
-            };
             let end = self.text.trim_end().chars().count();
-            let mut sentences = sentences(&document, &config);
+            let mut sentences = every_sentence(&self.text, config);
             // The last sentence has its own check when it has no final punctuation.
             sentences.retain(|sentence| sentence.complete || sentence.span.end >= end);
             sentences
@@ -279,8 +283,8 @@ impl KeptCheck {
         Some(Self { check, asked })
     }
 
-    fn is_useful(&self, sentences: &[Sentence]) -> bool {
-        sentences
+    fn is_useful(&self, text: &str, config: &LlmConfig) -> bool {
+        every_sentence(text, config)
             .iter()
             .any(|sentence| self.asked.contains(&sentence.text))
     }
@@ -357,7 +361,15 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             .is_none_or(|current| current.text != request.text)
         {
             let old = self.current.take();
-            let current = self.current.insert(CurrentText {
+            self.kept = self
+                .kept
+                .take()
+                .filter(|kept| kept.check.is_running())
+                .or_else(|| old.and_then(KeptCheck::new))
+                .filter(|kept| {
+                    kept.check.is_running() && kept.is_useful(request.text, &self.config)
+                });
+            self.current = Some(CurrentText {
                 text: request.text.to_owned(),
                 sentences: OnceCell::new(),
                 since: Instant::now(),
@@ -365,14 +377,6 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 check: None,
                 latest: None,
             });
-            self.kept = self
-                .kept
-                .take()
-                .filter(|kept| kept.check.is_running())
-                .or_else(|| old.and_then(KeptCheck::new))
-                .filter(|kept| {
-                    kept.check.is_running() && kept.is_useful(current.sentences(&self.config))
-                });
         }
         let current = self.current.as_mut().expect("current text was just set");
 

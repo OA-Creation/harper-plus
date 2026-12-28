@@ -1057,10 +1057,7 @@ fn everything_that_stops_a_check_stops_a_kept_one() {
 
 #[test]
 fn a_kept_check_ends_with_its_permission() {
-    let transport = FakeTransport {
-        delay: Duration::from_millis(100),
-        ..FakeTransport::default()
-    };
+    let transport = FakeTransport::slow();
     let mut worker = transport.worker();
     let allowed = Arc::new(AtomicBool::new(true));
     prepare(&mut worker, YESTERDAY);
@@ -1138,17 +1135,12 @@ fn a_failure_of_a_kept_check_does_not_stop_the_new_text() {
 }
 
 /// Lets a check of the unfinished last sentence of `text` send its request.
-fn start_unfinished(
-    worker: &mut LlmWorker<FakeTransport>,
-    transport: &FakeTransport,
-    text: &str,
-    requests: usize,
-) {
+fn start_unfinished(worker: &mut LlmWorker<FakeTransport>, transport: &FakeTransport, text: &str) {
     poll(worker, text);
     wait_until("the request starts", || {
         worker.current.as_mut().unwrap().since -= UNFINISHED_DEBOUNCE;
         poll(worker, text);
-        transport.requests() == requests
+        transport.requests() == 1
     });
 }
 
@@ -1157,7 +1149,7 @@ fn a_request_for_an_unfinished_sentence_is_aborted_when_it_changes() {
     for more in [" today", "."] {
         let transport = FakeTransport::slow();
         let mut worker = transport.worker();
-        start_unfinished(&mut worker, &transport, UNFINISHED, 1);
+        start_unfinished(&mut worker, &transport, UNFINISHED);
         poll(&mut worker, &format!("{UNFINISHED}{more}"));
         assert!(worker.kept.is_none());
         wait_until("the request is aborted", || {
@@ -1168,18 +1160,20 @@ fn a_request_for_an_unfinished_sentence_is_aborted_when_it_changes() {
 
 #[test]
 fn a_request_for_an_unfinished_sentence_goes_on_while_it_stays_the_same() {
-    let transport = FakeTransport {
-        delay: Duration::from_millis(200),
-        ..FakeTransport::default()
-    };
-    let mut worker = transport.worker();
-    // One word is too short for a check of its own.
-    start_unfinished(&mut worker, &transport, &format!("Hello. {UNFINISHED}"), 1);
-    // The sentence before it changes, and a space follows.
-    let text = format!("Hi. {UNFINISHED} ");
-    poll(&mut worker, &text);
-    assert!(worker.kept.is_some());
-    assert_eq!(finish(&mut worker, &text).len(), 1);
-    assert_eq!(transport.requests(), 1);
-    assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
+    // Another sentence changes, a space follows, or a new paragraph starts. One word is too short
+    // for a check of its own.
+    for (before, after) in [("Hi. ", " "), ("Hello. ", "\n\nThe")] {
+        let transport = FakeTransport {
+            delay: Duration::from_millis(200),
+            ..FakeTransport::default()
+        };
+        let mut worker = transport.worker();
+        start_unfinished(&mut worker, &transport, &format!("Hello. {UNFINISHED}"));
+        let text = format!("{before}{UNFINISHED}{after}");
+        poll(&mut worker, &text);
+        assert!(worker.kept.is_some());
+        assert_eq!(finish(&mut worker, &text).len(), 1);
+        assert_eq!(transport.requests(), 1);
+        assert_eq!(transport.aborted.load(Ordering::SeqCst), 0);
+    }
 }
