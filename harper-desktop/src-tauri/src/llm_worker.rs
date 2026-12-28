@@ -145,6 +145,21 @@ struct CurrentText {
 }
 
 impl CurrentText {
+    fn sentences(&self, config: &LlmConfig) -> &[Sentence] {
+        self.sentences.get_or_init(|| {
+            let document = Document::new_markdown_default_curated(&self.text);
+            let config = LlmConfig {
+                complete_sentences_only: false,
+                ..config.clone()
+            };
+            let end = self.text.trim_end().chars().count();
+            let mut sentences = sentences(&document, &config);
+            // The last sentence has its own check when it has no final punctuation.
+            sentences.retain(|sentence| sentence.complete || sentence.span.end >= end);
+            sentences
+        })
+    }
+
     /// Takes the newest results. An interrupted check starts again once the text has waited anew.
     fn receive(&mut self) {
         if let Some(check) = &self.check
@@ -301,18 +316,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         let Some(current) = self.current.as_ref().filter(|current| current.text == text) else {
             return LlmState::Unavailable;
         };
-        let checked_sentences = current.sentences.get_or_init(|| {
-            let document = Document::new_markdown_default_curated(text);
-            let config = LlmConfig {
-                complete_sentences_only: false,
-                ..self.config.clone()
-            };
-            let end = text.trim_end().chars().count();
-            let mut sentences = sentences(&document, &config);
-            // The last sentence has its own check when it has no final punctuation.
-            sentences.retain(|sentence| sentence.complete || sentence.span.end >= end);
-            sentences
-        });
+        let checked_sentences = current.sentences(&self.config);
         let key_failed = self.key_failed.load(Ordering::Relaxed);
         let sentences = checked_sentences
             .iter()
@@ -471,18 +475,7 @@ fn start_check<T: LlmTransport + 'static>(
 
         checker.transport_mut().permission = Some(permission.clone());
         // Sentences answered before a failure are cached, so look them up either way.
-        let result = {
-            let mut requests = pin!(checker.check_missing(lookup.missing));
-            // A request starts only while this is polled.
-            poll_fn(|context| {
-                if permission.still_given() {
-                    requests.as_mut().poll(context).map(Some)
-                } else {
-                    Poll::Ready(None)
-                }
-            })
-            .await
-        };
+        let result = while_permitted(&*permission, checker.check_missing(lookup.missing)).await;
         let result = match result {
             Some(Err(error)) if error.is::<NotConfirmed>() => None,
             result => result,
@@ -527,6 +520,23 @@ fn start_check<T: LlmTransport + 'static>(
         });
     });
     Check { task, results }
+}
+
+/// Runs `requests` until the permission ends, which gives `None`.
+async fn while_permitted<R>(
+    permission: &dyn SendPermission,
+    requests: impl Future<Output = R>,
+) -> Option<R> {
+    let mut requests = pin!(requests);
+    // A request starts only while this is polled.
+    poll_fn(|context| {
+        if permission.still_given() {
+            requests.as_mut().poll(context).map(Some)
+        } else {
+            Poll::Ready(None)
+        }
+    })
+    .await
 }
 
 fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
