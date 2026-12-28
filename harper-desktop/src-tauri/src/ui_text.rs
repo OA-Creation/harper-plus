@@ -85,8 +85,15 @@ fn chinese(text: &str) -> Option<&'static str> {
         "Click to include or leave out this change" => "点击选中或去掉这一处",
         "Cancel" => "取消",
         "Change nothing" => "不做任何修改",
-        "The AI check is still running" => "AI 检查还没完成",
-        "Close this and try again in a moment." => "请先关闭，稍后再试。",
+        "Make {count} changes now" => "先改这 {count} 处",
+        "The AI check is still running. New changes appear here. Sentences left: {count}" => {
+            "AI 还在检查 {count} 句，新的修改会自己加进来。"
+        }
+        "The AI check did not finish. Some changes may be missing. Try again later." => {
+            "AI 检查没有完成，下面的修改可能不全。请稍后再试。"
+        }
+        "Found {count} so far" => "已找到 {count} 处",
+        "New" => "新",
         "Nothing to fix automatically" => "没有可以自动修复的错误",
         "1 change" => "共 1 处修改",
         "{count} changes" => "共 {count} 处修改",

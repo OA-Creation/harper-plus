@@ -237,6 +237,7 @@ fn text_is_checked_after_a_missing_key_is_added() {
     };
     let mut worker = transport.worker();
     assert!(finish(&mut worker, YESTERDAY).is_empty());
+    assert!(!worker.failed(YESTERDAY));
     // Nothing waits for an answer that cannot come, also not in another text.
     assert!(poll(&mut worker, UNFINISHED).is_empty());
     assert_eq!(unchecked(&worker, UNFINISHED), 0);
@@ -437,7 +438,9 @@ fn fix_all_does_not_wait_for_a_failed_request() {
     let text = "We was late for the train.";
 
     poll(&mut worker, text);
+    assert!(!worker.failed(text));
     finish(&mut worker, text);
+    assert!(worker.failed(text));
 
     let LlmState::Available { sentences } = worker.fix_state(text) else {
         panic!("expected the AI state");
@@ -768,6 +771,7 @@ fn an_unfinished_sentence_needs_permission_and_is_not_resent_after_a_failure() {
         worker.last_unfinished = None;
         read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE);
         assert_eq!(transport.requests(), requests);
+        assert!(worker.failed(UNFINISHED));
         worker.cancel();
     }
 }

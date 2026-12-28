@@ -13,11 +13,11 @@ use window_manager::{WindowManager, WindowManagerCallbacks};
 use harper_core::{Document, linting::Lint};
 use harper_llm::fix_all::VisibleLint;
 
-use crate::fix_all::FixAllPlan;
+use crate::fix_all::FixAllList;
 use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
-type PlanFixAll = Box<dyn FnMut(&str, &[VisibleLint]) -> FixAllPlan>;
+type PlanFixAll = Box<dyn FnMut(&str, &[VisibleLint]) -> FixAllList>;
 type MatchingAiLint = Box<dyn FnMut(&str, &Lint) -> Option<Lint>>;
 type SendChecks = Box<dyn FnMut()>;
 type CancelChecks = Box<dyn FnMut()>;
@@ -41,7 +41,7 @@ impl Highlighter {
     pub fn new(
         os_broker: impl OsBroker + 'static,
         lint_text: impl FnMut(&str, &str) -> BTreeMap<String, Vec<Lint>> + 'static,
-        plan_fix_all: impl FnMut(&str, &[VisibleLint]) -> FixAllPlan + 'static,
+        plan_fix_all: impl FnMut(&str, &[VisibleLint]) -> FixAllList + 'static,
         matching_ai_lint: impl FnMut(&str, &Lint) -> Option<Lint> + 'static,
         send_checks: impl FnMut() + 'static,
         cancel_checks: impl FnMut() + 'static,

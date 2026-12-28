@@ -115,6 +115,8 @@ struct Checked {
     pending: Vec<String>,
     /// The check stopped before the end, and may start again.
     interrupted: bool,
+    /// The request failed for another reason than the key, so some sentences have no answer.
+    failed: bool,
     /// The last sentence, when this check left it out because it has no final punctuation.
     unfinished: Option<String>,
 }
@@ -355,6 +357,15 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             .cloned()
     }
 
+    /// Whether the check of `text` stopped with an error.
+    pub fn failed(&self, text: &str) -> bool {
+        self.current
+            .as_ref()
+            .filter(|current| current.text == text)
+            .and_then(|current| current.latest.as_ref())
+            .is_some_and(|checked| checked.failed)
+    }
+
     /// Aborts any request and discards its results. Cached sentences are kept.
     pub fn cancel(&mut self) {
         self.current = None;
@@ -438,6 +449,7 @@ fn start_check<T: LlmTransport + 'static>(
                     .collect()
             },
             interrupted: false,
+            failed: failed_before && (!lookup.missing.is_empty() || lookup.unfinished.is_some()),
             unfinished: lookup.unfinished.filter(|_| !request && !failed_before),
         });
         if !request {
@@ -463,6 +475,7 @@ fn start_check<T: LlmTransport + 'static>(
             result => result,
         };
         let interrupted = result.is_none();
+        let failed = matches!(&result, Some(Err(error)) if !is_key_failure(error));
         let succeeded = matches!(result, Some(Ok(())));
         match result {
             Some(Ok(())) => lock(&failed_texts).clear(),
@@ -496,6 +509,7 @@ fn start_check<T: LlmTransport + 'static>(
                     .collect()
             },
             interrupted,
+            failed,
             unfinished: lookup.unfinished.filter(|_| succeeded),
         });
     });

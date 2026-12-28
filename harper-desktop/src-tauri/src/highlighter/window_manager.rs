@@ -669,7 +669,7 @@ fn all_displays_asleep() -> bool {
 mod tests {
     use super::*;
     use crate::debug_broker::DebugBroker;
-    use crate::fix_all::FixAllPlan;
+    use crate::fix_all::FixAllList;
     use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback};
     use std::{cell::Cell, cell::RefCell, rc::Rc};
 
@@ -842,7 +842,7 @@ mod tests {
                     read.borrow_mut().push("read");
                     Default::default()
                 }),
-                plan_fix_all: Box::new(|_, _| FixAllPlan::Wait),
+                plan_fix_all: Box::new(|_, _| FixAllList::default()),
                 matching_ai_lint: Box::new(|_, _| None),
                 send_checks: Box::new(|| {}),
                 cancel_checks: Box::new(move || cancelled.borrow_mut().push("cancel")),
