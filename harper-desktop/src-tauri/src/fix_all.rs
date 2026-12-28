@@ -23,6 +23,8 @@ pub struct PlannedChange {
     pub arrived: bool,
     /// The span of the lint that the change comes from.
     lint: Span<char>,
+    /// The lint has several fixes, and the user or the AI check chose this one.
+    chosen: bool,
 }
 
 /// A sentence and its changes, sorted by position.
@@ -80,6 +82,10 @@ pub struct FixAllList {
     visible: Vec<VisibleLint>,
     /// What the user left out. A change can go away for a moment while the AI check restarts.
     left_out: Vec<TextEdit>,
+    /// Lints with several fixes, with only the one that the AI check makes too.
+    agreed: Vec<VisibleLint>,
+    /// Where the user did not want the chosen fix.
+    declined: Vec<Span<char>>,
     /// The lints of open errors for which the user picked a fix, with only that fix.
     picks: Vec<VisibleLint>,
     pub sentences: Vec<PlannedSentence>,
@@ -100,17 +106,14 @@ impl FixAllList {
             .collect()
     }
 
-    /// Selects or leaves out one change. A picked fix that is left out becomes a choice again.
+    /// Selects or leaves out one change. A chosen fix that is left out becomes a choice again.
     pub fn toggle(&mut self, sentence: usize, change: usize) {
         let sentence = &mut self.sentences[sentence];
         let change = &mut sentence.changes[change];
-        if change.selected
-            && let Some(pick) = self
-                .picks
-                .iter()
-                .position(|pick| pick.lint.span == change.lint)
-        {
-            self.picks.remove(pick);
+        if change.selected && change.chosen {
+            let lint = change.lint;
+            self.picks.retain(|pick| pick.lint.span != lint);
+            self.declined.push(lint);
             self.rebuild(false);
             return;
         }
@@ -142,7 +145,9 @@ impl FixAllList {
     /// Turns an open error into a change.
     pub fn pick(&mut self, open: usize, fix: usize) {
         let pick = self.open[open].fixes[fix].clone();
-        self.left_out.retain(|edit| edit.span != pick.lint.span);
+        for picked in fixes(&self.text, std::slice::from_ref(&pick)) {
+            self.left_out.retain(|edit| *edit != picked.edit);
+        }
         self.picks.push(pick);
         self.rebuild(false);
     }
@@ -151,6 +156,7 @@ impl FixAllList {
     /// out, and marks the changes that were not there before.
     pub fn update(&mut self, newer: Self) {
         self.visible = newer.visible;
+        self.agreed = newer.agreed;
         self.ai = newer.ai;
         self.rebuild(true);
     }
@@ -160,11 +166,25 @@ impl FixAllList {
         let visible: Vec<VisibleLint> = self
             .visible
             .iter()
-            .map(|visible| {
-                let picked = self.picks.iter().find(|pick| {
-                    pick.rule_name == visible.rule_name && pick.lint.span == visible.lint.span
-                });
-                picked.unwrap_or(visible).clone()
+            .filter_map(|visible| {
+                let span = visible.lint.span;
+                let same = |other: &&VisibleLint| {
+                    other.rule_name == visible.rule_name && other.lint.span == span
+                };
+                if let Some(pick) = self.picks.iter().find(same) {
+                    return Some(pick.clone());
+                }
+                // Nothing else changes what the user picked.
+                if self
+                    .picks
+                    .iter()
+                    .any(|pick| pick.lint.span.overlaps_with(span))
+                {
+                    return None;
+                }
+                let declined = self.declined.iter().any(|other| other.overlaps_with(span));
+                let agreed = self.agreed.iter().find(same).filter(|_| !declined);
+                Some(agreed.unwrap_or(visible).clone())
             })
             .collect();
         let fixes = fixes(&self.text, &visible);
@@ -199,6 +219,9 @@ impl FixAllList {
                     .iter()
                     .collect(),
                 lint: fix.settles[0],
+                chosen: source.is_some_and(|source| {
+                    self.picks.contains(source) || self.agreed.contains(source)
+                }),
                 edit: fix.edit,
                 reason: fix.reason,
                 kind: source.map_or(LintKind::Miscellaneous, |source| source.lint.lint_kind),
@@ -225,8 +248,15 @@ impl FixAllList {
     }
 }
 
-/// Lists what is known now. `ai_failed` says that the AI check of `text` stopped with an error.
-pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState, ai_failed: bool) -> FixAllList {
+/// Lists what is known now. `agreed` has the lints with several fixes of which the AI check makes
+/// one too, with only that fix. `ai_failed` says that the AI check of `text` stopped with an error.
+pub fn plan(
+    text: &str,
+    visible: &[VisibleLint],
+    agreed: Vec<VisibleLint>,
+    llm: &LlmState,
+    ai_failed: bool,
+) -> FixAllList {
     let (visible, unchecked) = match llm {
         // An AI lint that is still marked is out of date.
         LlmState::Unavailable => (
@@ -248,6 +278,7 @@ pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState, ai_failed: bool
     let mut list = FixAllList {
         text: text.to_owned(),
         visible,
+        agreed,
         ai: match unchecked {
             _ if ai_failed => AiCheck::Failed,
             0 => AiCheck::Done,
@@ -352,7 +383,7 @@ mod tests {
     }
 
     fn list(text: &str, marked: &[VisibleLint], llm: &LlmState) -> FixAllList {
-        plan(text, marked, llm, false)
+        plan(text, marked, Vec::new(), llm, false)
     }
 
     /// The marked sentence, with "[old|new]" for each change.
@@ -433,6 +464,7 @@ mod tests {
                 selected: true,
                 arrived: false,
                 lint: Span::new(0, 3),
+                chosen: false,
             }
         );
         assert_eq!(changes[1].reason, "Reason for Last.");
@@ -461,18 +493,29 @@ mod tests {
         list.toggle(0, 0);
         // An AI check that restarts takes its lints back for a moment.
         let open = list.clone();
-        list.update(plan(text, &[], &answers(&[false, false]), false));
+        list.update(plan(text, &[], vec![], &answers(&[false, false]), false));
         assert_eq!(list.changes().count(), 0);
         list.select_all(false);
-        list.update(plan(text, &marked, &answers(&[false, false]), false));
+        list.update(plan(
+            text,
+            &marked,
+            vec![],
+            &answers(&[false, false]),
+            false,
+        ));
         assert!(list.selected_edits().is_empty());
         list = open;
         list.pick(0, 1);
 
         marked.insert(0, visible(LLM_ORIGIN_TAG, 8, 12, &["runs"]));
-        // The AI check makes the change that the user did not pick.
-        marked[2].lint.suggestions.truncate(1);
-        list.update(plan(text, &marked, &answers(&[true, true]), false));
+        // The AI check makes the change that the user did not pick, also for another rule.
+        let agreed = vec![
+            visible("Several", 18, 23, &["table"]),
+            visible("Other", 18, 23, &["table"]),
+        ];
+        marked.insert(0, visible("Other", 18, 23, &["table", "tabla"]));
+        let newer = plan(text, &marked, agreed, &answers(&[true, true]), false);
+        list.update(newer.clone());
 
         assert_eq!(list.ai, AiCheck::Done);
         assert!(list.open.is_empty());
@@ -489,8 +532,14 @@ mod tests {
             ]
         );
         let before = list.clone();
-        list.update(plan(text, &marked, &answers(&[true, true]), false));
+        list.update(newer.clone());
         assert_eq!(list, before);
+
+        list.toggle(0, 2);
+        assert_eq!(list.open.len(), 2);
+        assert_eq!(list.selected_edits().len(), 1);
+        list.update(newer);
+        assert_eq!(list.open.len(), 2);
     }
 
     #[test]
@@ -512,6 +561,19 @@ mod tests {
         assert!(list.sentences.is_empty());
         assert_eq!(list.open[0].fixes.len(), 2);
 
+        // A fix that the AI check chose works the same way.
+        let agreed = vec![visible("Several", 10, 15, &["table"])];
+        let mut list = plan(
+            "Go. See a tabel now.",
+            &marked,
+            agreed,
+            &answers(&[]),
+            false,
+        );
+        assert_eq!(list.selected_edits()[0].text, "table");
+        list.toggle(0, 0);
+        assert_eq!(list.open[0].fixes.len(), 2);
+
         // An error that spans lines and has no fix.
         let text = "This goes on\nand on. Next.";
         let list = self::list(text, &[visible("None", 5, 19, &[])], &answers(&[]));
@@ -522,7 +584,7 @@ mod tests {
     #[test]
     fn a_failed_ai_check_is_reported() {
         let marked = [visible("First", 0, 3, &["The"])];
-        let list = plan("teh dog runz.", &marked, &answers(&[true]), true);
+        let list = plan("teh dog runz.", &marked, vec![], &answers(&[true]), true);
         assert_eq!(list.ai, AiCheck::Failed);
         assert_eq!(list.selected_edits().len(), 1);
     }

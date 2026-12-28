@@ -829,6 +829,7 @@ mod tests {
             crate::fix_all::plan(
                 text,
                 visible,
+                vec![],
                 &harper_llm::fix_all::LlmState::Unavailable,
                 false,
             )

@@ -318,7 +318,7 @@ fn ready(text: &str, visible: &[VisibleLint]) -> FixAllList {
     let llm = LlmState::Available {
         sentences: vec![sentence],
     };
-    crate::fix_all::plan(text, visible, &llm, false)
+    crate::fix_all::plan(text, visible, vec![], &llm, false)
 }
 
 #[test]
@@ -434,7 +434,13 @@ fn an_open_list_takes_ai_answers_but_no_click_meant_for_the_old_one() {
             checked: visible.len() == 2,
         };
         let sentences = vec![sentence];
-        crate::fix_all::plan(text, visible, &LlmState::Available { sentences }, false)
+        crate::fix_all::plan(
+            text,
+            visible,
+            vec![],
+            &LlmState::Available { sentences },
+            false,
+        )
     });
     let local = || fixable_lints(&written).into_iter().take(1).collect();
     let running = "The AI check is still running. New changes appear here. Sentences left: 1";
