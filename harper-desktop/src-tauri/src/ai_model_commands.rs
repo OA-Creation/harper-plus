@@ -33,7 +33,7 @@ impl From<Failure> for AiFailure {
             Failure::Credentials => Self::Credentials,
             Failure::Permission => Self::Permission,
             Failure::Request => Self::Request,
-            Failure::RateLimit => Self::RateLimit,
+            Failure::RateLimit | Failure::Paused => Self::RateLimit,
             Failure::Offline => Self::Offline,
             Failure::Timeout => Self::Timeout,
             Failure::Response => Self::Response,

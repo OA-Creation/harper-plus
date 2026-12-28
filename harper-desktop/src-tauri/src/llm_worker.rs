@@ -115,7 +115,7 @@ struct Checked {
     lints: Vec<Lint>,
     /// Sentences whose answer is still on its way, or that wait for their own check.
     pending: Vec<String>,
-    /// The check stopped before the end, and may start again.
+    /// The check stopped before the end without a failure, and may start again.
     interrupted: bool,
     /// The request failed for another reason than the key, so some sentences have no answer.
     failed: bool,
@@ -481,6 +481,34 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         self.rewrites.cancel();
     }
 
+    /// Sends the failed sentence at the cursor once more.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    pub fn retry_rewrite(&mut self) {
+        self.rewrites.retry();
+    }
+
+    /// Remembers a version that the user put into the text, so that it is not sent.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the strip is not connected yet")
+    )]
+    pub fn rewrite_applied(&mut self, version: &str) {
+        self.rewrites.mark_applied(version.trim().to_owned());
+        // It can have more than one sentence.
+        let document = Document::new_markdown_default_curated(version);
+        let config = LlmConfig {
+            complete_sentences_only: false,
+            min_words: 0,
+            ..self.config.clone()
+        };
+        for sentence in sentences(&document, &config) {
+            self.rewrites.mark_applied(sentence.text);
+        }
+    }
+
     /// Whether the check of `text` stopped with an error.
     pub fn failed(&self, text: &str) -> bool {
         self.current
@@ -608,7 +636,11 @@ fn start_check<T: LlmTransport + 'static>(
         // Sentences answered before a failure are cached, so look them up either way.
         let result = while_permitted(&*permission, checker.check_missing(lookup.missing)).await;
         let result = match result {
-            Some(Err(error)) if error.is::<NotConfirmed>() => None,
+            Some(Err(error))
+                if error.is::<NotConfirmed>() || is_failure(&error, Failure::Paused) =>
+            {
+                None
+            }
             result => result,
         };
         let interrupted = result.is_none();
@@ -688,9 +720,13 @@ pub fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
 /// Whether the request failed because of the key. It cost nothing, and it may work once the user
 /// changes the key, which the worker cannot observe.
 pub fn is_key_failure(error: &anyhow::Error) -> bool {
+    is_failure(error, Failure::Credentials)
+}
+
+fn is_failure(error: &anyhow::Error, kind: Failure) -> bool {
     error
         .downcast_ref::<harper_ai_client::Error>()
-        .is_some_and(|error| error.kind == Failure::Credentials)
+        .is_some_and(|error| error.kind == kind)
 }
 
 pub struct AiTransport(pub AiClient);
