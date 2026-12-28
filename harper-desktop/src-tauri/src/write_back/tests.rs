@@ -1,7 +1,7 @@
 use super::chromium::{apply_native_edits, apply_native_suggestion};
 use super::discord::discord_range;
-use super::pending::{next_write, poll_write, schedule_write};
-use super::replace::{replace_edit, replace_edits};
+use super::pending::{may_have_written, next_write, poll_write, schedule_write};
+use super::replace::{replace_edit, replace_edits, replace_sentence};
 use super::selection::cursor_offset;
 use super::{CFRange, Editor, TextResult};
 use crate::read_gate::ReadGate;
@@ -50,6 +50,10 @@ struct App {
     keys_per_poll: usize,
     ignores_selection: bool,
     refuses_text_write: bool,
+    /// Reports an error for a text write, but takes the text.
+    answers_too_late: bool,
+    /// Where a text write leaves the caret.
+    caret_after_text_write: Option<usize>,
     no_selected_text: bool,
     autocorrect: Option<(&'static str, &'static str)>,
     /// Like Discord: AXValue has line breaks that selections do not count.
@@ -199,6 +203,12 @@ impl Editor for Fake {
             return Err("not writable".into());
         }
         app.text = text.encode_utf16().collect();
+        if let Some(caret) = app.caret_after_text_write {
+            app.selection = (caret, caret);
+        }
+        if app.answers_too_late {
+            return Err("timed out".into());
+        }
         Ok(())
     }
     fn selected_range(&self) -> TextResult<CFRange> {
@@ -247,9 +257,13 @@ enum Path {
     Replace,
     Native,
     Discord,
+    /// The strip in an app that takes a whole text.
+    Sentence,
 }
 
 const TYPED: [Path; 2] = [Path::Native, Path::Discord];
+/// The write paths of the strip.
+const STRIP: [Path; 3] = [Path::Sentence, Path::Native, Path::Discord];
 const ALL: [Path; 3] = [Path::Replace, Path::Native, Path::Discord];
 
 fn click(app: &Fake, path: Path, snapshot: &str, edits: Vec<TextEdit>) {
@@ -258,6 +272,7 @@ fn click(app: &Fake, path: Path, snapshot: &str, edits: Vec<TextEdit>) {
         Path::Replace => replace_edits(target, &snapshot, edits),
         Path::Native => apply_native_edits(target, &snapshot, edits, None, |_, _, _, _, r| Ok(r)),
         Path::Discord => apply_native_edits(target, &snapshot, edits, None, discord_range),
+        Path::Sentence => replace_sentence(target, &snapshot, &edits[0]),
     });
 }
 
@@ -727,4 +742,116 @@ fn the_cursor_is_used_only_when_the_editor_confirms_the_text_before_it() {
         assert_eq!(offset(end, true, true), None, "a hidden break: {end}");
     }
     assert_eq!(offset(3, false, false), None);
+}
+
+const SAID_TWICE: &str = "I like 茶 😃 much. Ok.\nI like 茶 😃 much.\r\n\tBye 👩‍👩‍👧.";
+const VERSION: &str = "I really enjoy 茶 😃 with all of my friends.";
+
+/// Replaces the second of two equal sentences.
+fn second_sentence() -> TextEdit {
+    TextEdit {
+        span: Span::new(21, 37),
+        text: VERSION.to_owned(),
+    }
+}
+
+#[test]
+fn only_the_sentence_at_the_cursor_is_replaced_and_the_caret_returns() {
+    let sentence: String = SAID_TWICE.chars().skip(21).take(16).collect();
+    assert_eq!(sentence, "I like 茶 😃 much.");
+    let expected = format!("I like 茶 😃 much. Ok.\n{VERSION}\r\n\tBye 👩‍👩‍👧.");
+    let units = |text: &str| text.encode_utf16().count();
+    let (start, old_end) = (22, 22 + units(&sentence));
+    let new_end = start + units(VERSION);
+    let last = units(SAID_TWICE);
+    for path in STRIP {
+        for (before, after) in [
+            (0, 0),
+            (start, start),
+            (start + 4, new_end),
+            (old_end, new_end),
+            (last, units(&expected)),
+        ] {
+            for caret_after_text_write in [0, 5, units(&expected)] {
+                let app = Fake::with(SAID_TWICE, |app| {
+                    app.selection = (before, before);
+                    app.caret_after_text_write = Some(caret_after_text_write);
+                });
+                write(&app, path, &[second_sentence()]).unwrap();
+                assert_eq!(app.text(), expected, "{path:?}");
+                assert_eq!(app.0.borrow().selection, (after, after), "{path:?}");
+            }
+        }
+    }
+}
+
+/// The strip says "your text is unchanged" exactly when `may_have_written` is false.
+#[test]
+fn a_change_at_any_moment_never_damages_the_text_around_the_sentence() {
+    for path in STRIP {
+        let clean = Fake::new(SAID_TWICE);
+        write(&clean, path, &[second_sentence()]).unwrap();
+        let clean = clean.0.borrow().ops.clone();
+        for change in [
+            Change::TypeKey,
+            Change::PressShortcut,
+            Change::FocusOther,
+            Change::BecomePassword,
+            Change::EditText,
+        ] {
+            let mut refused = 0;
+            for at in 0..clean.len() {
+                let app = Fake::with(SAID_TWICE, |app| app.change = Some((at, change)));
+                let result = write(&app, path, &[second_sentence()]);
+                let app = app.0.borrow();
+                assert_eq!(app.writes() > 0, may_have_written(), "{path:?} {change:?}");
+                if app.writes() == 0 {
+                    assert!(result.is_err());
+                    refused += 1;
+                    if !matches!(change, Change::TypeKey | Change::EditText) {
+                        assert_eq!(app.text(), SAID_TWICE);
+                    }
+                }
+            }
+            assert!(refused > 0, "{path:?} {change:?}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_text_write_is_confirmed_by_reading_the_text() {
+    let one = || vec![second_sentence()];
+    let app = Fake::with(SAID_TWICE, |app| app.answers_too_late = true);
+    write(&app, Path::Sentence, &one()).unwrap();
+    assert!(app.text().contains(VERSION));
+
+    let app = Fake::with(SAID_TWICE, |app| app.refuses_text_write = true);
+    assert!(write(&app, Path::Sentence, &one()).is_err());
+    assert!(may_have_written());
+    assert_eq!(app.text(), SAID_TWICE);
+    assert_eq!(app.0.borrow().writes(), 1);
+}
+
+#[test]
+fn a_text_with_a_picture_is_not_written_back_as_a_whole() {
+    let text = format!("{SAID_TWICE}\n\u{fffc}");
+    let app = Fake::new(&text);
+    assert!(write(&app, Path::Sentence, &[second_sentence()]).is_err());
+    assert!(!may_have_written());
+    assert_eq!(app.0.borrow().writes(), 0);
+}
+
+#[test]
+fn a_second_click_on_a_version_is_refused() {
+    for path in STRIP {
+        let app = Fake::new(SAID_TWICE);
+        click(&app, path, SAID_TWICE, vec![second_sentence()]);
+        assert!(!schedule_write(app.clone(), |_| panic!("must not run")));
+        finish(&app).unwrap();
+        // The old answer does not fit the new text.
+        click(&app, path, SAID_TWICE, vec![second_sentence()]);
+        assert!(finish(&app).is_err());
+        assert!(!may_have_written());
+        assert_eq!(app.text().matches(VERSION).count(), 1);
+    }
 }

@@ -1,4 +1,5 @@
 use harper_core::linting::Lint;
+use harper_llm::fix_all::TextEdit;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -7,6 +8,10 @@ use crate::rect::{ActionableLint, Rect};
 /// Lints the text of an editor. The arguments are the app identifier and the text.
 pub type LintCallback<'a> = dyn FnMut(&str, &str) -> BTreeMap<String, Vec<Lint>> + 'a;
 pub type LintText = Box<LintCallback<'static>>;
+
+/// Replaces one sentence in the text that was read, or does nothing when anything changed since.
+/// Returns whether it will be tried.
+pub type SentenceWriter = Box<dyn FnOnce(TextEdit) -> bool>;
 
 /// The text cursor in the editor that was just read. The frames are in screen coordinates and
 /// belong to that read alone.
@@ -55,6 +60,11 @@ pub trait OsBroker {
     /// Takes the text cursor found by the last [`Self::get_boxes`]. `None` when it was not wanted,
     /// or when any part of it is not known for sure.
     fn take_text_cursor(&mut self) -> Option<TextCursor> {
+        None
+    }
+
+    /// Takes the writer for the text of that cursor.
+    fn take_sentence_writer(&mut self) -> Option<SentenceWriter> {
         None
     }
 

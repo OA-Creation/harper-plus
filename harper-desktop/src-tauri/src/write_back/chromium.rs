@@ -12,10 +12,10 @@ pub type MapRange<E> = fn(&E, &str, Span<char>, &Suggestion, CFRange) -> TextRes
 /// The user's selection around one edit, in the text that the edit leaves.
 #[derive(Clone, Copy)]
 pub struct Caret {
-    /// Where the typing left it.
-    now: CFRange,
+    /// Where the write left it.
+    pub now: CFRange,
     /// Where the user had it.
-    home: CFRange,
+    pub home: CFRange,
 }
 
 /// Applies one suggestion, then returns the caret to where the user had it.
@@ -90,7 +90,7 @@ fn edit_suggestion(edit: &TextEdit) -> Suggestion {
     }
 }
 
-fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<bool> {
+pub fn return_caret<E: Editor>(target: &E, text: &str, caret: Caret) -> TextResult<bool> {
     if caret.now != caret.home {
         let target = target.clone();
         let text = text.to_owned();
@@ -116,7 +116,7 @@ fn move_caret_home(target: &impl Editor, text: &str, caret: Caret) -> TextResult
 }
 
 /// Where a selection lands when `replaced` becomes text that ends at `end`.
-fn shift_selection(selection: CFRange, replaced: CFRange, end: isize) -> CFRange {
+pub fn shift_selection(selection: CFRange, replaced: CFRange, end: isize) -> CFRange {
     let replaced_end = replaced.location + replaced.length;
     let shift = |offset: isize| {
         if offset >= replaced_end {
@@ -273,6 +273,7 @@ fn apply_native_edit<E: Editor>(
         target.check_guard()?;
         super::pending::check_deadline(deadline)?;
         selected.restore = false;
+        super::pending::mark_written();
         // Never yield or stop between chunks once posting has begun.
         for event in &events {
             target.post(event);

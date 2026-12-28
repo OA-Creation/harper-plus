@@ -48,6 +48,16 @@ impl TextHandler for RoutingTextHandler {
         self.handler(&target.bundle_id)
             .write_fixes(target, snapshot, edits)
     }
+
+    fn write_sentence(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edit: TextEdit,
+    ) -> TextResult<()> {
+        self.handler(&target.bundle_id)
+            .write_sentence(target, snapshot, edit)
+    }
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! most one step per turn, even if the next step is already ready.
 use super::{Editor, TextResult};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     time::{Duration, Instant},
 };
 
@@ -15,6 +15,17 @@ struct Pending {
 
 thread_local! {
     static WRITE: RefCell<Option<Pending>> = const { RefCell::new(None) };
+    static WRITTEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Call it right before the first step that can change the text.
+pub fn mark_written() {
+    WRITTEN.set(true);
+}
+
+/// Whether the last scheduled write may have changed the text, also when it failed.
+pub fn may_have_written() -> bool {
+    WRITTEN.get()
 }
 
 pub fn check_deadline(deadline: Instant) -> TextResult<()> {
@@ -59,7 +70,11 @@ fn schedule_step(
     })
 }
 
-pub fn schedule_write<E: Editor>(target: E, write: impl FnOnce(&E) -> TextResult<()> + 'static) {
+/// Returns whether the write will be tried. `false` while another one is not finished.
+pub fn schedule_write<E: Editor>(
+    target: E,
+    write: impl FnOnce(&E) -> TextResult<()> + 'static,
+) -> bool {
     let deadline = Instant::now() + Duration::from_millis(150);
     let mut activate = true;
     let mut write = Some(write);
@@ -75,7 +90,10 @@ pub fn schedule_write<E: Editor>(target: E, write: impl FnOnce(&E) -> TextResult
         Ok(true)
     }) {
         eprintln!("Unable to schedule suggestion: {error}");
+        return false;
     }
+    WRITTEN.set(false);
+    true
 }
 
 pub fn next_write() -> Option<Instant> {

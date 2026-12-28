@@ -161,6 +161,7 @@ pub struct CursorLine {
     pub offset: usize,
     /// A character on the line of the cursor.
     pub line: Rect,
+    pub target: TextTarget,
 }
 
 impl TreeVisitor for RectCollector<'_> {
@@ -252,7 +253,7 @@ impl TreeVisitor for RectCollector<'_> {
         }
 
         if (self.wants_cursor)(&self.bundle_id) {
-            let cursor = self.cursor_line(&target, string, &static_texts);
+            let cursor = self.cursor_line(target, string, &static_texts);
             *self.cursor.borrow_mut() = cursor;
         }
 
@@ -293,11 +294,11 @@ impl<'a> RectCollector<'a> {
 
     fn cursor_line(
         &self,
-        target: &TextTarget,
+        target: TextTarget,
         text: String,
         static_texts: &OnceCell<StaticTexts>,
     ) -> Option<CursorLine> {
-        let offset = cursor_offset(target, &text, self.gate)?;
+        let offset = cursor_offset(&target, &text, self.gate)?;
         let line = element_rect_for_text_range_with_fallback(
             &target.element,
             &text,
@@ -306,7 +307,12 @@ impl<'a> RectCollector<'a> {
             self.gate,
             static_texts,
         )?;
-        Some(CursorLine { text, offset, line })
+        Some(CursorLine {
+            text,
+            offset,
+            line,
+            target,
+        })
     }
 
     /// The cursor, unless the gate closed during the read.

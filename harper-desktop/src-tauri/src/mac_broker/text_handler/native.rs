@@ -34,6 +34,15 @@ impl TextHandler for ChromiumTextHandler {
     ) -> TextResult<()> {
         apply_native_edits(target, snapshot, edits, None, |_, _, _, _, range| Ok(range))
     }
+
+    fn write_sentence(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edit: TextEdit,
+    ) -> TextResult<()> {
+        self.write_fixes(target, snapshot, vec![edit])
+    }
 }
 
 /// Reads Discord's AX text but commits edits through native input to update its draft model.
@@ -59,5 +68,14 @@ impl TextHandler for DiscordTextHandler {
         edits: Vec<TextEdit>,
     ) -> TextResult<()> {
         apply_native_edits(target, snapshot, edits, None, discord_range)
+    }
+
+    fn write_sentence(
+        &self,
+        target: &TextTarget,
+        snapshot: &str,
+        edit: TextEdit,
+    ) -> TextResult<()> {
+        self.write_fixes(target, snapshot, vec![edit])
     }
 }
