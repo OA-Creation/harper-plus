@@ -23,6 +23,8 @@ pub enum Failure {
     Permission,
     Request,
     RateLimit,
+    /// Not sent, because the service asked for a short pause.
+    Paused,
     Offline,
     Timeout,
     Response,
@@ -51,7 +53,7 @@ impl fmt::Display for Error {
             Failure::Request => {
                 "The service rejected (拒绝) the request. Check the service address and model name."
             }
-            Failure::RateLimit => {
+            Failure::RateLimit | Failure::Paused => {
                 "You reached a usage limit (用量限制). Try again later, or check your balance (余额)."
             }
             Failure::Offline => {

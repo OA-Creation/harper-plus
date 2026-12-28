@@ -4,6 +4,7 @@
 //! here while the AI check has something to send, and a new check stops the one that is running.
 
 use std::{
+    collections::HashSet,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -32,6 +33,7 @@ pub struct RewriteView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RewriteState {
     Waiting,
+    /// Only the user can start another try.
     Failed,
     Natural,
     Ready {
@@ -46,6 +48,10 @@ struct Target {
     /// The corrected sentence that `send` may send.
     prepared: Option<String>,
     request: Option<Request>,
+    /// The last sentence that was shown as failed.
+    failed: Option<String>,
+    /// The user wants a try although the corrections failed.
+    without_corrections: bool,
 }
 
 struct Request {
@@ -63,8 +69,10 @@ pub struct RewriteWorker<T: LlmTransport + 'static> {
     // Only the request locks this for longer, and at most one exists.
     rewriter: Option<Arc<Mutex<Rewriter<GatedTransport<T>>>>>,
     target: Option<Target>,
-    /// Sentences whose request failed. They are not sent again by themselves.
+    /// Sentences whose request failed. They are sent again only when the user asks.
     failed: FailedTexts,
+    /// Versions that the user put into a text. They are never sent, also with other settings.
+    applied: HashSet<String>,
 }
 
 impl<T: LlmTransport + 'static> RewriteWorker<T> {
@@ -73,6 +81,7 @@ impl<T: LlmTransport + 'static> RewriteWorker<T> {
             rewriter: None,
             target: None,
             failed: FailedTexts::default(),
+            applied: HashSet::new(),
         }
     }
 
@@ -103,9 +112,28 @@ impl<T: LlmTransport + 'static> RewriteWorker<T> {
         }
     }
 
+    pub fn mark_applied(&mut self, sentence: String) {
+        self.applied.insert(sentence);
+    }
+
+    /// Lets the failed sentence at the cursor be sent once more.
+    pub fn retry(&mut self) {
+        if let Some(target) = &mut self.target
+            && let Some(sentence) = target.failed.take()
+        {
+            lock(&self.failed).remove(&sentence);
+            target.request = None;
+            target.without_corrections = true;
+        }
+    }
+
     /// What to show for `sentence`. Prepares its request when it is time.
     /// `None` when there is nothing to show.
     pub fn state(&mut self, sentence: &str, corrections: Corrections) -> Option<RewriteState> {
+        if self.applied.contains(sentence) {
+            self.cancel();
+            return None;
+        }
         if self
             .target
             .as_ref()
@@ -116,9 +144,16 @@ impl<T: LlmTransport + 'static> RewriteWorker<T> {
                 since: Instant::now(),
                 prepared: None,
                 request: None,
+                failed: None,
+                without_corrections: false,
             });
         }
         self.unprepare();
+        if corrections != Corrections::Failed
+            && let Some(target) = &mut self.target
+        {
+            target.without_corrections = false;
+        }
         // Also right after the corrections were applied, when their result is checked again.
         if let Some(state) = self.known(sentence) {
             return Some(state);
@@ -128,9 +163,13 @@ impl<T: LlmTransport + 'static> RewriteWorker<T> {
             Corrections::Known(corrected) => corrected,
             Corrections::NotStarted => return None,
             Corrections::Running => return Some(RewriteState::Waiting),
-            Corrections::Failed => return Some(RewriteState::Failed),
+            Corrections::Failed if self.target.as_ref()?.without_corrections => sentence.to_owned(),
+            Corrections::Failed => {
+                self.target.as_mut()?.failed = Some(sentence.to_owned());
+                return Some(RewriteState::Failed);
+            }
         };
-        if !can_rewrite(&corrected) {
+        if self.applied.contains(&corrected) || !can_rewrite(&corrected) {
             return None;
         }
         if let Some(state) = self.known(&corrected) {
@@ -138,6 +177,7 @@ impl<T: LlmTransport + 'static> RewriteWorker<T> {
         }
         let target = self.target.as_mut()?;
         if lock(&self.failed).contains(&corrected) {
+            target.failed = Some(corrected);
             return Some(RewriteState::Failed);
         }
         if let Some(request) = &target.request

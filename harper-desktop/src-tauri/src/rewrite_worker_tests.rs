@@ -16,6 +16,31 @@ fn state(worker: &mut Worker, text: &str, cursor: usize) -> Option<RewriteState>
     state
 }
 
+#[test]
+fn every_sentence_of_an_applied_version_counts() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let text = format!("Thanks for the update. {LUNCH}");
+    poll(&mut worker, &text);
+    worker.rewrite_applied(&text);
+    finish(&mut worker, &text);
+    for cursor in [3, text.len()] {
+        assert_eq!(settled(&mut worker, &text, cursor), None);
+    }
+    assert!(sent(&transport).is_empty());
+}
+
+#[test]
+fn a_short_applied_version_counts() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    worker.rewrite_applied("Thanks for that. Meet at 5?");
+    let text = "Hi Tom,\nMeet at 5?";
+    finish(&mut worker, text);
+    assert_eq!(settled(&mut worker, text, text.len()), None);
+    assert!(sent(&transport).is_empty());
+}
+
 /// The state once the cursor has rested in its sentence, without waiting for the answer.
 fn settled(worker: &mut Worker, text: &str, cursor: usize) -> Option<RewriteState> {
     state(worker, text, cursor);
@@ -98,7 +123,54 @@ fn a_new_check_stops_the_rewrite_and_goes_first() {
 }
 
 #[test]
-fn failed_corrections_send_nothing() {
+fn a_pause_after_a_usage_limit_does_not_fail_the_corrections() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    finish(&mut worker, YESTERDAY);
+    transport.paused.store(true, SeqCst);
+    assert_eq!(
+        answered(&mut worker, YESTERDAY, 3),
+        Some(RewriteState::Failed)
+    );
+    let text = format!("{YESTERDAY} {LUNCH}");
+    for _ in 0..2 {
+        finish(&mut worker, &text);
+        assert!(!worker.failed(&text));
+    }
+    transport.paused.store(false, SeqCst);
+    assert_eq!(finish(&mut worker, &text).len(), 1);
+    assert!(!worker.failed(&text));
+    assert_eq!(transport.requests(), 2);
+}
+
+#[test]
+fn a_failed_sentence_is_sent_again_only_when_the_user_asks() {
+    let transport = FakeTransport::default();
+    transport.rewrites_fail.store(true, SeqCst);
+    let mut worker = transport.worker();
+    for _ in 0..3 {
+        finish(&mut worker, YESTERDAY);
+        assert_eq!(
+            answered(&mut worker, YESTERDAY, 3),
+            Some(RewriteState::Failed)
+        );
+        // The corrections are still there.
+        assert_eq!(poll(&mut worker, YESTERDAY).len(), 1);
+        assert!(!worker.failed(YESTERDAY));
+        worker.cancel();
+    }
+    assert_eq!(sent(&transport).len(), 1);
+
+    transport.rewrites_fail.store(false, SeqCst);
+    finish(&mut worker, YESTERDAY);
+    settled(&mut worker, YESTERDAY, 3);
+    worker.retry_rewrite();
+    assert_eq!(answered(&mut worker, YESTERDAY, 3), ready(CORRECTED));
+    assert_eq!(sent(&transport).len(), 2);
+}
+
+#[test]
+fn failed_corrections_send_nothing_until_the_user_asks() {
     let transport = FakeTransport::default();
     transport.fails.store(true, SeqCst);
     let mut worker = transport.worker();
@@ -108,6 +180,33 @@ fn failed_corrections_send_nothing() {
         Some(RewriteState::Failed)
     );
     assert!(sent(&transport).is_empty());
+
+    worker.retry_rewrite();
+    assert_eq!(answered(&mut worker, YESTERDAY, 3), ready(YESTERDAY));
+    assert_eq!(sent(&transport), [YESTERDAY]);
+}
+
+#[test]
+fn a_retry_counts_only_for_the_failure_that_the_user_saw() {
+    let transport = FakeTransport::default();
+    transport.rewrites_fail.store(true, SeqCst);
+    let mut worker = transport.worker();
+    let text = format!("Hi Tom,\n{YESTERDAY}");
+    finish(&mut worker, &text);
+    answered(&mut worker, &text, 20);
+    worker.retry_rewrite();
+    answered(&mut worker, &text, 20);
+    let before = sent(&transport).len();
+
+    // Otherwise the sentence is not sent for this reason alone.
+    lock(&worker.rewrites.failed).clear();
+    transport.fails.store(true, SeqCst);
+    let text = format!("Hi Tim,\n{YESTERDAY}");
+    poll(&mut worker, &text);
+    state(&mut worker, &text, 20);
+    finish(&mut worker, &text);
+    assert_eq!(settled(&mut worker, &text, 20), Some(RewriteState::Failed));
+    assert_eq!((before, sent(&transport).len()), (2, 2));
 }
 
 #[test]
@@ -187,5 +286,38 @@ fn a_missing_key_shows_and_sends_nothing() {
     let mut worker = transport.worker();
     finish(&mut worker, YESTERDAY);
     assert_eq!(settled(&mut worker, YESTERDAY, 3), None);
+    assert!(sent(&transport).is_empty());
+}
+
+#[test]
+fn an_applied_version_is_never_sent_also_after_other_answers_and_settings() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    worker.rewrite_applied(LUNCH);
+    // The version can still get corrections.
+    worker.rewrite_applied(&format!("We did it. {CORRECTED}"));
+    for _ in 0..2 {
+        for text in [LUNCH, YESTERDAY] {
+            finish(&mut worker, text);
+            assert_eq!(settled(&mut worker, text, 3), None);
+        }
+        worker.rewrites.replace_rewriter(None);
+    }
+    assert!(sent(&transport).is_empty());
+}
+
+#[test]
+fn unsuitable_sentences_are_not_sent() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    for text in [
+        "We go.",
+        "We had\tlunch with Ann.",
+        "We `run` it and then we",
+    ] {
+        poll(&mut worker, text);
+        finish(&mut worker, text);
+        assert_eq!(settled(&mut worker, text, 3), None, "{text}");
+    }
     assert!(sent(&transport).is_empty());
 }

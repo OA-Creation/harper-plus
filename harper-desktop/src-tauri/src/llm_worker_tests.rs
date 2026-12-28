@@ -29,6 +29,8 @@ pub struct FakeTransport {
     pub rewrites_wait: Arc<AtomicBool>,
     /// One request at a time, as in the real client.
     bucket: Arc<tokio::sync::Mutex<()>>,
+    /// Whether a usage limit makes the client refuse every request for now.
+    pub paused: Arc<AtomicBool>,
 }
 
 struct AbortCounter(Option<Arc<AtomicUsize>>);
@@ -51,6 +53,13 @@ impl LlmTransport for FakeTransport {
             .into());
         }
         let _turn = self.bucket.lock().await;
+        if self.paused.load(Ordering::SeqCst) {
+            return Err(harper_ai_client::Error {
+                provider: Provider::Anthropic,
+                kind: Failure::Paused,
+            }
+            .into());
+        }
         if system.contains("casual") {
             return self.rewrite(user).await;
         }

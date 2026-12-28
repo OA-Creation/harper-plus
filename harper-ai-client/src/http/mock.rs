@@ -276,7 +276,7 @@ async fn usage_and_backoff_are_scoped_to_service_and_model() {
         let another = AiClient::new(client.service.clone(), DEFAULT_MODEL, client.keys.clone());
         assert_eq!(
             another.complete("s", "u").await.unwrap_err().kind,
-            Failure::RateLimit
+            Failure::Paused
         );
         let other = AiClient::new(
             client.service.clone(),
