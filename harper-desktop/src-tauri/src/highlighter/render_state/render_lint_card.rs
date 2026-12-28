@@ -22,6 +22,7 @@ const CARD_HEIGHT: f32 = 400.0;
 const CARD_CORNER_RADIUS: u8 = 8;
 const ROW_HEIGHT: f32 = 30.0;
 const LIST_PADDING_Y: f32 = 4.0;
+const FIX_ALL_ROW_HEIGHT: f32 = 38.0;
 const FOOTER_ROW_HEIGHT: f32 = 28.0;
 /// The space above the footer, the footer divider, the space below it, and the footer row.
 const LIST_FOOTER_HEIGHT: f32 = 4.0 + DIVIDER_WIDTH + 4.0 + FOOTER_ROW_HEIGHT;
@@ -50,6 +51,7 @@ pub const MUTED_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x57, 0x60, 
 const SUBTLE_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8b, 0x94, 0x9e);
 pub const DISMISS_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xe5, 0xe5, 0xe5);
 pub const BUTTON_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xef, 0xef, 0xef);
+const PRIMARY_COLOR: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x3b, 0x96);
 const BUTTON_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0x00, 0x00);
 
 /// Measured heading and wrapped body shared by tip painting and popup hit-testing.
@@ -162,7 +164,7 @@ pub fn render_lint_card(
     ai_lint: Option<&Lint>,
     source_text: &str,
     shown_suggestion: Option<usize>,
-    can_fix_all: bool,
+    fix_all_count: Option<usize>,
     tip: Option<&TipLayout>,
     markdown_cache: &mut CommonMarkCache,
 ) -> (Option<LintCardAction>, PopupLayout) {
@@ -176,7 +178,7 @@ pub fn render_lint_card(
             lint,
             &problem_text,
             shown_suggestion.unwrap_or(0),
-            can_fix_all,
+            fix_all_count,
             tip,
             &mut action,
         );
@@ -279,7 +281,7 @@ fn render_suggestion_list(
     lint: &Lint,
     problem_text: &str,
     selected: usize,
-    can_fix_all: bool,
+    fix_all_count: Option<usize>,
     tip: Option<&TipLayout>,
     action: &mut Option<LintCardAction>,
 ) {
@@ -314,7 +316,9 @@ fn render_suggestion_list(
         }
     }
 
-    if can_fix_all && fix_all_row(ui).clicked() {
+    if let Some(count) = fix_all_count
+        && fix_all_button(ui, count).clicked()
+    {
         *action = Some(LintCardAction::FixAll);
     }
 
@@ -325,26 +329,55 @@ fn render_suggestion_list(
     ui.add_space(LIST_PADDING_Y);
 }
 
-/// Renders the row that opens the "Fix all" preview.
-fn fix_all_row(ui: &mut egui::Ui) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(LIST_WIDTH, ROW_HEIGHT), egui::Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, HOVER_BACKGROUND);
-    }
-    let label = single_line_galley(ui, tr("Fix all…"), 13.0, LIST_WIDTH - 20.0);
-    paint_text(
-        ui.painter(),
-        rect.left() + 10.0,
-        rect.center().y,
-        label,
-        TEXT_COLOR,
+/// Renders the button that opens the list of all `count` places.
+fn fix_all_button(ui: &mut egui::Ui, count: usize) -> egui::Response {
+    let (row, _) = ui.allocate_exact_size(
+        egui::vec2(LIST_WIDTH, FIX_ALL_ROW_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let rect = row.shrink2(egui::vec2(8.0, 4.0));
+    let response = ui.interact(
+        rect,
+        ui.id().with("harper-lint-card-fix-all"),
+        egui::Sense::click(),
+    );
+    let text = tr_with("See all {count} places", &[("count", &count.to_string())]);
+    paint_button(
+        ui,
+        rect,
+        &response,
+        &text,
+        (PRIMARY_COLOR, egui::Color32::WHITE),
     );
 
     hover_text(
         response.on_hover_cursor(egui::CursorIcon::PointingHand),
         tr("See all the fixes before Harper makes them"),
     )
+}
+
+/// Paints a button with centered text that darkens on hover.
+fn paint_button(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    response: &egui::Response,
+    text: &str,
+    (fill, color): (egui::Color32, egui::Color32),
+) {
+    let fill = if response.hovered() {
+        brightness(fill, 0.88)
+    } else {
+        fill
+    };
+    ui.painter().rect_filled(rect, 6.0, fill);
+    let label = single_line_galley(ui, text, 13.0, rect.width() - 12.0);
+    paint_text(
+        ui.painter(),
+        rect.center().x - label.size().x / 2.0,
+        rect.center().y,
+        label,
+        color,
+    );
 }
 
 /// Draws a passive note using the same measured text and height as the popup's hit-test bounds.
@@ -987,7 +1020,7 @@ pub fn popup_layout_for_lint(
         egui::vec2(
             LIST_CARD_WIDTH,
             // The "Fix all" row is shown with other errors, which this lint cannot tell.
-            list_card_height(row_count(lint) + 1, tip_height),
+            list_card_height(row_count(lint), FIX_ALL_ROW_HEIGHT + tip_height),
         ),
         egui::vec2(FLYOUT_CARD_WIDTH, CARD_HEIGHT),
         sidebar_position,

@@ -449,7 +449,12 @@ impl RenderState {
                 self.current_sidebar_position,
                 tip_layout.as_ref().map_or(0.0, TipLayout::height),
             );
-            let can_fix_all = positioned_lint.can_fix_all() && self.lints().len() > 1;
+            let places = self
+                .lints()
+                .iter()
+                .filter(|item| item.source_text == positioned_lint.source_text)
+                .count();
+            let fix_all_count = (positioned_lint.can_fix_all() && places > 1).then_some(places);
             let lint = positioned_lint.lint.clone();
             let source_text = positioned_lint.source_text.clone();
             let popup_before = (self.highlighted_lint, self.shown_suggestion);
@@ -463,7 +468,7 @@ impl RenderState {
                 self.ai_lint.as_ref(),
                 &source_text,
                 self.shown_suggestion,
-                can_fix_all,
+                fix_all_count,
                 tip_layout.as_ref(),
                 &mut self.markdown_cache,
             );

@@ -321,7 +321,7 @@ fn ready(text: &str, visible: &[VisibleLint]) -> FixAllPlan {
 fn fix_all_previews_mixed_text_and_writes_it_only_after_a_later_apply() {
     let (mut overlay, written) = fixable(ready);
 
-    overlay.click("Fix all…");
+    overlay.click("See all 2 places");
     assert!(overlay.shows("Fix all: 2 changes"));
     assert!(overlay.shows("你好 👩‍💻 tehthe dog runzruns."));
     assert!(overlay.shows(&format!("“runz” → “runs”: {REASON}")));
@@ -345,14 +345,44 @@ fn fix_all_previews_mixed_text_and_writes_it_only_after_a_later_apply() {
 }
 
 #[test]
+fn a_short_fix_all_card_above_the_text_ends_next_to_it() {
+    let (mut overlay, _) = fixable(ready);
+    let bottom = SCREENS[0].height() as f64 - 40.0;
+    for lint in overlay.state.last_lints.as_mut().unwrap() {
+        lint.rect.y = bottom;
+    }
+
+    overlay.click("See all 2 places");
+    overlay.texts();
+
+    let card = overlay.state.popup_layout().unwrap().list;
+    assert!((bottom as f32 - card.bottom()).abs() < 5.0, "{card:?}");
+}
+
+#[test]
 fn fix_all_waits_for_the_ai_check_without_offering_apply() {
     let (mut overlay, written) = fixable(|_, _| FixAllPlan::Wait);
 
-    overlay.click("Fix all…");
+    overlay.click("See all 2 places");
     assert!(overlay.shows("The AI check is still running"));
     assert!(!overlay.shows("Apply"));
     overlay.click("Cancel");
 
     assert!(!overlay.shows("Cancel"));
     assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn an_unchanged_fix_all_card_stops_repainting() {
+    let (mut overlay, _) = fixable(ready);
+    overlay.click("See all 2 places");
+    overlay.state.fix_all_opened.0 = Instant::now();
+    overlay.texts();
+    std::thread::sleep(Duration::from_millis(400));
+
+    let settled = (0..20).any(|_| {
+        overlay.frame(Vec::new());
+        !overlay.context.has_requested_repaint()
+    });
+    assert!(settled);
 }

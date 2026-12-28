@@ -55,7 +55,7 @@ fn chinese(text: &str) -> Option<&'static str> {
         "Tip" => "小提示",
         "No replacements" => "没有建议的改法",
         "No replacements for \"{word}\"" => "“{word}”没有建议的改法",
-        "Fix all…" => "全部修复…",
+        "See all {count} places" => "看全部 {count} 处修改",
         "See all the fixes before Harper makes them" => "修改前先看全部改动",
         "Go to Harper settings" => "打开 Harper 设置",
         "Click to go to Harper settings" => "点击打开 Harper 设置",
