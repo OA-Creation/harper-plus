@@ -35,13 +35,15 @@ pub enum FixAllAction {
 }
 
 /// Renders the list next to `anchor`, updates which changes are selected, and returns the picked
-/// action and the card bounds.
+/// action and the card bounds. A list that has `just_opened` ignores every click but Cancel, because
+/// it can be the second one of a double click on the button that opened it.
 pub fn render_fix_all_card(
     ui: &mut egui::Ui,
     anchor: &Rect,
     viewport: egui::Rect,
     plan: &mut FixAllPlan,
     preview: u64,
+    just_opened: bool,
 ) -> (Option<FixAllAction>, egui::Rect) {
     let last_height = ui
         .ctx()
@@ -59,7 +61,7 @@ pub fn render_fix_all_card(
 
     // Each list starts at the top, not where an earlier one was scrolled to.
     let card = show_card(ui.ctx(), CARD_NAME, preview, bounds, |ui| {
-        render_title(ui, plan);
+        render_title(ui, plan, just_opened);
         let scrolled = egui::ScrollArea::vertical()
             .id_salt(preview)
             .max_height(bounds.height() - TITLE_HEIGHT - BUTTONS_HEIGHT - 2.0)
@@ -68,10 +70,15 @@ pub fn render_fix_all_card(
                     note(ui, tr("Close this and try again in a moment."));
                     ui.add_space(MARGIN);
                 }),
-                FixAllPlan::Ready(list) => render_list(ui, list),
+                FixAllPlan::Ready(list) => render_list(ui, list, just_opened),
             });
         let hidden = scrolled.content_size.y - scrolled.inner_rect.height();
-        render_buttons(ui, plan, hidden - scrolled.state.offset.y > 1.0)
+        render_buttons(
+            ui,
+            plan,
+            just_opened,
+            hidden - scrolled.state.offset.y > 1.0,
+        )
     });
     let rect = card.response.rect;
     if last_height.is_none_or(|height| (height - rect.height()).abs() > 0.5) {
@@ -81,7 +88,7 @@ pub fn render_fix_all_card(
     (card.inner, rect)
 }
 
-fn render_title(ui: &mut egui::Ui, plan: &mut FixAllPlan) {
+fn render_title(ui: &mut egui::Ui, plan: &mut FixAllPlan, just_opened: bool) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), TITLE_HEIGHT),
         egui::Sense::hover(),
@@ -115,7 +122,7 @@ fn render_title(ui: &mut egui::Ui, plan: &mut FixAllPlan) {
                 let link = ui
                     .add(label(text, 12.0, PRIMARY_COLOR).sense(egui::Sense::click()))
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if link.clicked() {
+                if link.clicked() && !just_opened {
                     list.select_all(!all);
                     ui.ctx().request_repaint();
                 }
@@ -124,7 +131,7 @@ fn render_title(ui: &mut egui::Ui, plan: &mut FixAllPlan) {
     );
 }
 
-fn render_list(ui: &mut egui::Ui, list: &mut FixAllList) {
+fn render_list(ui: &mut egui::Ui, list: &mut FixAllList, just_opened: bool) {
     let mut toggled = None;
     for (sentence_index, sentence) in list.sentences.iter().enumerate() {
         divider(ui);
@@ -134,7 +141,7 @@ fn render_list(ui: &mut egui::Ui, list: &mut FixAllList) {
         });
         ui.add_space(4.0);
         for (change_index, change) in sentence.changes.iter().enumerate() {
-            if change_row(ui, change).clicked() {
+            if change_row(ui, change).clicked() && !just_opened {
                 toggled = Some((sentence_index, change_index));
             }
         }
@@ -237,23 +244,28 @@ fn change_heading(ui: &mut egui::Ui, change: &PlannedChange) {
         font_id: fonts::bold(13.0),
         ..format
     };
-    // A removed word can take the space next to it along.
-    let shown = |text: &str| match text.trim() {
-        "" => text.to_owned(),
-        trimmed => trimmed.to_owned(),
+    // A removed word can take the space next to it along. Only when nothing but spaces changes
+    // are they shown.
+    let (old, new) = (change.old.as_str(), change.edit.text.as_str());
+    let shown = |text: &str| {
+        if old.trim() == new.trim() || text.trim().is_empty() {
+            format!("“{text}”")
+        } else {
+            text.trim().to_owned()
+        }
     };
     let mut job = LayoutJob::default();
-    if change.old.is_empty() {
+    if old.is_empty() {
         job.append(tr("added"), 0.0, plain(TEXT_COLOR));
         job.append(" ", 0.0, plain(TEXT_COLOR));
     } else {
-        job.append(&shown(&change.old), 0.0, bold(removed()));
+        job.append(&shown(old), 0.0, bold(removed()));
         job.append(" → ", 0.0, plain(TEXT_COLOR));
     }
-    if change.edit.text.is_empty() {
+    if new.is_empty() {
         job.append(tr("removed"), 0.0, plain(TEXT_COLOR));
     } else {
-        job.append(&shown(&change.edit.text), 0.0, bold(inserted()));
+        job.append(&shown(new), 0.0, bold(inserted()));
     }
     let label = ui
         .scope(|ui| {
@@ -265,7 +277,12 @@ fn change_heading(ui: &mut egui::Ui, change: &PlannedChange) {
     ui.painter().galley(kind_pos, kind, MUTED_TEXT_COLOR);
 }
 
-fn render_buttons(ui: &mut egui::Ui, plan: &FixAllPlan, more_below: bool) -> Option<FixAllAction> {
+fn render_buttons(
+    ui: &mut egui::Ui,
+    plan: &FixAllPlan,
+    just_opened: bool,
+    more_below: bool,
+) -> Option<FixAllAction> {
     let mut action = None;
     egui::Frame::new()
         .fill(FOOTER_BACKGROUND)
@@ -300,6 +317,7 @@ fn render_buttons(ui: &mut egui::Ui, plan: &FixAllPlan, more_below: bool) -> Opt
                                 (PRIMARY_COLOR, egui::Color32::WHITE),
                             )
                             .clicked()
+                            && !just_opened
                         {
                             action = Some(FixAllAction::Apply);
                         }
