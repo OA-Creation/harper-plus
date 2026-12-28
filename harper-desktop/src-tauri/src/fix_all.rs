@@ -187,7 +187,17 @@ impl FixAllList {
                 Some(agreed.unwrap_or(visible).clone())
             })
             .collect();
-        let fixes = fixes(&self.text, &visible);
+        // Where the user did not want the chosen fix, no other one takes its place by itself.
+        let wanted: Vec<VisibleLint> = visible
+            .iter()
+            .filter(|visible| {
+                let span = visible.lint.span;
+                self.picks.contains(visible)
+                    || !self.declined.iter().any(|other| other.overlaps_with(span))
+            })
+            .cloned()
+            .collect();
+        let fixes = fixes(&self.text, &wanted);
         let chars: Vec<char> = self.text.chars().collect();
 
         self.open = visible
@@ -573,6 +583,40 @@ mod tests {
         assert_eq!(list.selected_edits()[0].text, "table");
         list.toggle(0, 0);
         assert_eq!(list.open[0].fixes.len(), 2);
+
+        // No single fix of another rule for the same word takes its place.
+        for other in ["table", "tabla"] {
+            let marked = [marked[0].clone(), visible("Other", 10, 15, &[other])];
+            let agreed = vec![visible("Several", 10, 15, &["table"])];
+            let mut list = plan(
+                "Go. See a tabel now.",
+                &marked,
+                agreed,
+                &answers(&[]),
+                false,
+            );
+            list.toggle(0, 0);
+            assert!(list.sentences.is_empty());
+            assert_eq!(list.open.len(), 2);
+            list.pick(0, 1);
+            assert_eq!(list.selected_edits()[0].text, "label");
+            assert!(list.open.is_empty());
+        }
+
+        // A fix that inserts can be picked again after it was left out.
+        let mut insert = visible("Several", 10, 15, &["table"]);
+        insert
+            .lint
+            .suggestions
+            .push(Suggestion::InsertAfter(vec!['s']));
+        let mut list = self::list("Go. See a tabel now.", &[insert], &answers(&[]));
+        list.pick(0, 1);
+        list.select_all(false);
+        list.declined.push(Span::new(10, 15));
+        list.picks.clear();
+        list.rebuild(false);
+        list.pick(0, 1);
+        assert_eq!(list.selected_edits()[0].text, "s");
 
         // An error that spans lines and has no fix.
         let text = "This goes on\nand on. Next.";
