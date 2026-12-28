@@ -46,6 +46,11 @@ use tokio::{
 #[cfg(target_os = "macos")]
 mod accessibility_watch;
 mod ai_model_commands;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the AI check does not use it yet")
+)]
+mod ai_route;
 mod app_restart;
 mod args;
 pub mod color;
