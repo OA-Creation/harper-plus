@@ -335,7 +335,10 @@ fn only_an_open_strip_asks_for_the_versions() {
         line: crate::rect::Rect::new(0.0, 0.0, 1.0, 1.0),
         window: crate::rect::Rect::new(0.0, 0.0, 1.0, 1.0),
     };
-    let mut settings = crate::config::RewriteSettings::default();
+    let mut settings = crate::config::RewriteSettings {
+        shown: Some(true),
+        ..Default::default()
+    };
     let mut content = |worker: &mut Worker, open| {
         settings.open.insert(cursor.app_id.clone(), open);
         let content = crate::strip_for_cursor(worker, &settings, Some(&cursor));
@@ -360,5 +363,13 @@ fn only_an_open_strip_asks_for_the_versions() {
 
     assert_eq!(content(&mut worker, false), Some(StripContent::Folded));
     assert!(worker.rewrites.target.is_none());
-    assert_eq!(crate::strip_for_cursor(&mut worker, &settings, None), None);
+
+    // Turning the menu switch off stops an open strip.
+    settings.open.insert(cursor.app_id.clone(), true);
+    assert!(worker.rewrite(&text, text.len()).is_some());
+    assert!(worker.rewrites.target.is_some());
+    settings.shown = None;
+    let content = crate::strip_for_cursor(&mut worker, &settings, Some(&cursor));
+    assert_eq!(content, None);
+    assert!(worker.rewrites.target.is_none());
 }

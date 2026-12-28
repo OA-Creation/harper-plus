@@ -525,9 +525,8 @@ pub fn run_highlighter(has_parent: bool) {
     let strip_content = move |cursor: Option<&TextCursor>| {
         let mut worker = strip_llm_worker.borrow_mut();
         let config = strip_snapshot.borrow();
-        let cursor = cursor.filter(|cursor| {
-            config.rewrites.is_shown() && ai_enabled_for_app(&strip_integrations, &cursor.app_id)
-        });
+        let cursor =
+            cursor.filter(|cursor| ai_enabled_for_app(&strip_integrations, &cursor.app_id));
         strip_for_cursor(&mut worker, &config.rewrites, cursor)
     };
     let click_llm_worker = llm_worker.clone();
@@ -696,7 +695,8 @@ struct IntegrationState {
     auto_enable_new_apps: bool,
 }
 
-/// What the strip shows at `cursor`. Only an open strip asks for the two versions.
+/// What the strip shows at `cursor` while the menu switch is on. Only an open strip asks for the
+/// two versions.
 fn strip_for_cursor<T: LlmTransport + 'static>(
     worker: &mut LlmWorker<T>,
     settings: &RewriteSettings,
@@ -707,7 +707,7 @@ fn strip_for_cursor<T: LlmTransport + 'static>(
         text,
         offset,
         ..
-    }) = cursor
+    }) = cursor.filter(|_| settings.is_shown())
     else {
         worker.cancel_rewrite();
         return None;
