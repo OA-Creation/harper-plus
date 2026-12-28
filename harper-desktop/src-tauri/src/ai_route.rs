@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 const SOON: Duration = Duration::from_secs(30);
 const LATER: Duration = Duration::from_secs(600);
+/// Servers can unload a model that was not used for longer than this.
+const STAYS_LOADED: Duration = Duration::from_secs(240);
 /// Answers that Harper cannot read before the service is left alone for a while.
 const MAX_UNREADABLE: u32 = 3;
 
@@ -26,8 +28,9 @@ struct ServiceState {
     pause: Option<Pause>,
     problem: Option<Failure>,
     unreadable: u32,
-    /// Its model was loaded because it was too slow, and it has neither answered nor paused since.
-    loaded: bool,
+    /// When its model was loaded because it was too slow, if it has neither answered nor paused
+    /// since.
+    loaded: Option<Instant>,
 }
 
 impl ServiceState {
@@ -35,7 +38,7 @@ impl ServiceState {
         self.pause = Some(Pause::Until(now + wait));
         self.unreadable = 0;
         // The server may unload the model or restart in the meantime.
-        self.loaded = false;
+        self.loaded = None;
     }
 }
 
@@ -49,7 +52,8 @@ fn wait(failure: Failure, limited_for: Option<Duration>) -> Duration {
         | Failure::Request
         | Failure::NotFound
         | Failure::Balance
-        | Failure::Response => LATER,
+        | Failure::Response
+        | Failure::Elsewhere => LATER,
     }
 }
 
@@ -139,7 +143,10 @@ impl AiRoute {
             }
             // A cancelled request stops the server from loading its model, so loading it needs a
             // request of its own. A model that has just been loaded is slow for another reason.
-            if !state.loaded {
+            if state
+                .loaded
+                .is_none_or(|loaded| now >= loaded + STAYS_LOADED)
+            {
                 self.loads += 1;
                 state.pause = Some(Pause::Loading(self.loads));
                 return Some(Load {
@@ -175,7 +182,7 @@ impl AiRoute {
         match result {
             Ok(()) => {
                 state.pause = None;
-                state.loaded = true;
+                state.loaded = Some(now);
             }
             Err(failure) => {
                 state.problem = Some(failure);
@@ -301,6 +308,15 @@ mod tests {
         assert_eq!(route.next(None, after(now, 599)), Some(CLOUD));
         assert_eq!(route.next(None, after(now, 600)), Some(LOCAL));
         time_out(&mut route, after(now, 600));
+    }
+
+    #[test]
+    fn a_model_that_was_unloaded_while_idle_is_loaded_again() {
+        let now = Instant::now();
+        let mut route = AiRoute::new([true, false]);
+        let load = time_out(&mut route, now);
+        route.loaded(load, Ok(()), None, now);
+        time_out(&mut route, now + STAYS_LOADED);
     }
 
     #[test]

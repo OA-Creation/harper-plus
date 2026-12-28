@@ -1,15 +1,17 @@
 use crate::{ApiKey, KeyStore, Service, StoreError};
 use std::{
-    sync::{Mutex, PoisonError},
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
-/// Stops reading keys for a while after an error, because reading a locked or denied keychain
-/// can show a system prompt every time. Share one instance between clients.
+/// Stops reading the key of a service for a while after an error, because reading a locked or
+/// denied keychain can show a system prompt every time. Share one instance between clients.
 pub struct PausingKeyStore<K> {
     keys: K,
     pause: Duration,
-    paused_until: Mutex<Option<Instant>>,
+    /// For each [`Service::account`].
+    paused_until: Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>>,
 }
 
 impl<K> PausingKeyStore<K> {
@@ -17,19 +19,20 @@ impl<K> PausingKeyStore<K> {
         Self {
             keys,
             pause,
-            paused_until: Mutex::new(None),
+            paused_until: Mutex::default(),
         }
     }
 }
 
 impl<K: KeyStore> KeyStore for PausingKeyStore<K> {
     fn read(&self, service: &Service) -> Result<Option<ApiKey>, StoreError> {
-        // Holding the lock allows only one system prompt at a time. `AiClient` reads keys on a
+        // Holding the lock allows only one system prompt for each key. `AiClient` reads keys on a
         // blocking thread that finishes even when its request is aborted, so no error is missed.
-        let mut paused_until = self
-            .paused_until
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let paused_until = lock(&self.paused_until)
+            .entry(service.account())
+            .or_default()
+            .clone();
+        let mut paused_until = lock(&paused_until);
         if paused_until.is_some_and(|until| Instant::now() < until) {
             return Err(StoreError::Unavailable);
         }
@@ -47,6 +50,19 @@ impl<K: KeyStore> KeyStore for PausingKeyStore<K> {
     fn delete(&self, service: &Service) -> Result<(), StoreError> {
         self.keys.delete(service)
     }
+
+    fn read_again(&self) {
+        for paused_until in lock(&self.paused_until).values() {
+            // It is locked while a system prompt is open, and this must not wait for the user.
+            if let Ok(mut paused_until) = paused_until.try_lock() {
+                *paused_until = None;
+            }
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -92,6 +108,12 @@ mod tests {
                 assert_eq!(keys.read(&service).is_err(), fails);
             }
             assert_eq!(keys.keys.reads.load(Ordering::SeqCst), expected_reads);
+            let other = Service::new(Provider::Anthropic, "https://other.example.com").unwrap();
+            let _ = keys.read(&other);
+            assert_eq!(keys.keys.reads.load(Ordering::SeqCst), expected_reads + 1);
+            keys.read_again();
+            let _ = keys.read(&service);
+            assert_eq!(keys.keys.reads.load(Ordering::SeqCst), expected_reads + 2);
         }
     }
 }

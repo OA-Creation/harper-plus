@@ -9,7 +9,7 @@ mod server;
 
 pub use client::Client;
 pub use error::ProtocolError;
-pub use message::{Request, Response};
+pub use message::{AiAccess, Request, Response};
 pub use server::Server;
 
 #[cfg(test)]
@@ -202,7 +202,8 @@ mod tests {
         config.ai_settings.service_address = "https://ai.example.com/v1".to_owned();
         config.ai_settings.model = "example-model".to_owned();
         config.ai_settings.enabled = false;
-        let expected = config.ai_settings.clone();
+        let expected = AiAccess::from(&config);
+        assert!(expected.services.is_empty());
         let config = Arc::new(Mutex::new(config));
         let mut client = Client::new(client_response_reader, client_request_writer);
         let mut server = Server::new(server_request_reader, server_response_writer, config);
@@ -229,7 +230,9 @@ mod tests {
             let mut client = Client::new(client_response_reader, client_request_writer);
             let mut server = Server::new(server_request_reader, server_response_writer, config);
             let (settings, _) = tokio::join!(client.get_ai_settings(), server.receive_request());
-            assert!(!settings.unwrap().enabled);
+            let access = settings.unwrap();
+            assert!(!access.settings.enabled);
+            assert!(access.services.is_empty());
         }
     }
 

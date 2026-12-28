@@ -136,6 +136,13 @@ impl Config {
         }
     }
 
+    /// The services that may get text, in the order Harper tries them.
+    pub fn ai_services_in_use(&self) -> Vec<AiServiceEntry> {
+        let mut entries = self.ai_services();
+        entries.retain(|entry| self.ai_settings.enabled && entry.enabled);
+        entries
+    }
+
     /// Replaces the list without saving it. The first service that is on also goes to
     /// `ai_settings`, which is all that an older Harper reads.
     pub fn set_ai_services(&mut self, entries: Vec<AiServiceEntry>) -> Result<(), &'static str> {

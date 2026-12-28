@@ -33,6 +33,8 @@ pub enum Failure {
     Timeout,
     Response,
     Server,
+    /// Not sent, because the server on this computer runs the model on another one.
+    Elsewhere,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,6 +70,9 @@ impl fmt::Display for Error {
                 "Harper could not read the answer. Check the service type and address."
             }
             Failure::Server => "The service is not working now. Try again later.",
+            Failure::Elsewhere => {
+                "This model does not run on your computer, so Harper sent it no text."
+            }
         };
         write!(f, "{name}: {hint}")
     }
@@ -178,6 +183,11 @@ impl AiClient {
     /// How long the last answered request of this client took, without reading the key.
     pub fn request_time(&self) -> Duration {
         *self.request_time.lock().unwrap()
+    }
+
+    /// Tells that the user saved or deleted a key.
+    pub fn key_changed(&self) {
+        self.keys.read_again();
     }
 
     /// Asks the model to think at this level. Without a level, the service uses its default.

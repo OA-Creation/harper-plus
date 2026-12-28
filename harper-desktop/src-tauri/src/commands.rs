@@ -486,6 +486,8 @@ async fn set_ai_settings(
         config.ai_choices = previous_choices;
         return Err(error.to_string());
     }
+    #[cfg(target_os = "macos")]
+    crate::mac_broker::notifications::post_settings_changed();
     Ok(())
 }
 
@@ -535,22 +537,31 @@ async fn save_ai_api_key(
     api_key: String,
     provider: AiProvider,
     service_address: String,
+    config: State<'_, Arc<Mutex<Config>>>,
 ) -> Result<(), String> {
     let service = ai_service_at(provider, &service_address)?;
     let key = ApiKey::new(&api_key)
         .map_err(|_| "This API key (密钥) has the wrong format. Copy it again.".to_owned())?;
     Keychain
         .write(&service, &key)
-        .map_err(|_| "Harper could not save the key in the keychain (钥匙串).".to_owned())
+        .map_err(|_| "Harper could not save the key in the keychain (钥匙串).".to_owned())?;
+    config.lock().await.ai_key_changes += 1;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 #[tauri::command]
-async fn delete_ai_api_key(provider: AiProvider, service_address: String) -> Result<(), String> {
+async fn delete_ai_api_key(
+    provider: AiProvider,
+    service_address: String,
+    config: State<'_, Arc<Mutex<Config>>>,
+) -> Result<(), String> {
     let service = ai_service_at(provider, &service_address)?;
     Keychain
         .delete(&service)
-        .map_err(|_| "Harper could not delete the key from the keychain (钥匙串).".to_owned())
+        .map_err(|_| "Harper could not delete the key from the keychain (钥匙串).".to_owned())?;
+    config.lock().await.ai_key_changes += 1;
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]

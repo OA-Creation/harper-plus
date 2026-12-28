@@ -1,4 +1,6 @@
-use crate::config::{AiSettings, InstalledWeirpack, Integration, RewriteSettings};
+use crate::config::{
+    AiServiceEntry, AiSettings, Config, InstalledWeirpack, Integration, RewriteSettings,
+};
 use crate::ui_language::UiLanguage;
 use harper_core::{Dialect, IgnoredLints, linting::FlatConfig};
 use serde::{Deserialize, Serialize};
@@ -29,6 +31,26 @@ pub enum Request {
     SetIntegrationEnabled { bundle_id: String, enabled: bool },
 }
 
+/// What the highlighter needs to know before it sends text to an AI service.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AiAccess {
+    pub settings: AiSettings,
+    /// Only those that may get text.
+    pub services: Vec<AiServiceEntry>,
+    /// Changes when the user saves or deletes a key.
+    pub key_changes: u64,
+}
+
+impl From<&Config> for AiAccess {
+    fn from(config: &Config) -> Self {
+        Self {
+            settings: config.stored_ai_settings(),
+            services: config.ai_services_in_use(),
+            key_changes: config.ai_key_changes,
+        }
+    }
+}
+
 /// Canonical server-to-client protocol message sent by the Tauri app.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Response {
@@ -40,7 +62,7 @@ pub enum Response {
     GetDebounceMs { debounce_ms: u64 },
     GetIgnoredLints { ignored_lints: IgnoredLints },
     GetIntegrations { integrations: Vec<Integration> },
-    GetAiSettings { settings: AiSettings },
+    GetAiSettings { access: AiAccess },
     GetAutoEnableNewApps { enabled: bool },
     GetUiLanguage { language: UiLanguage },
     GetRewriteSettings { settings: RewriteSettings },
@@ -201,14 +223,16 @@ mod tests {
 
     #[test]
     fn ai_settings_response_contains_only_non_secret_preferences() {
+        let access = AiAccess::from(&Config::new());
+        assert_eq!(access.services.len(), 1);
         let response = Response::GetAiSettings {
-            settings: AiSettings::default(),
+            access: access.clone(),
         };
         let encoded = serde_json::to_string(&response).unwrap();
         let decoded: Response = serde_json::from_str(&encoded).unwrap();
 
         assert!(
-            matches!(decoded, Response::GetAiSettings { settings } if settings == AiSettings::default())
+            matches!(decoded, Response::GetAiSettings { access: decoded } if decoded == access)
         );
         assert!(!encoded.contains("api_key"));
         assert!(!encoded.contains("secret"));

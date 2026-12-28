@@ -113,6 +113,9 @@ pub trait KeyStore: Send + Sync {
     fn read(&self, service: &Service) -> Result<Option<ApiKey>, StoreError>;
     fn write(&self, service: &Service, key: &ApiKey) -> Result<(), StoreError>;
     fn delete(&self, service: &Service) -> Result<(), StoreError>;
+
+    /// Ends a pause after an error, because the user changed a key.
+    fn read_again(&self) {}
 }
 
 #[cfg(target_os = "macos")]

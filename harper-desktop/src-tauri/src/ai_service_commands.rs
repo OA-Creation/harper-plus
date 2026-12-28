@@ -60,7 +60,11 @@ pub async fn set_ai_services(
     services: Vec<AiServiceEntry>,
     config: State<'_, Arc<Mutex<Config>>>,
 ) -> Result<AiServicesView, String> {
-    save_services(&mut *config.lock().await, enabled, services).await
+    let view = save_services(&mut *config.lock().await, enabled, services).await?;
+    // The highlighter must stop using a service that is now off.
+    #[cfg(target_os = "macos")]
+    crate::mac_broker::notifications::post_settings_changed();
+    Ok(view)
 }
 
 async fn save_services(

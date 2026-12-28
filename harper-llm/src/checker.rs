@@ -40,6 +40,18 @@ pub struct Lookup {
     pub unfinished: Option<String>,
 }
 
+/// Some sentences have no answer, because the text of an answer ends too early.
+#[derive(Debug)]
+pub struct AnswerCutOff;
+
+impl std::fmt::Display for AnswerCutOff {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The LLM answer stopped early.")
+    }
+}
+
+impl std::error::Error for AnswerCutOff {}
+
 /// Returns the assistant's text. The adapter owns service configuration,
 /// cancellation and request limits.
 pub trait LlmTransport: Send + Sync {
@@ -116,7 +128,7 @@ impl<T: LlmTransport> LlmChecker<T> {
                 }
             }
         }
-        ensure!(!cut_off, "The LLM answer stopped early.");
+        ensure!(!cut_off, AnswerCutOff);
         Ok(())
     }
 

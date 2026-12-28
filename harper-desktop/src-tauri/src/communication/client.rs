@@ -1,4 +1,4 @@
-use crate::config::{AiSettings, RewriteSettings};
+use crate::config::RewriteSettings;
 use crate::ui_language::UiLanguage;
 use harper_core::{
     Dialect, DictWordMetadata, IgnoredLints, linting::FlatConfig, spell::MutableDictionary,
@@ -11,7 +11,7 @@ use tokio::{
 
 use super::error::ProtocolError;
 use super::framing::write_message;
-use super::message::{Request, Response};
+use super::message::{AiAccess, Request, Response};
 
 /// Highlighter-side protocol endpoint for requesting state from the Tauri server over async I/O.
 pub struct Client<R, W> {
@@ -151,9 +151,9 @@ where
         .await
     }
 
-    pub async fn get_ai_settings(&mut self) -> Result<AiSettings, ProtocolError> {
+    pub async fn get_ai_settings(&mut self) -> Result<AiAccess, ProtocolError> {
         match self.send_request(Request::GetAiSettings).await? {
-            Response::GetAiSettings { settings } => Ok(settings),
+            Response::GetAiSettings { access } => Ok(access),
             _ => Err(ProtocolError::UnexpectedResponse {
                 expected: "GetAiSettings",
             }),

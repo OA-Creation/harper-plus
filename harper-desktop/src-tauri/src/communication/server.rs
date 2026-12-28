@@ -76,7 +76,7 @@ where
                 integrations: self.config.lock().await.integrations.clone(),
             },
             Request::GetAiSettings => Response::GetAiSettings {
-                settings: self.config.lock().await.stored_ai_settings(),
+                access: (&*self.config.lock().await).into(),
             },
             Request::GetAutoEnableNewApps => Response::GetAutoEnableNewApps {
                 enabled: self.config.lock().await.auto_enable_new_apps,
