@@ -530,10 +530,23 @@ impl<T: ServiceTransport> LlmWorker<T> {
         self.services.as_ref()?.source(*service)
     }
 
-    /// The states of the services, to report to the main process.
-    pub fn service_states(&self) -> Vec<AiServiceState> {
-        let services = self.services.as_ref();
-        services.map_or(Vec::new(), |services| services.states())
+    /// What is known about the `services`, to report to the main process. Nothing is while the
+    /// worker has not seen these settings, because an old failure can be repaired by now.
+    pub fn service_states(
+        &self,
+        services: &[AiServiceEntry],
+        key_changes: u64,
+    ) -> Vec<AiServiceState> {
+        let is_current = |inputs: &CheckerInputs| inputs.services == services;
+        match &self.services {
+            Some(known)
+                if self.inputs.as_ref().is_some_and(is_current)
+                    && self.key_changes == key_changes =>
+            {
+                known.states()
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// What to show about the other versions of the sentence at `cursor`, a character offset in the

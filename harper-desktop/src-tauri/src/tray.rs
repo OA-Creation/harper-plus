@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use tauri::image::Image;
@@ -14,6 +14,8 @@ use tokio::sync::Mutex;
 use crate::ai_status::AiStatus;
 use crate::config::Config;
 use crate::highlighter_service::HighlighterService;
+use crate::llm_worker::lock;
+use crate::ui_language::UiLanguage;
 use crate::ui_text::tr_in;
 use crate::windows::{open_issue_report, show_editor_window, show_settings_window};
 
@@ -21,22 +23,21 @@ const TRAY_ID: &str = "main";
 const REWRITES_ID: &str = "show-rewrites";
 
 /// Defines the layout of the tray menu.
-fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M, config: &Config) -> tauri::Result<Menu<R>> {
-    let language = config.ui_language;
+fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M, state: &MenuState) -> tauri::Result<Menu<R>> {
+    let language = state.language;
     let rewrites = CheckMenuItemBuilder::with_id(
         REWRITES_ID,
         tr_in(language, "Show Formal and Casual Versions"),
     )
-    .checked(config.rewrites.is_shown())
+    .checked(state.shows_rewrites)
     .build(manager)?;
     let mut menu = MenuBuilder::new(manager);
-    let ai_lines = manager.state::<AiStatus>().menu_lines(config);
-    for line in &ai_lines {
+    for line in &state.ai_lines {
         // Only information. A `&` would mark a shortcut.
         let item = MenuItemBuilder::new(line.replace('&', "&&")).enabled(false);
         menu = menu.item(&item.build(manager)?);
     }
-    if !ai_lines.is_empty() {
+    if !state.ai_lines.is_empty() {
         menu = menu.separator();
     }
     menu.text("toggle-service", tr_in(language, "Toggle Service"))
@@ -48,15 +49,45 @@ fn tray_menu<R: Runtime, M: Manager<R>>(manager: &M, config: &Config) -> tauri::
         .build()
 }
 
-/// Call it on the main thread, because a menu waits for it.
-pub fn update_tray_menu<R: Runtime>(app: &AppHandle<R>, config: &Config) -> tauri::Result<()> {
-    match app.tray_by_id(TRAY_ID) {
-        Some(tray) => tray.set_menu(Some(tray_menu(app, config)?)),
-        None => Ok(()),
+/// What the menu shows, apart from its fixed parts.
+#[derive(PartialEq)]
+struct MenuState {
+    language: UiLanguage,
+    shows_rewrites: bool,
+    ai_lines: Vec<String>,
+}
+
+impl MenuState {
+    fn new<R: Runtime>(app: &AppHandle<R>, config: &Config) -> Self {
+        Self {
+            language: config.ui_language,
+            shows_rewrites: config.rewrites.is_shown(),
+            ai_lines: app.state::<AiStatus>().menu_lines(config),
+        }
     }
 }
 
-/// Shows changed settings in the menu.
+/// What the menu showed when it was last changed without an error.
+struct ShownMenu(StdMutex<Option<MenuState>>);
+
+/// Call it on the main thread, because a menu waits for it.
+fn update_tray_menu<R: Runtime>(app: &AppHandle<R>, config: &Config) -> tauri::Result<()> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(());
+    };
+    let state = MenuState::new(app, config);
+    let shown = app.state::<ShownMenu>();
+    if lock(&shown.0).as_ref() == Some(&state) {
+        return Ok(());
+    }
+    // An error leaves nothing here, so the next update tries again.
+    lock(&shown.0).take();
+    tray.set_menu(Some(tray_menu(app, &state)?))?;
+    *lock(&shown.0) = Some(state);
+    Ok(())
+}
+
+/// Shows changed settings and reports in the menu. Does not wait for it.
 pub fn refresh_tray_menu<R: Runtime>(app: &AppHandle<R>) {
     let menu_app = app.clone();
     let result = app.run_on_main_thread(move || {
@@ -78,6 +109,7 @@ fn toggle_rewrites(app: &AppHandle) {
         error!("Could not save the menu switch: {error}");
     }
     // The menu has already moved the tick, also when saving failed.
+    lock(&app.state::<ShownMenu>().0).take();
     let _ = update_tray_menu(app, &config)
         .inspect_err(|err| error!("Could not update the menu: {err}"));
     drop(config);
@@ -91,7 +123,9 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
 
     let initial_is_running = highlighter_service.is_running();
     let config: State<Arc<Mutex<Config>>> = app.state();
-    let menu = tray_menu(app, &config.blocking_lock())?;
+    let state = MenuState::new(app, &config.blocking_lock());
+    let menu = tray_menu(app, &state)?;
+    app.manage(ShownMenu(StdMutex::new(Some(state))));
 
     let tray_icon = TrayIconBuilder::with_id(TRAY_ID)
         .icon(menu_bar_icon(initial_is_running)?)

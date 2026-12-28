@@ -805,6 +805,16 @@ fn a_new_key_is_used_at_once() {
     use_worker(&mut worker, WALK, &both, 0, |worker| worker.failed(WALK));
     assert_eq!(cloud.sentences(), [[WALK]]);
     cloud.set(Mode::Works);
+    // After any change of the settings, the old troubles say nothing.
+    let troubles = |services: &[AiServiceEntry], key_changes| {
+        let states = worker.service_states(services, key_changes);
+        states
+            .iter()
+            .filter(|state| state.trouble.is_some())
+            .count()
+    };
+    assert_eq!(troubles(&both, 0), 2);
+    assert_eq!((troubles(&both, 1), troubles(&both[..1], 0)), (0, 0));
     // Without a new key, the next text waits for the local service.
     let start = Instant::now();
     use_worker(&mut worker, LUNCH, &both, 0, |_| {

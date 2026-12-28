@@ -43,23 +43,9 @@ pub fn milliseconds(time: SystemTime) -> u64 {
 pub struct AiStatus(StdMutex<Option<Vec<AiServiceState>>>);
 
 impl AiStatus {
-    /// Keeps a report, and updates the menu if its lines change.
     pub fn report(app: &AppHandle, states: Option<Vec<AiServiceState>>) {
-        let menu_app = app.clone();
-        // Everything that changes the menu waits for its turn there.
-        let result = app.run_on_main_thread(move || {
-            let status = menu_app.state::<Self>();
-            let before = std::mem::replace(&mut *lock(&status.0), states.clone());
-            let config = menu_app.state::<std::sync::Arc<tokio::sync::Mutex<Config>>>();
-            let config = config.blocking_lock();
-            if menu_lines(&config, before.as_deref()) != menu_lines(&config, states.as_deref()) {
-                let _ = crate::tray::update_tray_menu(&menu_app, &config)
-                    .inspect_err(|error| tracing::error!("Could not update the menu: {error}"));
-            }
-        });
-        if let Err(error) = result {
-            tracing::error!("Could not show the AI services: {error}");
-        }
+        *lock(&app.state::<Self>().0) = states;
+        crate::tray::refresh_tray_menu(app);
     }
 
     pub fn menu_lines(&self, config: &Config) -> Vec<String> {

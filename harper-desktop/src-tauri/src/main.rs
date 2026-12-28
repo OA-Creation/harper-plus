@@ -644,24 +644,25 @@ pub fn run_highlighter(has_parent: bool) {
             return false;
         }
 
-        let states = refresh_llm_worker.borrow().service_states();
-        if reported_states.as_ref() != Some(&states) {
-            reported_states = Some(states.clone());
-            if let Err(error) = refresh_runtime.block_on(
-                refresh_client
-                    .lock()
-                    .expect("IPC client lock poisoned")
-                    .report_ai_services(states),
-            ) {
-                eprintln!("failed to report the AI services: {error}");
-            }
-        }
-
         match fetch_highlighter_config(
             &mut refresh_client.lock().expect("IPC client lock poisoned"),
             &refresh_runtime,
         ) {
             Ok(config) => {
+                let states = refresh_llm_worker
+                    .borrow()
+                    .service_states(&config.ai_services_in_use(), config.ai_key_changes);
+                if reported_states.as_ref() != Some(&states) {
+                    reported_states = Some(states.clone());
+                    if let Err(error) = refresh_runtime.block_on(
+                        refresh_client
+                            .lock()
+                            .expect("IPC client lock poisoned")
+                            .report_ai_services(states),
+                    ) {
+                        eprintln!("failed to report the AI services: {error}");
+                    }
+                }
                 let switched =
                     config.rewrites.is_shown() != refresh_snapshot.borrow().rewrites.is_shown();
                 if switched {
