@@ -61,6 +61,8 @@ fn chinese(text: &str) -> Option<&'static str> {
         "Go to Harper settings" => "打开 Harper 设置",
         "Click to go to Harper settings" => "点击打开 Harper 设置",
         "Close" => "关闭",
+        "From {name}" => "来自 {name}",
+        "From {name} (cloud)" => "来自 {name}（云端）",
         "Dismiss" => "忽略",
         "Ignore this lint" => "不再提示这一处",
         "Add word to user dictionary" => "把这个词加入个人词典",

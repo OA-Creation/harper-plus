@@ -9,10 +9,7 @@ mod tips;
 use std::time::Instant;
 
 use egui_commonmark::CommonMarkCache;
-use harper_core::{
-    Document,
-    linting::{Lint, LintKind},
-};
+use harper_core::{Document, linting::LintKind};
 use harper_llm::{
     LLM_ORIGIN_TAG,
     fix_all::{TextEdit, VisibleLint},
@@ -30,7 +27,7 @@ use self::{
     strip_place::StripPlace,
 };
 use super::{
-    AddToDictionary, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll,
+    AddToDictionary, AiLint, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll,
     StripClicked,
 };
 #[cfg(any(target_os = "macos", test))]
@@ -77,7 +74,7 @@ pub struct RenderState {
 
     /// The AI lint that makes the same change as the local lint of the open popup, which shows its
     /// reason too.
-    ai_lint: Option<Lint>,
+    ai_lint: Option<AiLint>,
 
     /// Actual card bounds from the owning window, translated into screen coordinates.
     rendered_popup: Option<PopupLayout>,
@@ -263,7 +260,6 @@ impl RenderState {
         let ai_lint = self
             .highlighted_lint
             .and_then(|index| self.last_lints.as_ref()?.get(index))
-            .filter(|item| item.rule_name != LLM_ORIGIN_TAG)
             .and_then(|item| (self.matching_ai_lint)(&item.source_text, &item.lint));
         let changed = self.ai_lint != ai_lint;
         self.ai_lint = ai_lint;
@@ -798,7 +794,10 @@ mod tests {
     mod interaction;
 
     use super::*;
-    use harper_core::{Span, linting::Suggestion};
+    use harper_core::{
+        Span,
+        linting::{Lint, Suggestion},
+    };
     use std::{cell::Cell, rc::Rc, time::Duration};
 
     fn lint_at(x: f64) -> ActionableLint {

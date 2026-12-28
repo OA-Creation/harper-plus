@@ -5,7 +5,7 @@ use std::{hash::Hash, sync::Arc};
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use harper_core::linting::{Lint, LintKind, Suggestion};
 
-use super::super::fonts;
+use super::super::{AiLint, fonts};
 use super::lint_kind_color32;
 use super::popup_layout::{PopupLayout, popup_layout};
 use crate::rect::Rect;
@@ -150,7 +150,7 @@ pub enum ButtonContent<'a> {
 ///
 /// `from_ai` marks a lint of the AI check: its reason comes from the AI service, and it has no
 /// Harper rule to disable. `chinese` explains the rule of a local lint. `ai_lint` is the AI lint
-/// that makes the same change as a local `lint`; its reason is shown below the local message.
+/// that makes the same change as `lint`; its reason is shown below the message of a local one.
 ///
 /// `shown_suggestion` only selects the highlighted row. `tip` is the session's retained decision;
 /// rendering never selects or rotates tips.
@@ -161,7 +161,7 @@ pub fn render_lint_card(
     lint: &Lint,
     from_ai: bool,
     chinese: Option<&str>,
-    ai_lint: Option<&Lint>,
+    ai_lint: Option<&AiLint>,
     source_text: &str,
     shown_suggestion: Option<usize>,
     fix_all_count: Option<usize>,
@@ -596,7 +596,7 @@ fn render_flyout(
     lint: &Lint,
     from_ai: bool,
     chinese: Option<&str>,
-    ai_lint: Option<&Lint>,
+    ai_lint: Option<&AiLint>,
     markdown_cache: &mut CommonMarkCache,
     action: &mut Option<LintCardAction>,
 ) {
@@ -612,13 +612,13 @@ fn render_flyout(
                 render_lint_message(ui, markdown_cache, &lint.message, lint.lint_kind);
                 // The Chinese line of an AI reason explains more than this one.
                 if let Some(chinese) = chinese
-                    && ai_lint.is_none_or(|ai_lint| !ai_lint.message.contains('\n'))
+                    && ai_lint.is_none_or(|ai| !ai.lint.message.contains('\n'))
                 {
                     ui.add_space(3.0);
                     render_plain_reason(ui, chinese);
                 }
             }
-            if let Some(ai_lint) = ai_lint {
+            if let Some(AiLint { lint: ai_lint, .. }) = ai_lint.filter(|_| !from_ai) {
                 ui.add_space(8.0);
                 ui.visuals_mut().widgets.noninteractive.bg_stroke.color = DIVIDER_COLOR;
                 ui.separator();
@@ -629,6 +629,15 @@ fn render_flyout(
                 ui.label(egui::RichText::new(title).size(12.0).color(TEXT_COLOR));
                 ui.add_space(3.0);
                 render_plain_reason(ui, &ai_lint.message);
+            }
+            if let Some(source) = ai_lint.and_then(|ai| ai.source.as_ref()) {
+                let text = if source.local {
+                    "From {name}"
+                } else {
+                    "From {name} (cloud)"
+                };
+                ui.add_space(8.0);
+                render_plain_reason(ui, &tr_with(text, &[("name", &source.name)]));
             }
         });
 

@@ -14,7 +14,7 @@ use std::{
 
 use harper_ai_client::{AiClient, KeyStore, Transport};
 use harper_core::{
-    Dialect, Document, IgnoredLints,
+    Dialect, Document, IgnoredLints, Span,
     linting::Lint,
     spell::{Dictionary, MutableDictionary},
 };
@@ -30,7 +30,9 @@ use tokio::{
     time::timeout,
 };
 
-use crate::ai_services::{AiServices, GatedTransport, ServiceTransport, Stop, check_missing};
+use crate::ai_services::{
+    AiServices, AiSource, GatedTransport, ServiceTransport, Stop, check_missing,
+};
 use crate::config::AiServiceEntry;
 use crate::rewrite_worker::{RewriteView, RewriteWorker};
 
@@ -128,6 +130,8 @@ impl SendPermission for UntilReplaced {
 struct Checked {
     document: Document,
     lints: Vec<Lint>,
+    /// Which service answered for each sentence.
+    services: Vec<(Span<char>, usize)>,
     /// Sentences whose answer is still on its way, or that wait for their own check.
     pending: Vec<String>,
     /// The check stopped before the end without a failure, and may start again.
@@ -513,6 +517,18 @@ impl<T: ServiceTransport> LlmWorker<T> {
             .cloned()
     }
 
+    /// Who gave the `ai` lint of `text`. `None` with only one service.
+    pub fn source_of(&self, text: &str, ai: &Lint) -> Option<AiSource> {
+        let current = self
+            .current
+            .as_ref()
+            .filter(|current| current.text == text)?;
+        let mut sentences = current.latest.as_ref()?.services.iter();
+        let (_, service) =
+            sentences.find(|(span, _)| span.start <= ai.span.start && ai.span.start < span.end)?;
+        self.services.as_ref()?.source(*service)
+    }
+
     /// What to show about the other versions of the sentence at `cursor`, a character offset in the
     /// `text` that [`Self::lints`] just got. Prepares their request once the corrections are known.
     ///
@@ -687,6 +703,7 @@ fn start_check<T: ServiceTransport>(
                 without_answer(&lookup)
             },
             lints: lookup.lints,
+            services: lookup.services,
             interrupted: false,
             unanswered: unanswered_before,
             asked: Vec::new(),
@@ -705,6 +722,7 @@ fn start_check<T: ServiceTransport>(
                 document: document.clone(),
                 pending: without_answer(&lookup),
                 lints: lookup.lints,
+                services: lookup.services,
                 interrupted: false,
                 failed: false,
                 unfinished: None,
@@ -743,6 +761,7 @@ fn start_check<T: ServiceTransport>(
                     .collect()
             },
             lints: lookup.lints,
+            services: lookup.services,
             interrupted,
             unanswered,
             asked: Vec::new(),
