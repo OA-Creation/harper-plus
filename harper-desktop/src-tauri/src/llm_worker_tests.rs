@@ -780,3 +780,66 @@ fn an_unfinished_sentence_needs_permission_and_is_not_resent_after_a_failure() {
         worker.cancel();
     }
 }
+
+fn corrections(worker: &LlmWorker<FakeTransport>, cursor: usize) -> Corrections {
+    let current = worker.current.as_ref().unwrap();
+    let sentences = current.sentences(&worker.config);
+    let at = harper_llm::sentence_at_cursor(&current.text, sentences, &worker.config, cursor);
+    current.corrections(&at.unwrap())
+}
+
+#[test]
+fn a_sentence_has_its_corrections_once_its_check_ends() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let text = format!("{YESTERDAY} We had lunch. {UNFINISHED}");
+    poll(&mut worker, &text);
+    assert_eq!(corrections(&worker, 3), Corrections::NotStarted);
+
+    // The dictionary is loaded now, so the unfinished sentence still waits below.
+    finish(&mut worker, TODAY);
+    finish(&mut worker, &text);
+    let unchanged = Corrections::Known("We had lunch.".to_owned());
+    assert_eq!(corrections(&worker, 40), unchanged);
+    let corrected = Corrections::Known("Yesterday we went to the office.".to_owned());
+    assert_eq!(corrections(&worker, 3), corrected);
+    assert_eq!(corrections(&worker, text.len()), Corrections::NotStarted);
+}
+
+#[test]
+fn a_sentence_without_an_answer_is_not_taken_for_a_correct_one() {
+    let mut worker = FakeTransport::slow().worker();
+    let text = format!("{TODAY} {UNFINISHED}");
+    poll_settled(&mut worker, &text);
+    for _ in 0..2 {
+        assert_eq!(corrections(&worker, 3), Corrections::Running);
+        assert_eq!(corrections(&worker, text.len()), Corrections::NotStarted);
+        wait_until("the check starts", || {
+            poll(&mut worker, &text);
+            worker.current.as_ref().unwrap().latest.is_some()
+        });
+    }
+    let mut worker = FakeTransport::slow().worker();
+    poll_settled(&mut worker, UNFINISHED);
+    wait_until("the check of the unfinished sentence starts", || {
+        worker.current.as_mut().unwrap().since -= UNFINISHED_DEBOUNCE;
+        poll(&mut worker, UNFINISHED);
+        worker.last_unfinished.is_some()
+    });
+    assert_eq!(corrections(&worker, 3), Corrections::Running);
+
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    finish(&mut worker, TODAY);
+    transport.fails.store(true, Ordering::SeqCst);
+    let text = format!("{TODAY} {YESTERDAY}");
+    // The second time, the text is known to fail and is not sent.
+    for _ in 0..2 {
+        finish(&mut worker, &text);
+        let corrected = Corrections::Known("Today they go to the office.".to_owned());
+        assert_eq!(corrections(&worker, 3), corrected);
+        assert_eq!(corrections(&worker, 40), Corrections::Failed);
+        worker.cancel();
+    }
+    assert_eq!(transport.requests(), 2);
+}
