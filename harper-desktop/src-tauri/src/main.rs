@@ -64,6 +64,7 @@ mod os_broker;
 #[cfg(any(target_os = "macos", test))]
 mod read_gate;
 pub mod rect;
+mod rewrite_worker;
 mod rule_chinese;
 mod single_instance;
 pub mod ui_language;
