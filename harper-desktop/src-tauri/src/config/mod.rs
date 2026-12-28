@@ -100,7 +100,8 @@ pub struct Config {
     pub ai_choices: BTreeMap<String, AiChoice>,
     /// `None` until the user changes the list. See [`Config::ai_services`].
     pub ai_services: Option<Vec<AiServiceEntry>>,
-    /// How often a key was saved or deleted since the start. Not saved.
+    /// How often a key was saved or deleted, or the user asked to try the services again, since the
+    /// start. Not saved.
     pub ai_key_changes: u64,
     pub debounce_ms: u64,
     /// Whether the main process may check for and install updates automatically.

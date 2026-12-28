@@ -1,3 +1,4 @@
+import { emit } from '@tauri-apps/api/event';
 import { clearMocks, mockIPC } from '@tauri-apps/api/mocks';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test } from 'vitest';
@@ -6,7 +7,9 @@ import type {
 	AiProvider,
 	AiService,
 	AiServiceEntry,
+	AiServiceState,
 	AiServices,
+	AiTrouble,
 	FoundAiService,
 } from '$lib/client';
 import { CLOUD_PRESETS, isLocal } from '../ai-services';
@@ -31,6 +34,7 @@ let localLevels: string[] | null;
 let elsewhere: () => Reply;
 let testModel: (args: Record<string, unknown>) => Reply;
 let running: FoundAiService[];
+let states: AiServiceState[];
 let failing: Set<string>;
 /** What a key command waits for. */
 let keychain: Promise<void> | undefined;
@@ -77,11 +81,12 @@ beforeEach(() => {
 	elsewhere = () => false;
 	testModel = () => ({ milliseconds: 1400, level_rejected: false });
 	running = [];
+	states = [];
 	failing = new Set();
 	keychain = undefined;
 	waiting = undefined;
 	calls = [];
-	mockIPC(async (command, payload) => {
+	const answer = async (command: string, payload: unknown) => {
 		const args = payload as Record<string, unknown>;
 		const service = `${args.provider}|${args.serviceAddress}`;
 		calls.push(command);
@@ -122,10 +127,16 @@ beforeEach(() => {
 				return testModel(args);
 			case 'find_local_ai_services':
 				return running;
+			case 'get_ai_service_states':
+				return structuredClone(states);
+			case 'retry_ai_services':
+				states = [];
+				return;
 			default:
 				throw new Error(`unexpected command ${command}`);
 		}
-	});
+	};
+	mockIPC(answer, { shouldMockEvents: true });
 });
 
 afterEach(async () => {
@@ -479,6 +490,122 @@ test('a model whose place is not known is not used', async () => {
 
 	await enter('ai-address', 'http://localhost:11434');
 	expect(row('local')).toMatchObject({ model: '', enabled: false });
+});
+
+const answered = (id: string, at = Date.now()): AiServiceState => ({
+	id,
+	trouble: null,
+	answered_at: at,
+});
+const failed = (id: string, failure: AiTrouble, at = Date.now()): AiServiceState => ({
+	id,
+	trouble: { failure, at },
+	answered_at: null,
+});
+
+async function report(...next: AiServiceState[]) {
+	states = next;
+	await emit('ai-services-reported');
+	await settle();
+}
+
+test('says which service answers and what is wrong with the one before it', async () => {
+	saved.services = [local(), entry({})];
+	states = [answered('local')];
+	await open();
+	expect(text()).toContain('Last answer · just now');
+	expect(find('Try now')).toBeUndefined();
+
+	const at = new Date().setHours(15, 4);
+	await report(failed('local', 'offline', at), answered('cloud', Date.now() - 5 * 60_000));
+	expect(text()).toContain('“My model”: Not running. Harper now uses Anthropic.');
+	expect(text()).toContain('Sentences go to Anthropic and may cost money. When it is open,');
+	expect(text()).toContain('Not running · 15:04');
+	expect(text()).toContain('Last answer · 5 min ago');
+	await report(failed('local', 'credentials', new Date(2026, 0, 2, 15, 4).getTime()));
+	expect(text()).toContain('Key does not work · 1/2, 15:04');
+	expect(text()).toContain('When this is solved, Harper changes back by itself.');
+
+	await click('Try now');
+	expect(calls).toContain('retry_ai_services');
+	await report(...states);
+	expect(text()).toContain('My model → Anthropic');
+	expect(text()).not.toContain('Key does not work');
+	expect(calls).not.toContain('set_ai_services');
+});
+
+test('another local service in use does not hide that the cloud may get sentences', async () => {
+	saved.services = [local(), local({ id: 'second', name: 'Second' }), entry({})];
+	states = [failed('local', 'timeout')];
+	await open();
+	expect(text()).toContain('Harper now uses Second.');
+	expect(text()).toContain('Sentences may leave this Mac and go to Anthropic.');
+	await report(failed('local', 'timeout'), failed('second', 'server'));
+	expect(text()).toContain(
+		'“My model”: Too slow; “Second”: Has an error. Harper now uses Anthropic',
+	);
+	await click('Use Anthropic');
+	expect(text()).not.toContain('Harper now uses');
+	expect(text()).toContain('Harper never changes to the cloud.');
+	await report(failed('local', 'timeout'));
+	expect(text()).toContain('Harper now uses Second.');
+	expect(text()).not.toContain('leave this Mac');
+});
+
+test('shows no reports about what is off', async () => {
+	saved.services = [local(), entry({})];
+	states = [failed('local', 'offline'), answered('cloud')];
+	await open();
+	await click('Use My model');
+	expect(text()).not.toMatch(/Not running|Harper now uses/);
+	expect(text()).toContain('Last answer');
+	await click('Check grammar with AI');
+	expect(text()).not.toContain('Last answer');
+});
+
+test('an answer replaces an older failed test', async () => {
+	testModel = refuse('offline');
+	states = [answered('cloud', 1)];
+	await open('Anthropic');
+	await click('Test');
+	await report(answered('cloud', 1));
+	expect(text()).toContain('Test failed');
+	await report(answered('cloud'));
+	expect(text()).not.toContain('Test failed');
+	expect(text()).toContain('Last answer · just now');
+});
+
+test('says that a model was not saved when its settings close too early', async () => {
+	saved.services = [local()];
+	elsewhere = () => new Promise(() => {});
+	await open('My model');
+	await click('Model: small-model');
+	await click('other-model');
+	await click('Settings of My model');
+	expect(row('local')?.model).toBe('small-model');
+	expect(text()).toContain('The model of My model is still the old one.');
+	await click('Settings of My model');
+	elsewhere = () => false;
+	await click('Model: small-model');
+	await click('other-model');
+	await click('Settings of My model');
+	expect(row('local')?.model).toBe('other-model');
+	expect(text()).not.toContain('is still the old one');
+});
+
+test('getting the models again does not lose a slow answer about the key', async () => {
+	let finish = () => {};
+	saved.services = [local()];
+	keys.set(`open-ai-compatible|${LOCAL}`, 'fake-key');
+	keychain = new Promise((resolve) => {
+		finish = resolve;
+	});
+	await open('My model');
+	await click('Refresh');
+	finish();
+	await settle();
+	expect(text()).toContain('Kept in Harper’s own keychain item.');
+	expect(text()).toContain('2 models found');
 });
 
 function service({ provider, service_address }: AiService) {
