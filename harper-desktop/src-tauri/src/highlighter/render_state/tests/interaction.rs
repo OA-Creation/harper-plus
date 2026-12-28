@@ -514,3 +514,106 @@ fn an_unchanged_fix_all_card_stops_repainting() {
     });
     assert!(settled);
 }
+
+/// The strip in one app, and what a click on a version does.
+struct ReplacingStrip {
+    state: RenderState,
+    clicks: Rc<RefCell<Vec<(String, StripAction)>>>,
+    writes: Rc<RefCell<Vec<TextEdit>>>,
+}
+
+impl ReplacingStrip {
+    fn new() -> Self {
+        let mut state = state(Vec::new());
+        let clicks = Rc::new(RefCell::new(Vec::new()));
+        let clicked = clicks.clone();
+        state.strip_clicked = Box::new(move |app_id, action| {
+            clicked.borrow_mut().push((app_id.to_owned(), action));
+        });
+        Self {
+            state,
+            clicks,
+            writes: Rc::default(),
+        }
+    }
+
+    /// Reads the editor again. `accepts` is whether a write can start.
+    fn read(&mut self, accepts: bool) {
+        let area = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let strip = Strip {
+            app_id: "org.example.Chat".to_owned(),
+            place: StripPlace {
+                window: area,
+                line: egui::Rect::from_min_size(egui::pos2(20.0, 80.0), egui::vec2(8.0, 18.0)),
+            },
+            content: StripContent::Open {
+                view: crate::rewrite_worker::RewriteView {
+                    span: Span::new(4, 14),
+                    sentence: "It is late".to_owned(),
+                    state: crate::rewrite_worker::RewriteState::Waiting,
+                },
+                among_others: true,
+            },
+        };
+        let writes = self.writes.clone();
+        let write = move |edit| {
+            writes.borrow_mut().push(edit);
+            accepts
+        };
+        self.state.set_strip(Some(strip), Some(Box::new(write)));
+    }
+
+    fn click(&mut self) {
+        self.state.replace_sentence("It\u{2019}s late".to_owned());
+    }
+}
+
+#[test]
+fn a_version_counts_as_used_only_after_its_write() {
+    let mut strip = ReplacingStrip::new();
+    strip.read(true);
+    strip.click();
+    strip.read(true);
+    strip.click();
+    let edit = TextEdit {
+        span: Span::new(4, 14),
+        text: "It\u{2019}s late".to_owned(),
+    };
+    assert_eq!(
+        *strip.writes.borrow(),
+        [edit],
+        "the second click is ignored"
+    );
+    assert!(strip.clicks.borrow().is_empty());
+
+    assert!(strip.state.write_ended(Ok(()), Instant::now()));
+    let used = StripAction::Replace("It\u{2019}s late".to_owned());
+    let expected = [("org.example.Chat".to_owned(), used)];
+    assert_eq!(*strip.clicks.borrow(), expected);
+    assert!(!strip.state.write_ended(Ok(()), Instant::now()));
+    assert_eq!(strip.clicks.borrow().len(), 1);
+}
+
+#[test]
+fn a_failed_replacement_says_whether_the_text_may_have_changed() {
+    let note =
+        "Not replaced. Your text is unchanged. Did the text, the app or the input source change?";
+    let warning = "Harper stopped because it could not confirm (确认) a change. Some changes may already be made. Check your text.";
+    for may_have_written in [false, true] {
+        let mut strip = ReplacingStrip::new();
+        // Another write is not finished, so this click does nothing.
+        strip.read(false);
+        strip.click();
+        assert!(strip.state.replacing.is_none());
+        strip.read(true);
+        strip.click();
+        strip
+            .state
+            .write_ended(Err(may_have_written), Instant::now());
+        assert!(strip.clicks.borrow().is_empty());
+        assert!(strip.state.replacing.is_none());
+        let mut overlay = Overlay::new(strip.state);
+        assert_eq!(overlay.shows(note), !may_have_written);
+        assert_eq!(overlay.shows(warning), may_have_written);
+    }
+}

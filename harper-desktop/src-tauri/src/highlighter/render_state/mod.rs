@@ -13,7 +13,10 @@ use harper_core::{
     Document,
     linting::{Lint, LintKind},
 };
-use harper_llm::{LLM_ORIGIN_TAG, fix_all::VisibleLint};
+use harper_llm::{
+    LLM_ORIGIN_TAG,
+    fix_all::{TextEdit, VisibleLint},
+};
 
 use self::{
     draw_highlight::draw_highlight,
@@ -23,7 +26,7 @@ use self::{
         FIRST_ROW_OFFSET, LintCardAction, TipLayout, popup_layout_for_lint, render_lint_card,
         row_count, sidebar_target,
     },
-    rewrite_strip::{Strip, StripAction, StripState},
+    rewrite_strip::{Strip, StripAction, StripContent, StripState},
     strip_place::StripPlace,
 };
 use super::{
@@ -33,6 +36,7 @@ use super::{
 use crate::{
     fix_all::FixAllList,
     lint_kind_color::lint_kind_color,
+    os_broker::SentenceWriter,
     rect::{ActionableLint, Rect},
     rule_chinese::{message_with_chinese, rule_chinese},
     ui_text::tr,
@@ -115,6 +119,10 @@ pub struct RenderState {
     /// The other versions of the sentence at the cursor, as of the last read.
     strip: Option<Strip>,
     strip_state: StripState,
+    /// Writes into the text that the strip belongs to.
+    sentence_writer: Option<SentenceWriter>,
+    /// The app and the version that is being written.
+    replacing: Option<(String, String)>,
     /// Where the strip was drawn last, in screen coordinates.
     strip_bounds: Option<egui::Rect>,
     strip_clicked: StripClicked,
@@ -160,6 +168,8 @@ impl RenderState {
             matching_ai_lint,
             strip: None,
             strip_state: StripState::default(),
+            sentence_writer: None,
+            replacing: None,
             strip_bounds: None,
             strip_clicked,
         };
@@ -218,7 +228,8 @@ impl RenderState {
     }
 
     /// Replaces the strip with the one of the latest read. Returns whether it needs repainting.
-    pub fn set_strip(&mut self, strip: Option<Strip>) -> bool {
+    pub fn set_strip(&mut self, strip: Option<Strip>, writer: Option<SentenceWriter>) -> bool {
+        self.sentence_writer = writer.filter(|_| strip.is_some());
         let changed = self.strip != strip;
         if changed {
             self.strip_bounds = None;
@@ -431,6 +442,43 @@ impl RenderState {
         self.write_warning_pending = true;
     }
 
+    /// Handles the end of a write. The error says whether it may have changed the text. Returns
+    /// whether the display needs repainting.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn write_ended(&mut self, outcome: Result<(), bool>, now: Instant) -> bool {
+        match (self.replacing.take(), outcome) {
+            (None, Ok(())) => return false,
+            (Some((app_id, version)), Ok(())) => {
+                (self.strip_clicked)(&app_id, StripAction::Replace(version));
+            }
+            (Some((app_id, _)), Err(false)) => self.strip_state.not_replaced(app_id, now),
+            (_, Err(_)) => self.warn_about_write(),
+        }
+        true
+    }
+
+    /// Starts to put `version` in the place of the sentence that the strip shows.
+    fn replace_sentence(&mut self, version: String) {
+        if self.replacing.is_some() {
+            return;
+        }
+        if let Some(Strip {
+            app_id,
+            content: StripContent::Open { view, .. },
+            ..
+        }) = &self.strip
+            && let Some(write) = self.sentence_writer.take()
+        {
+            let edit = TextEdit {
+                span: view.span,
+                text: version.clone(),
+            };
+            if write(edit) {
+                self.replacing = Some((app_id.clone(), version));
+            }
+        }
+    }
+
     /// Draws highlights and the active popup from the same state used by hit-testing so visible
     /// regions and clickable regions do not drift apart.
     ///
@@ -461,6 +509,7 @@ impl RenderState {
             .collect();
         let (action, bounds) = self.strip_state.render(
             ui,
+            &strip.app_id,
             &strip.place.translate(-origin),
             &strip.content,
             &cards,
@@ -471,7 +520,11 @@ impl RenderState {
             if action == StripAction::Open {
                 self.strip_state.opened();
             }
-            (self.strip_clicked)(&strip.app_id, action);
+            if let StripAction::Replace(version) = action {
+                self.replace_sentence(version);
+            } else {
+                (self.strip_clicked)(&strip.app_id, action);
+            }
             ui.ctx().request_repaint();
         }
     }

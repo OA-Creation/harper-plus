@@ -113,6 +113,11 @@ fn chinese(text: &str) -> Option<&'static str> {
         "Two other ways to say this sentence" => "光标这句的另外两种说法",
         "Another way to say this sentence" => "光标这句的另一种说法",
         "At the cursor: {sentence}" => "光标这句：{sentence}",
+        "Use this" => "换成这句",
+        "Replace the sentence at the cursor with this version" => "把光标这句换成这种说法",
+        "Not replaced. Your text is unchanged. Did the text, the app or the input source change?" => {
+            "没有换，原文没动。可能是文字、应用或输入法刚变过。"
+        }
         "Show this version" => "看这一种说法",
         "Fold" => "收起",
         "Fold it in this app. Nothing is sent while it is folded." => {

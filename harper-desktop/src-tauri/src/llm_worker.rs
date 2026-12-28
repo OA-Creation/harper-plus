@@ -545,10 +545,6 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     }
 
     /// Remembers a version that the user put into the text, so that it is not sent.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no version can be put into the text yet")
-    )]
     pub fn rewrite_applied(&mut self, version: &str) {
         self.rewrites.mark_applied(version.trim().to_owned());
         // It can have more than one sentence.

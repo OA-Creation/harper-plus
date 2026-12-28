@@ -1,6 +1,7 @@
 use super::*;
 use harper_core::Span;
 
+const APP: &str = "org.example.Chat";
 const SENTENCE: &str = "The thing that I want to tell you is that the meeting has been moved.";
 
 fn place(width: f32) -> StripPlace {
@@ -78,7 +79,7 @@ impl Screen {
         let output = self.context.clone().run_ui(input, |ui| {
             result = self
                 .strip
-                .render(ui, &place(self.width), content, &self.cards, self.now);
+                .render(ui, APP, &place(self.width), content, &self.cards, self.now);
         });
         let texts = output
             .shapes
@@ -135,6 +136,9 @@ fn both_versions_are_shown_whole_and_inside_the_bounds() {
         let rect = frame.find(text).expect(text);
         assert!(bounds.contains_rect(rect), "{text}");
     }
+    let above = frame.find("A short note.").unwrap();
+    let below = frame.find("Just so you know, the meeting moved.").unwrap();
+    assert!(above.bottom() < below.top(), "{above} {below}");
 }
 
 #[test]
@@ -282,4 +286,102 @@ fn it_makes_way_for_a_card_in_the_same_place() {
         egui::Vec2::splat(30.0),
     )];
     assert_eq!(screen.settled(&ready()).bounds, Some(bounds));
+}
+
+const FORMAL: &str = "I would like to inform you that the meeting has moved.";
+const CASUAL: &str = "Just so you know, the meeting moved.";
+
+impl Screen {
+    /// Presses the button of a version in one frame and releases it in the next one.
+    fn press_and_release(
+        &mut self,
+        pressed: &StripContent,
+        released: &StripContent,
+        index: usize,
+    ) -> Option<StripAction> {
+        let texts = self.settled(pressed).texts;
+        let mut buttons = texts.iter().filter(|(text, _)| text == "Use this");
+        let pos = buttons.nth(index).expect("the button").1.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(pressed, vec![egui::Event::PointerMoved(pos)]);
+        self.frame(pressed, vec![button(true)]);
+        self.frame(released, vec![button(false)]).action
+    }
+}
+
+#[test]
+fn each_button_uses_its_own_version() {
+    let replace = |text: &str| Some(StripAction::Replace(text.to_owned()));
+    let content = ready();
+    let mut screen = Screen::new(800.0);
+    screen.settled(&content);
+    screen.now += USE_DELAY;
+    for (index, text) in [(0, FORMAL), (1, CASUAL)] {
+        let action = screen.press_and_release(&content, &content, index);
+        assert_eq!(action, replace(text));
+    }
+
+    let mut screen = Screen::new(300.0);
+    screen.settled(&content);
+    screen.now += USE_DELAY;
+    assert_eq!(
+        screen.press_and_release(&content, &content, 0),
+        replace(FORMAL)
+    );
+    screen.click(&content, "Casual");
+    assert_eq!(
+        screen.press_and_release(&content, &content, 0),
+        replace(CASUAL)
+    );
+}
+
+#[test]
+fn a_click_that_was_not_meant_for_the_version_does_nothing() {
+    let content = ready();
+    let mut screen = Screen::new(800.0);
+    screen.settled(&StripContent::Folded);
+    assert_eq!(screen.press_and_release(&content, &content, 1), None);
+    screen.now += USE_DELAY;
+    assert!(screen.press_and_release(&content, &content, 1).is_some());
+
+    // The cursor moved to another sentence while the button was down.
+    let StripContent::Open { mut view, .. } = content.clone() else {
+        panic!();
+    };
+    view.sentence = "Another sentence with the same versions.".to_owned();
+    let other = StripContent::Open {
+        view,
+        among_others: false,
+    };
+    assert_eq!(screen.press_and_release(&content, &other, 1), None);
+
+    // Folding and opening starts the wait again.
+    screen.settled(&StripContent::Folded);
+    assert_eq!(screen.press_and_release(&content, &content, 1), None);
+}
+
+#[test]
+fn it_says_for_a_moment_that_nothing_was_replaced() {
+    let note =
+        "Not replaced. Your text is unchanged. Did the text, the app or the input source change?";
+    for width in [800.0, 300.0] {
+        let mut screen = Screen::new(width);
+        screen
+            .strip
+            .not_replaced("org.example.Other".to_owned(), screen.now);
+        assert_eq!(screen.settled(&ready()).find(note), None);
+        screen.strip.not_replaced(APP.to_owned(), screen.now);
+        assert_eq!(screen.settled(&StripContent::Folded).find(note), None);
+        let frame = screen.settled(&ready());
+        let rect = frame.find(note).expect("the note");
+        assert!(frame.bounds.unwrap().contains_rect(rect), "{width}: {rect}");
+        assert_eq!(frame.find("Use this"), None);
+        screen.now += NOT_REPLACED_TIME;
+        assert!(screen.settled(&ready()).find("Use this").is_some());
+    }
 }

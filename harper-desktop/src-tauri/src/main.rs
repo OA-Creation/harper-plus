@@ -536,6 +536,9 @@ pub fn run_highlighter(has_parent: bool) {
     let click_runtime = sync_runtime.clone();
     let strip_clicked = move |app_id: &str, action: StripAction| {
         let open = match action {
+            StripAction::Replace(version) => {
+                return click_llm_worker.borrow_mut().rewrite_applied(&version);
+            }
             StripAction::Retry => return click_llm_worker.borrow_mut().retry_rewrite(),
             StripAction::Open => true,
             StripAction::Fold => false,
