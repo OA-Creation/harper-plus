@@ -1057,7 +1057,10 @@ fn everything_that_stops_a_check_stops_a_kept_one() {
 
 #[test]
 fn a_kept_check_ends_with_its_permission() {
-    let transport = FakeTransport::slow();
+    let transport = FakeTransport {
+        delay: Duration::from_secs(1),
+        ..FakeTransport::default()
+    };
     let mut worker = transport.worker();
     let allowed = Arc::new(AtomicBool::new(true));
     prepare(&mut worker, YESTERDAY);
