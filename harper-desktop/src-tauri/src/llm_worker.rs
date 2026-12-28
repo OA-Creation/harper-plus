@@ -12,15 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use harper_ai_client::{AiClient, Failure, KeyStore, Transport};
+use harper_ai_client::{AiClient, KeyStore, Transport};
 use harper_core::{
     Dialect, Document, IgnoredLints,
     linting::Lint,
     spell::{Dictionary, MutableDictionary},
 };
 use harper_llm::{
-    CursorSentence, LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport, Lookup, Rewriter,
-    Sentence,
+    CursorSentence, LLM_ORIGIN_TAG, LlmChecker, LlmConfig, LlmTransport, Lookup, Sentence,
     fix_all::{LlmSentence, LlmState},
     sentence_at_cursor, sentences,
 };
@@ -31,9 +30,7 @@ use tokio::{
     time::timeout,
 };
 
-use crate::ai_services::{
-    AiServices, GatedTransport, ServiceTransport, Stop, check_missing, failure_of,
-};
+use crate::ai_services::{AiServices, GatedTransport, ServiceTransport, Stop, check_missing};
 use crate::config::AiServiceEntry;
 use crate::rewrite_worker::{RewriteView, RewriteWorker};
 
@@ -101,11 +98,11 @@ impl<F: Fn() -> bool + Send + Sync + 'static> SendPermission for F {
 pub struct NotConfirmed;
 
 /// Lets a check whose text was replaced finish its request, but not start another one.
-struct UntilReplaced {
-    permission: Arc<dyn SendPermission>,
+pub struct UntilReplaced {
+    pub permission: Arc<dyn SendPermission>,
     /// Changes each time the event loop finds the same text again, with the settings of that time.
-    reads: watch::Receiver<()>,
-    replaced: Arc<AtomicBool>,
+    pub reads: watch::Receiver<()>,
+    pub replaced: Arc<AtomicBool>,
 }
 
 impl SendPermission for UntilReplaced {
@@ -541,10 +538,9 @@ impl<T: ServiceTransport> LlmWorker<T> {
     }
 
     fn cursor_sentence(&self, text: &str, cursor: usize) -> Option<(&CurrentText, CursorSentence)> {
-        // The versions come from the first service only.
         self.services
             .as_ref()
-            .filter(|first| !first.key_failed(0))?;
+            .filter(|services| !services.all_keys_failed())?;
         let current = self
             .current
             .as_ref()
@@ -632,18 +628,15 @@ impl<T: ServiceTransport> LlmWorker<T> {
         });
         self.config = checker_config(request);
         self.services = AiServices::new(request.services, &self.make_transport);
-        let transport = || self.services.as_ref().map(AiServices::transport);
-        self.checker = transport().map(|transport| {
+        self.checker = self.services.as_ref().map(|services| {
             Arc::new(Mutex::new(LlmChecker::new(
-                transport,
+                services.transport(),
                 self.config.clone(),
                 request.dialect,
             )))
         });
-        self.rewrites.replace_rewriter(
-            transport()
-                .map(|transport| Rewriter::new(transport, self.config.clone(), request.dialect)),
-        );
+        self.rewrites
+            .replace_rewriter(self.services.clone(), self.config.clone(), request.dialect);
     }
 }
 
@@ -797,12 +790,6 @@ pub async fn while_permitted<R>(
 
 pub fn lock<T>(mutex: &StdMutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Whether the request failed because of the key. It cost nothing, and it may work once the user
-/// changes the key.
-pub fn is_key_failure(error: &anyhow::Error) -> bool {
-    failure_of(error) == Some(Failure::Credentials)
 }
 
 pub struct AiTransport(pub AiClient);

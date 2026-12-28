@@ -301,7 +301,9 @@ fn an_applied_version_is_never_sent_also_after_other_answers_and_settings() {
             finish(&mut worker, text);
             assert_eq!(settled(&mut worker, text, 3), None);
         }
-        worker.rewrites.replace_rewriter(None);
+        worker
+            .rewrites
+            .replace_rewriter(None, Default::default(), Dialect::American);
     }
     assert!(sent(&transport).is_empty());
 }

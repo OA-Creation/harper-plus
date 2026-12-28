@@ -41,6 +41,18 @@ pub enum RewriteOutcome {
     },
 }
 
+/// The answer had versions, but the guards of Harper refused them.
+#[derive(Debug)]
+pub struct VersionsRefused;
+
+impl std::fmt::Display for VersionsRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The rewritten sentence was not safe to show.")
+    }
+}
+
+impl std::error::Error for VersionsRefused {}
+
 /// Asks for rewrites and remembers them per sentence. Replace it together with the checker when
 /// the settings change.
 pub struct Rewriter<T> {
@@ -147,6 +159,9 @@ fn interpret(sentence: &str, masked: &Masked, answer: &str) -> Result<RewriteOut
     if formal == Ok(None) && casual == Ok(None) {
         return Ok(RewriteOutcome::Natural);
     }
+    let refused = [&formal, &casual]
+        .iter()
+        .any(|version| matches!(version, Err(Some(_))));
     let formal = formal.unwrap_or_default();
     let casual = casual.unwrap_or_default().filter(|casual| {
         formal
@@ -154,6 +169,7 @@ fn interpret(sentence: &str, masked: &Masked, answer: &str) -> Result<RewriteOut
             .is_none_or(|formal| formal.text != casual.text)
     });
     if formal.is_none() && casual.is_none() {
+        ensure!(!refused, VersionsRefused);
         bail!("The LLM answer has no usable rewritten sentence.");
     }
     Ok(RewriteOutcome::Rewritten { formal, casual })
@@ -323,16 +339,18 @@ mod tests {
             "I tell 同事 that the time was changed.",
             "The time changed.",
         );
-        for bad in [
-            "",
-            "Sure!",
-            "{}",
-            r#"{"natural":false}"#,
-            &good[..30],
-            &answer("Hello.", "Hello."),
-            &answer(SENTENCE, "Hello."),
+        for (bad, refused) in [
+            ("", false),
+            ("Sure!", false),
+            ("{}", false),
+            (r#"{"natural":false}"#, false),
+            (&good[..30], false),
+            (&answer("", ""), false),
+            (&answer("Hello.", "Hello."), true),
+            (&answer(SENTENCE, "Hello."), true),
         ] {
-            assert!(read(SENTENCE, bad).is_err(), "{bad}");
+            let error = read(SENTENCE, bad).unwrap_err();
+            assert_eq!(error.is::<VersionsRefused>(), refused, "{bad}");
         }
     }
 
