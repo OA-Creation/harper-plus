@@ -4,9 +4,17 @@ let lastWrite: Promise<void> = Promise.resolve();
 </script>
 
 <script lang="ts">
+import { listen } from '@tauri-apps/api/event';
 import { Button, SettingRow, Toggle } from 'components';
 import { onMount, tick } from 'svelte';
-import { type AiService, type AiServiceEntry, type AiServices, Client } from '$lib/client';
+import {
+	type AiService,
+	type AiServiceEntry,
+	type AiServiceState,
+	type AiServices,
+	type AiTrouble,
+	Client,
+} from '$lib/client';
 import { t, uiLanguage } from '$lib/i18n';
 import { canUse, isLocal, cloudPresetOf, sharesKey } from '../ai-services';
 import AddAiService from '../components/AddAiService.svelte';
@@ -20,7 +28,10 @@ let newestSave: Promise<boolean>;
 /** Whether the address of an entry has a key, by the id of the entry. */
 let keys: Record<string, boolean> = {};
 /** The last test of an entry, until something about it changes. */
-let tests: Record<string, boolean | null> = {};
+let tests: Record<string, { passed: boolean; at: number } | null> = {};
+/** What the highlighter reported about an entry, by its id. */
+let states: Record<string, AiServiceState> = {};
+let now = Date.now();
 let openId = '';
 let adding = false;
 let error = '';
@@ -39,6 +50,9 @@ $: groups = [
 ];
 $: order = services.filter((entry) => entry.enabled);
 $: leaving = order.filter((entry) => !entry.local);
+$: inUse = order.find((entry) => !states[entry.id]?.trouble);
+/** The services that Harper would use before that one. */
+$: failed = inUse && saved?.enabled ? order.slice(0, order.indexOf(inUse)) : [];
 $: names = leaving.map((entry) => entry.name).join($uiLanguage === 'zh' ? '、' : ', ');
 $: gap = $uiLanguage === 'zh' ? '' : ' ';
 $: levelNames = {
@@ -51,8 +65,47 @@ $: levelNames = {
 	xhigh: $t('thinking extra high'),
 	max: $t('thinking max'),
 } as Record<string, string>;
+$: troubleNames = {
+	offline: $t('Cannot connect'),
+	timeout: $t('Too slow'),
+	credentials: $t('Key does not work'),
+	'not-found': $t('Does not have this model'),
+	balance: $t('No credit left'),
+	'rate-limit': $t('At its usage limit'),
+	paused: $t('At its usage limit'),
+	permission: $t('Refused the request'),
+	request: $t('Refused the request'),
+	response: $t('Unreadable answers'),
+	server: $t('Has an error'),
+	elsewhere: $t('Runs in another place'),
+} as Record<AiTrouble, string>;
 
-onMount(load);
+onMount(() => {
+	void load();
+	const subscription = listen('ai-services-reported', loadStates);
+	void subscription.then(loadStates, loadStates);
+	const timer = setInterval(() => {
+		now = Date.now();
+	}, 30_000);
+	return () => {
+		clearInterval(timer);
+		void subscription.then(
+			(unlisten) => unlisten(),
+			() => {},
+		);
+	};
+});
+
+async function loadStates() {
+	const reported = await Client.getAiServiceStates();
+	for (const { id, answered_at } of reported) {
+		// It works again since that test.
+		const test = tests[id];
+		if (answered_at && test && !test.passed && answered_at > test.at) tests[id] = null;
+	}
+	states = Object.fromEntries(reported.map((state) => [state.id, state]));
+	now = Date.now();
+}
 
 async function load() {
 	await lastWrite;
@@ -230,16 +283,55 @@ function drop() {
 	if (target) void saveServices((services) => moved(services, id, target));
 }
 
+function modelNotSaved({ id, name }: AiServiceEntry, model: string) {
+	if (!saved?.services.some((entry) => entry.id === id)) return;
+	error = $t(
+		'The model of {name} is still the old one. You closed its settings before Harper knew where {model} runs. Choose it again.',
+		{ name, model },
+	);
+}
+
+const isClosed = (entry: AiServiceEntry) =>
+	isLocal(entry) && states[entry.id]?.trouble?.failure === 'offline';
+
+function problem(entry: AiServiceEntry) {
+	const failure = states[entry.id]?.trouble?.failure;
+	if (!failure) return '';
+	return isClosed(entry) ? $t('Not running') : troubleNames[failure];
+}
+
+/** The time of day, with the date if it was not today. */
+function clock(at: number, now: number) {
+	const date = new Date(at);
+	const today = date.toDateString() === new Date(now).toDateString();
+	return date.toLocaleString($uiLanguage, {
+		...(today ? {} : { month: 'numeric', day: 'numeric' }),
+		hour: '2-digit',
+		minute: '2-digit',
+		hourCycle: 'h23',
+	});
+}
+
+function ago(at: number, now: number) {
+	const minutes = Math.floor((now - at) / 60_000);
+	if (minutes < 1) return $t('just now');
+	return minutes < 60 ? $t('{minutes} min ago', { minutes }) : clock(at, now);
+}
+
 function status(
 	entry: AiServiceEntry,
 	hasKey: boolean | undefined,
-	tested: boolean | null | undefined,
+	tested: boolean | undefined,
+	state: AiServiceState | undefined,
+	now: number,
 ): [string, string] {
 	if (!isLocal(entry) && hasKey === false)
 		return entry.enabled ? [$t('No key'), 'bad'] : [$t('Add a key first'), ''];
 	if (!entry.model) return [$t('Choose a model'), ''];
+	if (state?.trouble) return [`${problem(entry)} · ${clock(state.trouble.at, now)}`, 'bad'];
 	if (tested === false) return [$t('Test failed'), 'bad'];
-	if (!entry.enabled) return [$t('Off'), ''];
+	if (!entry.enabled) return [$t('Turned off'), ''];
+	if (state?.answered_at) return [`${$t('Last answer')} · ${ago(state.answered_at, now)}`, 'ok'];
 	if (tested) return [$t('Test passed'), 'ok'];
 	return hasKey ? [$t('Key saved'), 'ok'] : [$t('On'), 'ok'];
 }
@@ -271,18 +363,32 @@ function summary(entry: AiServiceEntry) {
 		</SettingRow>
 		<div class="divider"></div>
 
-		<p class="info" role="status">
-			{#if !saved.enabled}
-				{$t('AI checking is off. Harper sends nothing.')}
-			{:else if !order.length}
-				{$t('No service is on. Harper uses only its own rules.')}
-			{:else if !leaving.length}
-				<b>{$t('Only local services. Harper never changes to the cloud.')}</b><br />
-				{$t('If none of them works, Harper uses only its own rules.')}
-			{:else}
-				{#if order.length > 1}{$t('Order now:')}{gap}<b>{order.map((entry) => entry.name).join(' → ')}</b>{$uiLanguage === 'zh' ? '。' : '. '}{$t('Harper uses the next one only if the one before fails.')}{gap}{/if}<b>{order.length > leaving.length ? $t('Sentences may leave this Mac and go to {names}.', { names }) : $t('Sentences leave this Mac and go to {names}.', { names })}</b>
+		<div class="info" class:amber={failed.length}>
+			<p role="status">
+				{#if !saved.enabled}
+					{$t('AI checking is off. Harper sends nothing.')}
+				{:else if !order.length}
+					{$t('No service is on. Harper uses only its own rules.')}
+				{:else if inUse && failed.length}
+					<b>{failed.map((entry) => $t('“{name}”: {problem}', { name: entry.name, problem: problem(entry) })).join($uiLanguage === 'zh' ? '，' : '; ')}{$uiLanguage === 'zh' ? '，' : '. '}{$t('Harper now uses {name}.', { name: inUse.name })}</b><br />
+					{#if !inUse.local && leaving.length === 1}
+						{$t('Sentences go to {name} and may cost money.', { name: inUse.name })}{gap}
+					{:else if leaving.length}
+						{$t('Sentences may leave this Mac and go to {names}.', { names })}{gap}
+					{/if}{failed.length === 1 && isClosed(failed[0])
+						? $t('When it is open, Harper changes back by itself.')
+						: $t('When this is solved, Harper changes back by itself.')}
+				{:else if !leaving.length}
+					<b>{$t('Only local services. Harper never changes to the cloud.')}</b><br />
+					{$t('If none of them works, Harper uses only its own rules.')}
+				{:else}
+					{#if order.length > 1}{$t('Order now:')}{gap}<b>{order.map((entry) => entry.name).join(' → ')}</b>{$uiLanguage === 'zh' ? '。' : '. '}{$t('Harper uses the next one only if the one before fails.')}{gap}{/if}<b>{order.length > leaving.length ? $t('Sentences may leave this Mac and go to {names}.', { names }) : $t('Sentences leave this Mac and go to {names}.', { names })}</b>
+				{/if}
+			</p>
+			{#if failed.length}
+				<Button unstyled class="button" on:click={() => Client.retryAiServices()}>{$t('Try now')}</Button>
 			{/if}
-		</p>
+		</div>
 
 		{#each groups as group (group.local)}
 			{#if group.entries.length}
@@ -302,7 +408,7 @@ function summary(entry: AiServiceEntry) {
 				</div>
 				<ul>
 					{#each group.entries as entry, index (entry.id)}
-						{@const [state, color] = status(entry, keys[entry.id], tests[entry.id])}
+						{@const [state, color] = status(entry, keys[entry.id], tests[entry.id]?.passed, saved.enabled && entry.enabled ? states[entry.id] : undefined, now)}
 						<li data-service={entry.id} class:dragged={entry.id === dragged}>
 							<div class="row">
 								<!-- The buttons in the details do the same with the keyboard. -->
@@ -346,8 +452,9 @@ function summary(entry: AiServiceEntry) {
 									save={(change) => changeEntry(entry.id, change)}
 									{saveKey}
 									{deleteKey}
+									{modelNotSaved}
 									on:key={(event) => setKey(entry, event.detail)}
-									on:tested={(event) => (tests[entry.id] = event.detail)}
+									on:tested={(event) => (tests[entry.id] = event.detail === null ? null : { passed: event.detail, at: Date.now() })}
 									on:move={(event) => saveServices((services) => moved(services, entry.id, group.entries[index + event.detail].id))}
 									on:remove={() => remove(entry)}
 								/>
@@ -378,11 +485,22 @@ function summary(entry: AiServiceEntry) {
 		margin: 18px 0;
 	}
 	.info {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 12px;
 		padding: 10px 13px;
 		border-radius: 7px;
 		background: #edf3fe;
 		color: var(--settings-ink-2);
 		line-height: 1.6;
+	}
+	.info p {
+		color: inherit;
+	}
+	.info.amber {
+		background: #fdf1df;
+		color: #6b3d0a;
 	}
 	.head {
 		display: flex;

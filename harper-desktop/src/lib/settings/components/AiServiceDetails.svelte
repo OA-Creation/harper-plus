@@ -25,6 +25,8 @@ export let save: (change: Partial<AiServiceEntry>) => Promise<boolean>;
 /** Both give whether they worked, and show an error themselves. */
 export let saveKey: (key: string, service: AiService) => Promise<boolean>;
 export let deleteKey: (service: AiService) => Promise<boolean>;
+/** Called when this closes before a chosen model could be saved. */
+export let modelNotSaved: (entry: AiServiceEntry, model: string) => void;
 
 const dispatch = createEventDispatcher<{
 	key: boolean;
@@ -55,6 +57,8 @@ let manual = false;
 let typedModel = '';
 /** The newest choice of a model. Only another choice or another address replaces it. */
 let modelQuestion = Symbol();
+/** The chosen model while Harper asks where it runs. */
+let choosing = '';
 /** The levels of the model, or `null` if nobody says what they are. */
 let levels: string[] | null = null;
 let rejectedLevel = '';
@@ -68,6 +72,8 @@ let closed = false;
 
 /** Changes with the address, key or model. An answer to an older question is dropped. */
 let question = Symbol();
+/** Changes only with the address or key, so that getting the models again does not drop the key. */
+let keyQuestion = Symbol();
 let testQuestion = Symbol();
 
 $: preset = cloudPresetOf(entry);
@@ -136,7 +142,9 @@ onMount(() => {
 	return () => {
 		clearInterval(timer);
 		closed = true;
+		if (choosing) modelNotSaved(entry, choosing);
 		question = Symbol();
+		keyQuestion = Symbol();
 		modelQuestion = Symbol();
 		placeQuestion = Symbol();
 		testQuestion = Symbol();
@@ -149,18 +157,20 @@ async function start() {
 	replacing = false;
 	manual = false;
 	const asked = reset();
+	const askedKey = Symbol();
+	keyQuestion = askedKey;
 	hasKey = undefined;
 	if (!entry.service_address) return;
 	try {
 		const configured = await Client.getAiKeyConfigured(entry);
-		if (question !== asked) return;
+		if (keyQuestion !== askedKey) return;
 		hasKey = configured;
 		dispatch('key', configured);
 	} catch {
-		if (question !== asked) return;
+		if (keyQuestion !== askedKey) return;
 		error = $t('Harper could not read the keys in its keychain item.');
 	}
-	if (hasKey || isLocal(entry)) await fetchModels();
+	if (question === asked && (hasKey || isLocal(entry))) await fetchModels();
 }
 
 /** Forgets what was known about the service. */
@@ -213,6 +223,7 @@ async function changeService(next: Partial<AiService>) {
 	error = '';
 	const asked = reset();
 	modelQuestion = Symbol();
+	choosing = '';
 	placeQuestion = Symbol();
 	typedModel = '';
 	if (service.service_address) {
@@ -234,11 +245,12 @@ async function changeService(next: Partial<AiService>) {
 		// Nobody knows yet where the new server runs its models.
 		Object.assign(changed, { model: '', level: undefined, enabled: false, runs_elsewhere: false });
 	}
-	const saved = await change(changed);
+	// An answer about the key of the old address must not count for the new one.
+	keyQuestion = Symbol();
+	await change(changed);
 	if (question !== asked) return;
 	pending = null;
-	if (saved) await start();
-	else await fetchModels();
+	await start();
 }
 
 async function fetchModels() {
@@ -275,6 +287,7 @@ async function chooseModel(id: string) {
 	rejectedLevel = '';
 	const asked = Symbol();
 	modelQuestion = asked;
+	choosing = next;
 	placeProblem = '';
 	let known: string[] | null;
 	let elsewhere: boolean;
@@ -285,10 +298,13 @@ async function chooseModel(id: string) {
 			isLocal(entry) && Client.aiRunsElsewhere(entry, next),
 		]);
 	} catch (reason) {
-		if (modelQuestion === asked) placeProblem = failureTexts[reason as AiFailure];
+		if (modelQuestion !== asked) return;
+		choosing = '';
+		placeProblem = failureTexts[reason as AiFailure];
 		return;
 	}
 	if (modelQuestion !== asked) return;
+	choosing = '';
 	let chosen = next === model || known?.includes(level) ? entry.level : undefined;
 	if (next !== model && !chosen && entry.local && !elsewhere && (known?.includes('none') ?? true))
 		chosen = 'none';

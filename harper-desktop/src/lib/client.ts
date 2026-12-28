@@ -124,6 +124,22 @@ export type AiFailure =
 	| 'response'
 	| 'server';
 
+/** What the last checks showed about a service that is on. Times are in milliseconds since 1970. */
+export interface AiServiceState {
+	id: string;
+	/** Why Harper uses another service for now. */
+	trouble: { failure: AiTrouble; at: number } | null;
+	/** Only for the service that gave the last answer. */
+	answered_at: number | null;
+}
+
+export type AiTrouble =
+	| Exclude<AiFailure, 'address'>
+	| 'not-found'
+	| 'balance'
+	| 'paused'
+	| 'elsewhere';
+
 const serviceArgs = (service: AiService) => ({
 	provider: service.provider,
 	serviceAddress: service.service_address,
@@ -355,6 +371,15 @@ export class Client {
 	/** Returns the list as it was saved, with local services first. */
 	static async setAiServices(value: AiServices): Promise<AiServices> {
 		return await invoke<AiServices>('set_ai_services', { ...value });
+	}
+
+	static async getAiServiceStates(): Promise<AiServiceState[]> {
+		return await invoke<AiServiceState[]>('get_ai_service_states');
+	}
+
+	/** Ends the pause of every service that failed. */
+	static async retryAiServices(): Promise<void> {
+		await invoke('retry_ai_services');
 	}
 
 	/** Asks the usual ports of this computer for their models. Sends no text and no key. */

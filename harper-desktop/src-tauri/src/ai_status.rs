@@ -4,10 +4,11 @@
 use harper_ai_client::Failure;
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::Mutex as StdMutex,
+    sync::{Arc, Mutex as StdMutex},
     time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Mutex;
 
 use crate::config::{AiServiceEntry, Config};
 use crate::llm_worker::lock;
@@ -46,11 +47,28 @@ impl AiStatus {
     pub fn report(app: &AppHandle, states: Option<Vec<AiServiceState>>) {
         *lock(&app.state::<Self>().0) = states;
         crate::tray::refresh_tray_menu(app);
+        let _ = app.emit("ai-services-reported", ());
     }
 
     pub fn menu_lines(&self, config: &Config) -> Vec<String> {
         menu_lines(config, lock(&self.0).as_deref())
     }
+}
+
+/// The last report, empty while the highlighter does not run. Not `async`, so that the answers
+/// arrive in the order of the calls.
+#[tauri::command]
+pub fn get_ai_service_states(status: State<'_, AiStatus>) -> Vec<AiServiceState> {
+    lock(&status.0).clone().unwrap_or_default()
+}
+
+/// Lets the highlighter try every service again, as after a change of a key.
+#[tauri::command]
+pub async fn retry_ai_services(config: State<'_, Arc<Mutex<Config>>>) -> Result<(), String> {
+    config.lock().await.ai_key_changes += 1;
+    #[cfg(target_os = "macos")]
+    crate::mac_broker::notifications::post_settings_changed();
+    Ok(())
 }
 
 /// The service in use and what is wrong with those before it. Empty with fewer than two services,

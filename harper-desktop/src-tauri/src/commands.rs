@@ -3,6 +3,7 @@
 
 use crate::ai_model_commands::*;
 use crate::ai_service_commands::*;
+use crate::ai_status::*;
 use crate::config::{AiChoice, AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
@@ -59,6 +60,8 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         set_ai_settings,
         get_ai_services,
         set_ai_services,
+        get_ai_service_states,
+        retry_ai_services,
         find_local_ai_services,
         ai_runs_elsewhere,
         get_ai_choice,
