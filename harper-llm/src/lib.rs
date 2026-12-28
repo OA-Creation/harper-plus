@@ -15,3 +15,5 @@ pub use checker::{
     sentences,
 };
 pub mod fix_all;
+pub mod rewrite;
+pub use rewrite::{Rewrite, RewriteOutcome, Rewriter};

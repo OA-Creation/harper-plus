@@ -18,7 +18,7 @@
 
 use harper_core::Dialect;
 
-fn dialect_name(dialect: Dialect) -> &'static str {
+pub fn dialect_name(dialect: Dialect) -> &'static str {
     match dialect {
         Dialect::American => "American",
         Dialect::British => "British",

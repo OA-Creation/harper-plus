@@ -33,12 +33,25 @@ pub enum Rejection {
     HarperStyle,
     /// The fix changes too many words.
     EditRatio,
+    /// The rewritten sentence is much longer or shorter than the original.
+    Length,
 }
 
 static NEGATION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:not|no|never|none|nobody|nothing|nowhere|neither|nor|cannot)\b|n['’]t\b")
         .unwrap()
 });
+// Words that can say "not" in a rewritten sentence ("cannot do it" -> "is unable to do it"), and
+// every English contraction with "not" written without its apostrophe, which a rewrite corrects.
+static SOFT_NEGATION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b(?:(?:ai|am|are|ca|could|dare|did|do|does|had|has|have|is|may|might|must|need|ought|sha|should|used|was|were|wo|would)nt|without|unable|impossible|hardly|barely|scarcely|rarely|seldom|lack(?:s|ed|ing)?|fail(?:s|ed|ing|ure)?|refus(?:e|es|ed|ing|al)|declin(?:e|es|ed|ing)|avoid(?:s|ed|ing)?|prevent(?:s|ed|ing)?|prohibit(?:s|ed|ing)?|forbidden|unless|un(?:available|aware|likely|clear|certain|necessary|finished|happy|willing|successful)|in(?:correct|complete|valid|sufficient))\b",
+    )
+    .unwrap()
+});
+// Chinese words, with the Chinese punctuation between them.
+static CHINESE_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\p{Han}+(?:[，。、；：？！“”‘’（）《》…]+\p{Han}+)*").unwrap());
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+(?:[.,:/]\d+)*").unwrap());
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""[^"\n]*"|“[^”\n]*”"#).unwrap());
 // Markup characters that a grammar fix never needs to add or remove.
@@ -105,6 +118,29 @@ pub fn guard_fix(
     }
 
     None
+}
+
+/// Checks another way to say a whole sentence. It may change most words, but not what can be
+/// recognized as a part of the meaning.
+pub fn guard_rewrite(original: &str, rewrite: &str) -> Option<Rejection> {
+    let negations = |text: &str| all(&NEGATION, text).len() + all(&SOFT_NEGATION, text).len();
+    if negations(original) != negations(rewrite) {
+        return Some(Rejection::Negation);
+    }
+    if all(&NUMBER, original) != all(&NUMBER, rewrite) {
+        return Some(Rejection::Numbers);
+    }
+    if all(&CHINESE_PART, original) != all(&CHINESE_PART, rewrite) {
+        return Some(Rejection::Chinese);
+    }
+    if all(&QUOTED, original) != all(&QUOTED, rewrite) {
+        return Some(Rejection::Quotes);
+    }
+    if all(&MARKDOWN, original) != all(&MARKDOWN, rewrite) {
+        return Some(Rejection::Markdown);
+    }
+    let (before, after) = (count_words(original), count_words(rewrite));
+    (after > before * 2 + 6 || after * 4 < before).then_some(Rejection::Length)
 }
 
 /// True when the model's reason says that nothing was wrong ("No changes needed."),
