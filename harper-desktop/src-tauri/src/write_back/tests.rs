@@ -2,7 +2,9 @@ use super::chromium::{apply_native_edits, apply_native_suggestion};
 use super::discord::discord_range;
 use super::pending::{next_write, poll_write, schedule_write};
 use super::replace::{replace_edit, replace_edits};
+use super::selection::cursor_offset;
 use super::{CFRange, Editor, TextResult};
+use crate::read_gate::ReadGate;
 use harper_core::{Span, linting::Suggestion};
 use harper_llm::fix_all::{TextEdit, apply_edit};
 use std::cell::{RefCell, RefMut};
@@ -702,4 +704,27 @@ fn a_caret_that_cannot_return_is_not_a_failed_write() {
         assert!(next_write().is_none());
         assert!(!app.0.borrow().ops[calls..].contains(&Op::Select));
     }
+}
+
+#[test]
+fn the_cursor_is_used_only_when_the_editor_confirms_the_text_before_it() {
+    let text = "hi\n😃\nteh cat";
+    let offset = |end: usize, hides_newlines, allowed: bool| {
+        let app = Fake::with(text, |app| {
+            app.selection = (end, end);
+            app.hides_newlines = hides_newlines;
+        });
+        let allowed = || allowed;
+        cursor_offset(&app, text, &ReadGate::new(&allowed, &|| 0))
+    };
+    for (end, expected) in [(0, Some(0)), (3, Some(3)), (5, Some(4)), (13, Some(12))] {
+        assert_eq!(offset(end, false, true), expected, "{end}");
+    }
+    assert_eq!(offset(4, false, true), None, "inside the emoji");
+    assert_eq!(offset(2, false, true), Some(2), "at the end of a line");
+    assert_eq!(offset(1, true, true), Some(1));
+    for end in [2, 4, 11] {
+        assert_eq!(offset(end, true, true), None, "a hidden break: {end}");
+    }
+    assert_eq!(offset(3, false, false), None);
 }

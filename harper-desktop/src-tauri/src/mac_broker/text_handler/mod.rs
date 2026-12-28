@@ -4,7 +4,7 @@ mod native;
 mod router;
 mod write_guard;
 pub use crate::write_back::pending::{next_write, poll_write, schedule_write};
-pub use crate::write_back::selection::utf16_range;
+pub use crate::write_back::selection::{char_on_cursor_line, cursor_offset, utf16_range};
 pub use write_guard::{WriteGuard, shortcut_key_count};
 
 use crate::write_back::TextResult;

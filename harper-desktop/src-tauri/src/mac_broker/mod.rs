@@ -34,7 +34,9 @@ use std::rc::Rc;
 use std::time::Duration;
 use std::{collections::HashMap, error::Error as StdError, sync::Mutex, time::Instant};
 
-use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker};
+use crate::os_broker::{
+    AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker, TextCursor,
+};
 use crate::read_gate::ReadGate;
 use crate::rect::ActionableLint;
 
@@ -57,6 +59,8 @@ use self::window_stability::{
 /// Must match `identifier` in `tauri.conf.json`.
 const BUNDLE_ID: &str = "com.klaragraff.harper";
 
+type WantsCursor = Rc<dyn Fn(&str) -> bool>;
+
 /// macOS implementation of the OS data the highlighter needs.
 ///
 /// `MacBroker` owns focus memory because clicking the overlay can make the highlighter process the
@@ -75,6 +79,8 @@ pub struct MacBroker {
     accessibility_activation: Option<AccessibilityActivationState>,
     screenshot_poll: ScreenshotPoll,
     input_policy: Option<SendWrapper<Rc<dyn Fn() -> bool>>>,
+    wants_cursor: Option<SendWrapper<WantsCursor>>,
+    text_cursor: Option<TextCursor>,
 }
 
 impl MacBroker {
@@ -86,6 +92,8 @@ impl MacBroker {
             last_editor: None,
             focus_changed: None,
             input_policy: None,
+            wants_cursor: None,
+            text_cursor: None,
             is_integration_enabled: Box::new(is_integration_enabled),
             application_icon_cache: Mutex::new(HashMap::new()),
             text_handler: Default::default(),
@@ -98,6 +106,13 @@ impl MacBroker {
     /// The highlighter runs this callback on the same thread as its config snapshot and TIS.
     pub fn with_input_policy(mut self, policy: impl Fn() -> bool + 'static) -> Self {
         self.input_policy = Some(SendWrapper::new(Rc::new(policy)));
+        self
+    }
+
+    /// Decides for which apps the text cursor is looked up too.
+    #[expect(dead_code, reason = "the strip is not connected yet")]
+    pub fn with_text_cursor(mut self, wanted: impl Fn(&str) -> bool + 'static) -> Self {
+        self.wants_cursor = Some(SendWrapper::new(Rc::new(wanted)));
         self
     }
 
@@ -346,6 +361,7 @@ impl OsBroker for MacBroker {
     }
 
     fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>> {
+        self.text_cursor = None;
         let input_policy = self
             .input_policy
             .as_ref()
@@ -413,6 +429,13 @@ impl OsBroker for MacBroker {
             return Some(Vec::new());
         };
 
+        let wants_cursor = self
+            .wants_cursor
+            .as_ref()
+            .filter(|wanted| wanted.valid())
+            .map(|wanted| Rc::clone(wanted));
+        let wants_cursor =
+            |app_id: &str| wants_cursor.as_ref().is_some_and(|wanted| wanted(app_id));
         let mut changed_editor = |element: &AXUIElement| {
             if self.last_editor.as_deref() == Some(element) {
                 return false;
@@ -430,15 +453,34 @@ impl OsBroker for MacBroker {
             &focused,
             lint_text,
             pid,
-            bundle_identifier.into(),
+            bundle_identifier.as_str().into(),
             self.text_handler.clone(),
             &mut changed_editor,
             &gate,
+            &wants_cursor,
         );
 
         TreeWalker::new().walk(&focused, &collector);
 
+        // The window must not have changed since the read began.
+        if let Some(cursor) = collector.take_cursor()
+            && let Some(window) = &self.window_movement
+            && frontmost_window_frame_for_pid(pid)
+                .is_some_and(|frame| !window_frame_changed(window.frame, frame))
+        {
+            self.text_cursor = Some(TextCursor {
+                app_id: bundle_identifier,
+                text: cursor.text,
+                offset: cursor.offset,
+                line: cursor.line,
+                window: window.frame,
+            });
+        }
         collector.unwrap_rects()
+    }
+
+    fn take_text_cursor(&mut self) -> Option<TextCursor> {
+        self.text_cursor.take()
     }
 
     fn cursor_position(&self) -> Option<egui::Pos2> {

@@ -2,11 +2,25 @@ use harper_core::linting::Lint;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-use crate::rect::ActionableLint;
+use crate::rect::{ActionableLint, Rect};
 
 /// Lints the text of an editor. The arguments are the app identifier and the text.
 pub type LintCallback<'a> = dyn FnMut(&str, &str) -> BTreeMap<String, Vec<Lint>> + 'a;
 pub type LintText = Box<LintCallback<'static>>;
+
+/// The text cursor in the editor that was just read. The frames are in screen coordinates and
+/// belong to that read alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextCursor {
+    pub app_id: String,
+    pub text: String,
+    /// In characters.
+    pub offset: usize,
+    /// A character on the line of the cursor.
+    pub line: Rect,
+    /// The window of the app.
+    pub window: Rect,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum AccessibilityPermissionStatus {
@@ -37,6 +51,12 @@ pub trait OsBroker {
     ///
     /// `None` means the accessibility read failed and the last successful result should be retained.
     fn get_boxes(&mut self, lint_text: &mut LintCallback<'_>) -> Option<Vec<ActionableLint>>;
+
+    /// Takes the text cursor found by the last [`Self::get_boxes`]. `None` when it was not wanted,
+    /// or when any part of it is not known for sure.
+    fn take_text_cursor(&mut self) -> Option<TextCursor> {
+        None
+    }
 
     /// Grab the position of the user's cursor on the screen.
     fn cursor_position(&self) -> Option<egui::Pos2>;

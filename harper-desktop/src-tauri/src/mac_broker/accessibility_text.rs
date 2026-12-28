@@ -1,4 +1,6 @@
-use super::text_handler::{TextHandler, TextTarget, utf16_range};
+use super::text_handler::{
+    TextHandler, TextTarget, char_on_cursor_line, cursor_offset, utf16_range,
+};
 use accessibility::ui_element::AXUIElement;
 use accessibility::{
     Error, TreeVisitor, TreeWalker, TreeWalkerFlow,
@@ -148,6 +150,17 @@ pub struct RectCollector<'a> {
     read_failed: Cell<bool>,
     lint_text: RefCell<&'a mut LintCallback<'a>>,
     gate: &'a ReadGate<'a>,
+    wants_cursor: &'a dyn Fn(&str) -> bool,
+    cursor: RefCell<Option<CursorLine>>,
+}
+
+/// The text cursor of the editor that was read.
+pub struct CursorLine {
+    pub text: String,
+    /// In characters.
+    pub offset: usize,
+    /// A character on the line of the cursor.
+    pub line: Rect,
 }
 
 impl TreeVisitor for RectCollector<'_> {
@@ -238,6 +251,11 @@ impl TreeVisitor for RectCollector<'_> {
             }
         }
 
+        if (self.wants_cursor)(&self.bundle_id) {
+            let cursor = self.cursor_line(&target, string, &static_texts);
+            *self.cursor.borrow_mut() = cursor;
+        }
+
         // Chromium can focus a wrapper. Lint its first readable editor
         // only. Static text runs are still traversed for range geometry.
         TreeWalkerFlow::Exit
@@ -246,6 +264,7 @@ impl TreeVisitor for RectCollector<'_> {
 }
 
 impl<'a> RectCollector<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         focused: &'a AXUIElement,
         lint_text: &'a mut LintCallback,
@@ -254,6 +273,7 @@ impl<'a> RectCollector<'a> {
         handler: Arc<dyn TextHandler>,
         changed_editor: &'a mut dyn FnMut(&AXUIElement) -> bool,
         gate: &'a ReadGate<'a>,
+        wants_cursor: &'a dyn Fn(&str) -> bool,
     ) -> Self {
         Self {
             focused,
@@ -266,7 +286,33 @@ impl<'a> RectCollector<'a> {
             read_failed: Cell::new(false),
             lint_text: RefCell::new(lint_text),
             gate,
+            wants_cursor,
+            cursor: RefCell::new(None),
         }
+    }
+
+    fn cursor_line(
+        &self,
+        target: &TextTarget,
+        text: String,
+        static_texts: &OnceCell<StaticTexts>,
+    ) -> Option<CursorLine> {
+        let offset = cursor_offset(target, &text, self.gate)?;
+        let line = element_rect_for_text_range_with_fallback(
+            &target.element,
+            &text,
+            char_on_cursor_line(&text, offset)?,
+            1,
+            self.gate,
+            static_texts,
+        )?;
+        Some(CursorLine { text, offset, line })
+    }
+
+    /// The cursor, unless the gate closed during the read.
+    pub fn take_cursor(&self) -> Option<CursorLine> {
+        let cursor = self.cursor.take();
+        self.gate.is_open().then_some(cursor)?
     }
 
     pub fn unwrap_rects(self) -> Option<Vec<ActionableLint>> {
