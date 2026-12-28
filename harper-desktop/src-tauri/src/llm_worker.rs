@@ -612,17 +612,12 @@ fn start_check<T: LlmTransport + 'static>(
         let unanswered_before = unanswered(&lookup, failed_before);
         let _ = sender.send(Checked {
             document: document.clone(),
-            lints: lookup.lints,
             pending: if failed_before {
                 Vec::new()
             } else {
-                lookup
-                    .missing
-                    .iter()
-                    .chain(&lookup.unfinished)
-                    .cloned()
-                    .collect()
+                without_answer(&lookup)
             },
+            lints: lookup.lints,
             interrupted: false,
             unanswered: unanswered_before,
             failed: failed_before && (!lookup.missing.is_empty() || lookup.unfinished.is_some()),
@@ -634,7 +629,20 @@ fn start_check<T: LlmTransport + 'static>(
 
         checker.transport_mut().permission = Some(permission.clone());
         // Sentences answered before a failure are cached, so look them up either way.
-        let result = while_permitted(&*permission, checker.check_missing(lookup.missing)).await;
+        let show_answers = |checker: &mut LlmChecker<_>| {
+            let lookup = checker.lookup(&document);
+            let _ = sender.send(Checked {
+                document: document.clone(),
+                pending: without_answer(&lookup),
+                lints: lookup.lints,
+                interrupted: false,
+                failed: false,
+                unfinished: None,
+                unanswered: Vec::new(),
+            });
+        };
+        let requests = checker.check_missing_with(lookup.missing, show_answers);
+        let result = while_permitted(&*permission, requests).await;
         let result = match result {
             Some(Err(error))
                 if error.is::<NotConfirmed>() || is_failure(&error, Failure::Paused) =>
@@ -662,14 +670,8 @@ fn start_check<T: LlmTransport + 'static>(
         let unanswered = unanswered(&lookup, failed);
         let _ = sender.send(Checked {
             document,
-            lints: lookup.lints,
             pending: if interrupted {
-                lookup
-                    .missing
-                    .iter()
-                    .chain(&lookup.unfinished)
-                    .cloned()
-                    .collect()
+                without_answer(&lookup)
             } else {
                 lookup
                     .unfinished
@@ -678,6 +680,7 @@ fn start_check<T: LlmTransport + 'static>(
                     .cloned()
                     .collect()
             },
+            lints: lookup.lints,
             interrupted,
             unanswered,
             failed,
@@ -691,9 +694,17 @@ fn start_check<T: LlmTransport + 'static>(
     }
 }
 
-fn unanswered(lookup: &Lookup, failed: bool) -> Vec<String> {
+fn without_answer(lookup: &Lookup) -> Vec<String> {
     let sentences = lookup.missing.iter().chain(&lookup.unfinished);
-    sentences.filter(|_| failed).cloned().collect()
+    sentences.cloned().collect()
+}
+
+fn unanswered(lookup: &Lookup, failed: bool) -> Vec<String> {
+    if failed {
+        without_answer(lookup)
+    } else {
+        Vec::new()
+    }
 }
 
 /// Runs `requests` until the permission ends, which gives `None`.
