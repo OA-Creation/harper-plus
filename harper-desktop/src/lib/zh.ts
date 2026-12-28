@@ -456,4 +456,16 @@ export const zh: Record<string, string> = {
 		'{name} 运行不了这个模型，可能是这台 Mac 的内存不够。请换一个小一点的模型。',
 	'You can also enter a name.': '也可以自己填名字。',
 	'Enter a correct address first': '先填正确的地址',
+	'thinking off': '推理关闭',
+	'Model runs on': '模型在哪',
+	'Another place': '别的地方',
+	'If this address passes sentences on to another computer, choose “Another place”. The service then moves to the group below.':
+		'如果这个地址会把句子转给别的电脑，请选“别的地方”。它会移到下面一组。',
+	'{name} says that this model runs in another place.': '{name} 表示这个模型在别的地方运行。',
+	'Move up': '上移',
+	'Move down': '下移',
+	'Delete this service': '删除这个服务',
+	'Delete it': '确定删除',
+	'Delete it and its key': '确定删除，密钥也会删掉',
+	'A local model answers sooner with thinking off.': '关闭推理，本地模型回答更快。',
 };
