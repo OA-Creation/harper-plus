@@ -295,6 +295,7 @@ fn lint_kind(kind: &str) -> LintKind {
         "word" => LintKind::WordChoice,
         "punctuation" => LintKind::Punctuation,
         "clarity" => LintKind::Readability,
+        "redundancy" => LintKind::Redundancy,
         _ => LintKind::Grammar,
     }
 }
