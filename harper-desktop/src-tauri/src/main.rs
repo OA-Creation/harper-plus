@@ -644,10 +644,12 @@ pub fn run_highlighter(has_parent: bool) {
             return false;
         }
 
-        match fetch_highlighter_config(
+        // Not in the `match`: it would keep the client locked for the report below.
+        let fetched = fetch_highlighter_config(
             &mut refresh_client.lock().expect("IPC client lock poisoned"),
             &refresh_runtime,
-        ) {
+        );
+        match fetched {
             Ok(config) => {
                 let states = refresh_llm_worker
                     .borrow()
