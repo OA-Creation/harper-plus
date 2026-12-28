@@ -395,8 +395,11 @@ impl RenderState {
         }
 
         if let Some(index) = self.highlighted_lint
-            && let Some(plan) = &self.fix_all
-            && let Some(positioned_lint) = self.lints().get(index)
+            && let Some(plan) = &mut self.fix_all
+            && let Some(positioned_lint) = self
+                .last_lints
+                .as_deref()
+                .and_then(|lints| lints.get(index))
         {
             if popup_window(screen_rects, &positioned_lint.rect) == Some(window) {
                 let (action, rendered) = render_fix_all_card(

@@ -322,26 +322,52 @@ fn fix_all_previews_mixed_text_and_writes_it_only_after_a_later_apply() {
     let (mut overlay, written) = fixable(ready);
 
     overlay.click("See all 2 places");
-    assert!(overlay.shows("Fix all: 2 changes"));
+    assert!(overlay.shows("2 changes"));
     assert!(overlay.shows("你好 👩‍💻 tehthe dog runzruns."));
-    assert!(overlay.shows(&format!("“runz” → “runs”: {REASON}")));
+    assert!(overlay.shows("runz → runs"));
+    assert!(overlay.shows(REASON));
     let chinese = rule_chinese("SpellCheck").unwrap();
-    assert!(overlay.shows(&format!("“teh” → “the”: {REASON}\n{chinese}")));
+    assert!(overlay.shows("teh → the"));
+    assert!(overlay.shows(&format!("{REASON}\n{chinese}")));
 
     // Keep the preview new, however slow this test runs.
     overlay.state.fix_all_opened.0 = Instant::now() + Duration::from_secs(60);
-    overlay.click("Apply");
+    overlay.click("Make all 2 changes");
     assert!(written.borrow().is_empty());
-    assert!(overlay.shows("Apply"));
+    assert!(overlay.shows("Make all 2 changes"));
 
     overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
-    overlay.click("Apply");
+    overlay.click("Make all 2 changes");
     let fixed = written.borrow().iter().rev().fold(TEXT.to_owned(), |t, e| {
         harper_llm::fix_all::apply_edit(&t, e)
     });
     assert_eq!(fixed, "你好 👩‍💻 the dog runs.");
-    assert!(!overlay.shows("Apply"));
+    assert!(!overlay.shows("Make all 2 changes"));
     assert!(overlay.state.popup_layout().is_none());
+}
+
+#[test]
+fn fix_all_writes_only_the_ticked_changes() {
+    let (mut overlay, written) = fixable(ready);
+    overlay.click("See all 2 places");
+
+    overlay.click("Select none");
+    assert!(
+        !overlay
+            .texts()
+            .iter()
+            .any(|(text, _)| text.starts_with("Make"))
+    );
+    overlay.click("Select all");
+    // A click on the reason counts too.
+    overlay.click(REASON);
+    assert!(overlay.shows("你好 👩‍💻 tehthe dog runz."));
+
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    overlay.click("Make 1 of 2 changes");
+    let written = written.borrow();
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].text, "the");
 }
 
 #[test]
@@ -381,7 +407,7 @@ fn a_short_fix_all_card_fits_above_the_text_on_a_low_screen() {
     let mut card = egui::Rect::NOTHING;
     for _ in 0..4 {
         let _ = context.run_ui(egui::RawInput::default(), |ui| {
-            card = render_fix_all_card(ui, &anchor, viewport, &FixAllPlan::Wait, 1).1;
+            card = render_fix_all_card(ui, &anchor, viewport, &mut FixAllPlan::Wait, 1).1;
         });
     }
     let gap = 335.0 - card.bottom();
@@ -398,7 +424,12 @@ fn fix_all_waits_for_the_ai_check_without_offering_apply() {
 
     overlay.click("See all 2 places");
     assert!(overlay.shows("The AI check is still running"));
-    assert!(!overlay.shows("Apply"));
+    assert!(
+        !overlay
+            .texts()
+            .iter()
+            .any(|(text, _)| text.starts_with("Make"))
+    );
     overlay.click("Cancel");
 
     assert!(!overlay.shows("Cancel"));

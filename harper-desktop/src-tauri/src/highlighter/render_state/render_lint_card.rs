@@ -44,14 +44,14 @@ const TIP_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xf6, 0xf8, 0xfa);
 const POPUP_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xff, 0xff);
 const POPUP_BORDER: egui::Color32 = egui::Color32::from_rgb(0xd0, 0xd7, 0xde);
 const POPUP_SHADOW: egui::Color32 = egui::Color32::from_rgba_unmultiplied_const(140, 149, 159, 77);
-const DIVIDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xea, 0xee, 0xf2);
-const HOVER_BACKGROUND: egui::Color32 = egui::Color32::from_black_alpha(11);
+pub const DIVIDER_COLOR: egui::Color32 = egui::Color32::from_rgb(0xea, 0xee, 0xf2);
+pub const HOVER_BACKGROUND: egui::Color32 = egui::Color32::from_black_alpha(11);
 pub const TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x1f, 0x23, 0x28);
 pub const MUTED_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x57, 0x60, 0x6a);
 const SUBTLE_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x8b, 0x94, 0x9e);
 pub const DISMISS_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xe5, 0xe5, 0xe5);
 pub const BUTTON_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xef, 0xef, 0xef);
-const PRIMARY_COLOR: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x3b, 0x96);
+pub const PRIMARY_COLOR: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x3b, 0x96);
 const BUTTON_TEXT_COLOR: egui::Color32 = egui::Color32::from_rgb(0x00, 0x00, 0x00);
 
 /// Measured heading and wrapped body shared by tip painting and popup hit-testing.
@@ -380,6 +380,23 @@ fn paint_button(
     );
 }
 
+/// A larger button for the two choices below a list.
+pub fn dialog_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    hover: &str,
+    colors: (egui::Color32, egui::Color32),
+) -> egui::Response {
+    let width = single_line_galley(ui, text, 13.0, f32::INFINITY).size().x + 28.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 30.0), egui::Sense::click());
+    paint_button(ui, rect, &response, text, colors);
+
+    hover_text(
+        response.on_hover_cursor(egui::CursorIcon::PointingHand),
+        hover,
+    )
+}
+
 /// Draws a passive note using the same measured text and height as the popup's hit-test bounds.
 /// Tall content remains inside the list's existing scroll area without taking keyboard focus.
 fn render_tip_drawer(ui: &mut egui::Ui, tip: &TipLayout) {
@@ -683,7 +700,7 @@ fn render_kind_header(ui: &mut egui::Ui, lint_kind: LintKind, from_ai: bool) {
     );
 }
 
-fn kind_title(lint_kind: LintKind, from_ai: bool) -> String {
+pub fn kind_title(lint_kind: LintKind, from_ai: bool) -> String {
     let lint_kind = lint_kind.to_string();
     let lint_kind = tr(&lint_kind);
     if from_ai {
@@ -830,7 +847,7 @@ fn render_lint_message(
 }
 
 /// Applies tooltip styling that visually belongs with the suggestion popup instead of egui defaults.
-fn hover_text(response: egui::Response, hover_text: impl Into<String>) -> egui::Response {
+pub fn hover_text(response: egui::Response, hover_text: impl Into<String>) -> egui::Response {
     let hover_text = hover_text.into();
 
     let mut tooltip = egui::Tooltip::for_enabled(&response);
