@@ -38,7 +38,7 @@ pub fn render_fix_all_card(
 ) -> (Option<FixAllAction>, egui::Rect) {
     let size = egui::vec2(CARD_WIDTH, CARD_HEIGHT);
     let layout = popup_layout(anchor, viewport, size, egui::Vec2::ZERO, 0.0);
-    let ready = matches!(plan, FixAllPlan::Ready { edits, .. } if !edits.is_empty());
+    let ready = matches!(plan, FixAllPlan::Ready(list) if list.changes().next().is_some());
 
     // Each preview starts at the top, not where an earlier one was scrolled to.
     let card = show_card(
@@ -101,45 +101,40 @@ fn indented(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn render_plan(ui: &mut egui::Ui, plan: &FixAllPlan) {
-    let FixAllPlan::Ready {
-        sentences,
-        changes,
-        left,
-        ..
-    } = plan
-    else {
+    let FixAllPlan::Ready(list) = plan else {
         title(ui, tr("The AI check is still running"));
         note(ui, tr("Close this and try again in a moment."));
         return;
     };
 
-    match changes.len() {
+    let count = list.changes().count();
+    match count {
         0 => title(ui, tr("Nothing to fix automatically")),
         1 => title(ui, tr("Fix all: 1 change")),
-        count => title(
+        _ => title(
             ui,
             &tr_with("Fix all: {count} changes", &[("count", &count.to_string())]),
         ),
     }
-    for sentence in sentences {
+    for sentence in &list.sentences {
         ui.add_space(8.0);
-        ui.add(egui::Label::new(sentence_job(sentence)).wrap());
+        ui.add(egui::Label::new(sentence_job(&sentence.preview)).wrap());
     }
-    if !changes.is_empty() {
+    if count > 0 {
         ui.add_space(8.0);
         ui.separator();
     }
-    for change in changes {
+    for change in list.changes() {
         ui.add_space(4.0);
         note(ui, &change_text(change));
     }
-    if *left > 0 {
+    if list.left > 0 {
         ui.add_space(8.0);
         note(
             ui,
             &tr_with(
                 "Not included: {count} with no fix or more than one fix. Check them one by one.",
-                &[("count", &left.to_string())],
+                &[("count", &list.left.to_string())],
             ),
         );
     }
@@ -166,7 +161,7 @@ fn change_text(change: &PlannedChange) -> String {
     format!(
         "{} → {}: {}",
         quoted(&change.old),
-        quoted(&change.new),
+        quoted(&change.edit.text),
         change.reason.replace('`', "")
     )
 }

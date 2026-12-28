@@ -338,13 +338,13 @@ impl RenderState {
 
     /// Writes the previewed edits. The popup closes when the text changes, so they still fit.
     fn apply_fix_all(&mut self, index: usize) {
-        if let Some(FixAllPlan::Ready { edits, .. }) = self.fix_all.take()
+        if let Some(FixAllPlan::Ready(list)) = self.fix_all.take()
             && let Some(item) = self
                 .last_lints
                 .as_mut()
                 .and_then(|lints| lints.get_mut(index))
         {
-            item.apply_fixes(edits);
+            item.apply_fixes(list.selected_edits());
         }
         self.close_popup();
     }
