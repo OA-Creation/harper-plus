@@ -2,12 +2,13 @@
 //! then turn the answer into one [`Outcome`] per sentence.
 
 use std::collections::HashSet;
+use std::ops::Range;
 
 use anyhow::Result;
 use harper_core::Dialect;
 
 use crate::LlmConfig;
-use crate::diff::{Hunk, anchor_insertion, apply_hunks, to_hunks, tokenize};
+use crate::diff::{Hunk, anchor_insertion, apply_hunks, chinese, is_chinese, to_hunks, tokenize};
 use crate::fix_all::is_line_break;
 use crate::guards::{Rejection, guard_fix, says_no_error};
 use crate::mask::{Masked, mask, protected_ranges, unmask};
@@ -156,14 +157,25 @@ pub fn evaluate(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64)
 }
 
 fn evaluate_text(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64) -> Outcome {
-    let Some(fixed) = unmask(&fix.text, &masked.originals) else {
+    let Some(mut fixed) = unmask(&fix.text, &masked.originals) else {
         return Outcome::Rejected(Rejection::Placeholders);
     };
 
     // The prompt joins the lines of a sentence, so the answer has a space where the original has
     // a line break. Each break becomes one space here: the offsets stay the same.
     let one_line = original.replace(is_line_break, " ");
-    let hunks = to_hunks(&one_line, &fixed.replace(is_line_break, " "));
+    fixed = fixed.replace(is_line_break, " ");
+    let changes_chinese = chinese(original) != chinese(&fixed);
+    if changes_chinese {
+        let Some(kept) = without_chinese_edits(&one_line, to_hunks(&one_line, &fixed)) else {
+            return Outcome::Rejected(Rejection::Chinese);
+        };
+        fixed = apply_hunks(&one_line, &kept);
+    }
+    let spaced = with_original_spaces(&one_line, &fixed);
+    let changes_spaces = spaced != fixed;
+    fixed = spaced;
+    let hunks = to_hunks(&one_line, &fixed);
     if hunks.is_empty() {
         return if says_no_error(&fix.why) {
             Outcome::Correct
@@ -187,13 +199,28 @@ fn evaluate_text(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64
             new: unmask_part(&change.new, &masked.originals),
             ..change.clone()
         })
+        // A reason about the Chinese or about spaces explains none of the other edits.
+        .filter(|change| {
+            chinese(&change.old) == chinese(&change.new)
+                && !to_hunks(&change.old, &change.new).is_empty()
+        })
         .collect();
-    let fixes = explained_fixes(&one_line, hunks, &changes, &fix.kind, fix.why.trim());
+    // The reason of the sentence can be about the Chinese too, or the spaces beside it.
+    let why = if changes_chinese || changes_spaces {
+        ""
+    } else {
+        fix.why.trim()
+    };
+    let fixes = explained_fixes(&one_line, hunks, &changes, &fix.kind, why);
     if edits_protected(original, &fixes) {
         return Outcome::Rejected(Rejection::Placeholders);
     }
     if edits_line_break(original, &fixes) {
         return Outcome::Rejected(Rejection::LineBreak);
+    }
+    // Edits beside one Chinese word are joined, so look at what is really shown.
+    if chinese(&apply_fixes(original, &fixes)) != chinese(original) {
+        return Outcome::Rejected(Rejection::Chinese);
     }
 
     if fixes
@@ -206,6 +233,106 @@ fn evaluate_text(original: &str, masked: &Masked, fix: &Fix, max_edit_ratio: f64
     } else {
         Outcome::Fixed(fixes)
     }
+}
+
+/// `fixed` with the spaces between its Chinese and the words next to it as they are in `original`.
+/// Both must have the same Chinese. A comma or another mark that was added or removed there stays
+/// so, but a lost space comes back after it.
+fn with_original_spaces(original: &str, fixed: &str) -> String {
+    // Everything between each Chinese character and the word before or after it. What is between
+    // two Chinese characters belongs to the first one.
+    let gaps = |chars: &[char]| -> Vec<[Option<Range<usize>>; 2]> {
+        let is_gap = |c: &&char| !c.is_alphanumeric() && !is_chinese(**c);
+        (0..chars.len())
+            .filter(|&i| is_chinese(chars[i]))
+            .map(|i| {
+                let start = i - chars[..i].iter().rev().take_while(is_gap).count();
+                let end = i + 1 + chars[i + 1..].iter().take_while(is_gap).count();
+                let after_chinese = start > 0 && is_chinese(chars[start - 1]);
+                [(!after_chinese).then_some(start..i), Some(i + 1..end)]
+            })
+            .collect()
+    };
+    let old: Vec<char> = original.chars().collect();
+    let new: Vec<char> = fixed.chars().collect();
+    let old_gaps = gaps(&old).into_iter().flatten();
+    let new_gaps = gaps(&new).into_iter().flatten();
+
+    let hunks: Vec<Hunk> = old_gaps
+        .zip(new_gaps)
+        .filter_map(|(old_gap, new_gap)| {
+            let (old_gap, new_gap) = (old_gap?, new_gap?);
+            // At one end of the sentence there is no word, so nothing to keep a space from.
+            let at_end = |gap: &Range<usize>, len: usize| gap.start == 0 || gap.end == len;
+            if at_end(&old_gap, old.len()) != at_end(&new_gap, new.len()) {
+                return None;
+            }
+            let (before, after) = (&old[old_gap], &new[new_gap.clone()]);
+            let is_space = |c: &&char| c.is_whitespace();
+            let marks = |gap: &[char]| -> String { gap.iter().filter(|c| !is_space(c)).collect() };
+            let replacement = if marks(before) == marks(after) {
+                before.iter().collect()
+            } else if before.iter().any(|c| is_space(&c))
+                && new_gap.end < new.len()
+                && after.iter().all(|c| ",.;:!?".contains(*c))
+            {
+                marks(after) + " "
+            } else {
+                return None;
+            };
+            Some(Hunk {
+                start: new_gap.start,
+                end: new_gap.end,
+                replacement,
+            })
+        })
+        .collect();
+    apply_hunks(fixed, &hunks)
+}
+
+/// The edits that leave the Chinese in `original` alone. `None` when there are none, or when one
+/// of them may need an edit of the Chinese: the words of a translation can move to another place
+/// ("We met yesterday 在公司" -> "We met at work yesterday").
+fn without_chinese_edits(original: &str, hunks: Vec<Hunk>) -> Option<Vec<Hunk>> {
+    let chars: Vec<char> = original.chars().collect();
+    let slice = |start: usize, end: usize| chars[start..end].iter().collect::<String>();
+    let words = |text: &str| -> Vec<String> {
+        tokenize(text)
+            .into_iter()
+            .map(|token| token.to_lowercase())
+            .filter(|token| token.chars().any(char::is_alphanumeric))
+            .collect()
+    };
+    let content_words = |text: &str| -> Vec<String> {
+        let mut words = words(text);
+        words.retain(|word| !matches!(word.as_str(), "a" | "an" | "the"));
+        words
+    };
+
+    let (dropped, kept): (Vec<Hunk>, Vec<Hunk>) = hunks
+        .into_iter()
+        .partition(|hunk| chinese(&slice(hunk.start, hunk.end)) != chinese(&hunk.replacement));
+    let dropped_words: Vec<String> = dropped
+        .iter()
+        .flat_map(|hunk| content_words(&(slice(hunk.start, hunk.end) + " " + &hunk.replacement)))
+        .collect();
+
+    let independent = kept.iter().all(|hunk| {
+        let old = content_words(&slice(hunk.start, hunk.end));
+        let new = content_words(&hunk.replacement);
+        old.len() == new.len()
+            && !old.iter().chain(&new).any(|word| dropped_words.contains(word))
+            // An article depends on the next word, also across a quotation mark.
+            && dropped.iter().all(|other| {
+                let between = if hunk.end <= other.start {
+                    slice(hunk.end, other.start)
+                } else {
+                    slice(other.end, hunk.start)
+                };
+                !words(&between).is_empty()
+            })
+    });
+    (independent && !kept.is_empty()).then_some(kept)
 }
 
 /// True when a fix replaces text with a line break, or adds one. The other fixes of the sentence
@@ -864,6 +991,261 @@ mod tests {
             ),
             Outcome::Rejected(Rejection::EditRatio)
         );
+    }
+
+    #[test]
+    fn edits_of_chinese_are_dropped_and_the_others_stay() {
+        let has = ("has", "have");
+        for (original, fixed, changes, expected) in [
+            (
+                "They has a 很大的 garden.",
+                "They have a very big garden.",
+                vec![has, ("很大的", "very big")],
+                "They have a 很大的 garden.",
+            ),
+            (
+                "I bought 苹果 and book in 上海.",
+                "I bought apples and a book in Shanghai.",
+                vec![("苹果", "apples"), ("book", "a book"), ("上海", "Shanghai")],
+                "I bought 苹果 and a book in 上海.",
+            ),
+            (
+                "They has a\n很大的 garden",
+                "They have a very big garden.",
+                vec![has, ("很大的", "very big")],
+                "They have a\n很大的 garden",
+            ),
+            // Only the spaces beside the Chinese change.
+            (
+                "They has a 很大的 garden.",
+                "They have a很大的garden.",
+                vec![has],
+                "They have a 很大的 garden.",
+            ),
+            (
+                "They has a很大的garden.",
+                "They have a 很大的 garden.",
+                vec![has],
+                "They have a很大的garden.",
+            ),
+            (
+                "我们have two dog在家.",
+                "我们 have two dogs 在家.",
+                vec![("dog", "dogs")],
+                "我们have two dogs在家.",
+            ),
+            (
+                "I has 一个 dog.",
+                "I have一个dog.",
+                vec![has],
+                "I have 一个 dog.",
+            ),
+            (
+                "在家 we was happy.",
+                "在家we were happy.",
+                vec![("was", "were")],
+                "在家 we were happy.",
+            ),
+            (
+                "They has 一个 dog in 上海.",
+                "They have一个 dog in Shanghai.",
+                vec![has, ("上海", "Shanghai")],
+                "They have 一个 dog in 上海.",
+            ),
+            (
+                "We 去 the 北京 today.",
+                "We 去北京 today.",
+                vec![("the", "")],
+                "We 去 北京 today.",
+            ),
+            (
+                "They has a 很大的 漂亮的 garden.",
+                "They have a 很大的漂亮的 garden.",
+                vec![has, ("很大的 漂亮的", "很大的漂亮的")],
+                "They have a 很大的 漂亮的 garden.",
+            ),
+            (
+                "We养cat, and I cook 在家.",
+                "We 养 a cat, and I cook dinner 在家.",
+                vec![("cat", "a cat"), ("cook", "cook dinner")],
+                "We养a cat, and I cook dinner 在家.",
+            ),
+            (
+                "I cook 在家, 在家 we was happy.",
+                "I cook dinner在家, 在家today we were happy.",
+                vec![("cook", "cook dinner"), ("we", "today we"), ("was", "were")],
+                "I cook dinner 在家, 在家 today we were happy.",
+            ),
+            (
+                "I has  一个 dog.",
+                "I have 一个 dog.",
+                vec![has],
+                "I have  一个 dog.",
+            ),
+            (
+                "I has\r\n一个 dog.",
+                "I have 一个 dog.",
+                vec![has],
+                "I have\r\n一个 dog.",
+            ),
+            // Punctuation between Chinese words.
+            (
+                "I likes 苹果 香蕉.",
+                "I like 苹果,香蕉.",
+                vec![("likes", "like"), ("苹果 香蕉", "苹果,香蕉")],
+                "I like 苹果, 香蕉.",
+            ),
+            (
+                "I stay, 在家 today.",
+                "I stay在家 today.",
+                vec![("stay, 在家", "stay 在家")],
+                "I stay 在家 today.",
+            ),
+            (
+                "I was late 因为 he was sick.",
+                "I was late,因为 he was sick.",
+                vec![("late", "late,")],
+                "I was late, 因为 he was sick.",
+            ),
+            (
+                "I stay 在家 we was happy.",
+                "I stay 在家,we were happy.",
+                vec![("在家", "在家,"), ("was", "were")],
+                "I stay 在家, we were happy.",
+            ),
+            (
+                "When I stay 在家, we was happy.",
+                "When I stay 在家we were happy.",
+                vec![("在家, we", "在家 we"), ("was", "were")],
+                "When I stay 在家 we were happy.",
+            ),
+            // Kangxi radicals, which are not letters.
+            (
+                "They has ⽤⽤⽤a dog.",
+                "They have ⽤⽤⽤ a dog.",
+                vec![has],
+                "They have ⽤⽤⽤a dog.",
+            ),
+            // A word added or deleted at one end of the sentence.
+            (
+                "公司 is big.",
+                "The 公司 is big.",
+                vec![("公司", "The 公司")],
+                "The 公司 is big.",
+            ),
+            (
+                "I will stay 在家",
+                "I will stay 在家 today",
+                vec![("在家", "在家 today")],
+                "I will stay 在家 today",
+            ),
+            (
+                "However, 在家 we was happy.",
+                "在家 we were happy.",
+                vec![("However, 在家", "在家"), ("was", "were")],
+                "在家 we were happy.",
+            ),
+            (
+                "I stays 在家 now",
+                "I stay 在家",
+                vec![("stays", "stay"), ("在家 now", "在家")],
+                "I stay 在家",
+            ),
+            (
+                "They calls it 在家 now.",
+                "They call it (在家) now.",
+                vec![("calls", "call"), ("在家", "(在家)")],
+                "They call it (在家) now.",
+            ),
+            // English directly beside Chinese.
+            (
+                "我们have two dog在家.",
+                "我们have two dogs在家.",
+                vec![("dog", "dogs")],
+                "我们have two dogs在家.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &changes, 1.0);
+            assert!(
+                matches!(outcome, Outcome::Fixed(_)),
+                "{original:?}: {outcome:?}"
+            );
+            assert_eq!(apply(original, &outcome), expected);
+        }
+    }
+
+    #[test]
+    fn edits_that_may_need_the_chinese_edit_reject_the_sentence() {
+        for (original, fixed, changes) in [
+            // Nothing else is left.
+            (
+                "They have a 很大的 garden.",
+                "They have a very big garden.",
+                vec![("很大的", "very big")],
+            ),
+            // The translation moved, alone or together with another fix.
+            (
+                "We met yesterday 在公司.",
+                "We met at work yesterday.",
+                vec![("met yesterday", "met at work yesterday")],
+            ),
+            (
+                "We meet yesterday 在公司.",
+                "We met at work yesterday.",
+                vec![("meet", "met at work"), ("在公司", "")],
+            ),
+            (
+                "详细的 report is good.",
+                "The good report is detailed.",
+                vec![("详细的", "The good"), ("good", "detailed")],
+            ),
+            // The article belongs to the translation.
+            (
+                "I ate a \"苹果\" today.",
+                "I ate an \"apple\" today.",
+                vec![("a", "an"), ("苹果", "apple")],
+            ),
+        ] {
+            assert_eq!(
+                check(original, fixed, &changes, 1.0),
+                Outcome::Rejected(Rejection::Chinese),
+                "{original:?}"
+            );
+        }
+        // One reason for both edits, or only a reason for the sentence.
+        for changes in [vec![("has a 很大的", "have a very big")], vec![]] {
+            assert_eq!(
+                check(
+                    "They has a 很大的 garden.",
+                    "They have a very big garden.",
+                    &changes,
+                    1.0
+                ),
+                Outcome::Rejected(Rejection::MissingReason)
+            );
+        }
+    }
+
+    #[test]
+    fn a_reason_about_dropped_spaces_explains_nothing_else() {
+        for (original, fixed, change) in [
+            (
+                "They has a很大的garden.",
+                "They have a 很大的 garden.",
+                ("a很大的garden", "a 很大的 garden"),
+            ),
+            (
+                "We see a很大的dog and cat.",
+                "We see a 很大的 dog and a cat.",
+                ("a很大的dog", "a 很大的 dog"),
+            ),
+        ] {
+            assert_eq!(
+                check(original, fixed, &[change], 1.0),
+                Outcome::Rejected(Rejection::MissingReason),
+                "{original:?}"
+            );
+        }
     }
 
     #[test]
