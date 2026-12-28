@@ -2,6 +2,7 @@
 //! environment. Use [`application_message_handler`] to load them into the Tauri runtime.
 
 use crate::ai_model_commands::*;
+use crate::ai_service_commands::*;
 use crate::config::{AiChoice, AiProvider, AiSettings, Config, InstalledWeirpack, OnboardingState};
 use crate::desktop_updater::{DesktopUpdater, UpdateResult};
 use crate::highlighter_service::HighlighterService;
@@ -56,6 +57,10 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         get_integrations,
         get_ai_settings,
         set_ai_settings,
+        get_ai_services,
+        set_ai_services,
+        find_local_ai_services,
+        ai_runs_elsewhere,
         get_ai_choice,
         #[cfg(target_os = "macos")]
         get_ai_key_configured,
@@ -455,7 +460,7 @@ pub fn ai_service_at(provider: AiProvider, service_address: &str) -> Result<Serv
 
 #[tauri::command]
 async fn get_ai_settings(config: State<'_, Arc<Mutex<Config>>>) -> Result<AiSettings, String> {
-    Ok(config.lock().await.ai_settings.clone())
+    Ok(config.lock().await.stored_ai_settings())
 }
 
 #[tauri::command]
@@ -473,10 +478,11 @@ async fn set_ai_settings(
 
     let mut config = config.lock().await;
     let choices = remembered_choices(&config.ai_choices, [&config.ai_settings, &ai_settings]);
-    let previous = std::mem::replace(&mut config.ai_settings, ai_settings);
+    let previous = (config.ai_settings.clone(), config.ai_services.clone());
+    config.use_only(ai_settings)?;
     let previous_choices = std::mem::replace(&mut config.ai_choices, choices);
     if let Err(error) = config.save_to_system().await {
-        config.ai_settings = previous;
+        (config.ai_settings, config.ai_services) = previous;
         config.ai_choices = previous_choices;
         return Err(error.to_string());
     }

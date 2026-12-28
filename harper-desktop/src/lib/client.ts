@@ -76,6 +76,30 @@ export interface AiSettings extends AiService, AiChoice {
 	enabled: boolean;
 }
 
+/** One service of the list. Harper tries them in order. */
+export interface AiServiceEntry extends AiSettings {
+	id: string;
+	name: string;
+	/** The user or the server says that the model is not on this computer. */
+	runs_elsewhere: boolean;
+	/** Whether the text stays on this computer, as far as Harper can tell. */
+	local: boolean;
+}
+
+export interface AiServices {
+	/** The switch for all AI checking. */
+	enabled: boolean;
+	/** Local services come first. */
+	services: AiServiceEntry[];
+}
+
+/** A server that answers on this computer. */
+export interface FoundAiService {
+	service_address: string;
+	/** `null` when it needs a key first. */
+	models: number | null;
+}
+
 export interface AiModel {
 	id: string;
 	name: string | null;
@@ -322,6 +346,25 @@ export class Client {
 
 	static async setAiSettings(settings: AiSettings): Promise<void> {
 		await invoke('set_ai_settings', { aiSettings: settings });
+	}
+
+	static async getAiServices(): Promise<AiServices> {
+		return await invoke<AiServices>('get_ai_services');
+	}
+
+	/** Returns the list as it was saved, with local services first. */
+	static async setAiServices(value: AiServices): Promise<AiServices> {
+		return await invoke<AiServices>('set_ai_services', { ...value });
+	}
+
+	/** Asks the usual ports of this computer for their models. Sends no text and no key. */
+	static async findLocalAiServices(): Promise<FoundAiService[]> {
+		return await invoke<FoundAiService[]>('find_local_ai_services');
+	}
+
+	/** Whether a server on this computer passes the text on to another one. Rejects if it gave no answer. */
+	static async aiRunsElsewhere(service: AiService, model: string): Promise<boolean> {
+		return await invoke<boolean>('ai_runs_elsewhere', { ...serviceArgs(service), model });
 	}
 
 	static async getAiKeyConfigured(service: AiService): Promise<boolean> {
