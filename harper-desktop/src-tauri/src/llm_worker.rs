@@ -4,6 +4,7 @@ use std::{
     pin::{Pin, pin},
     sync::{
         Arc, Mutex as StdMutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
     task::Poll,
@@ -101,7 +102,7 @@ impl<T: LlmTransport> LlmTransport for GatedTransport<T> {
 struct Checked {
     document: Document,
     lints: Vec<Lint>,
-    /// Sentences whose answer is still on its way.
+    /// Sentences whose answer is still on its way, or that wait for their own check.
     pending: Vec<String>,
     /// The check stopped before the end, and may start again.
     interrupted: bool,
@@ -162,6 +163,8 @@ pub struct LlmWorker<T: LlmTransport + 'static> {
     /// Texts whose request failed since the last success. Survives `cancel`, so that switching
     /// apps during an outage does not send them again.
     failed_texts: FailedTexts,
+    /// Whether the last request failed because of the key.
+    key_failed: Arc<AtomicBool>,
     /// When the last check of an unfinished sentence started.
     last_unfinished: Option<Instant>,
 }
@@ -181,6 +184,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
             config: LlmConfig::default(),
             current: None,
             failed_texts: FailedTexts::default(),
+            key_failed: Arc::default(),
             last_unfinished: None,
         }
     }
@@ -263,6 +267,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
                 current.text.clone(),
                 unfinished.is_some(),
                 self.failed_texts.clone(),
+                self.key_failed.clone(),
                 Arc::new(permission),
             ));
         }
@@ -277,19 +282,26 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
 
     /// What the AI check knows about `text`, for "Fix all". A failed request leaves its sentences
     /// without AI fixes, so that they are not waited for. A result that [`Self::lints`] has not
-    /// returned yet is not on the screen, so its sentences count as not checked.
+    /// returned yet is not on the screen, so its sentences count as not checked. Without a key that
+    /// works there is nothing to wait for.
     pub fn fix_state(&self, text: &str) -> LlmState {
         let Some(current) = self.current.as_ref().filter(|current| current.text == text) else {
             return LlmState::Unavailable;
         };
         let document = Document::new_markdown_default_curated(text);
-        let sentences = sentences(&document, &self.config)
+        // The last sentence has its own check when it has no final punctuation.
+        let config = LlmConfig {
+            complete_sentences_only: false,
+            ..self.config.clone()
+        };
+        let sentences = sentences(&document, &config)
             .into_iter()
             .map(|sentence| LlmSentence {
-                checked: current
-                    .latest
-                    .as_ref()
-                    .is_some_and(|checked| !checked.pending.contains(&sentence.text)),
+                checked: self.key_failed.load(Ordering::Relaxed)
+                    || current
+                        .latest
+                        .as_ref()
+                        .is_some_and(|checked| !checked.pending.contains(&sentence.text)),
                 span: sentence.span,
                 text: sentence.text,
             })
@@ -341,6 +353,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         }
         self.cancel();
         lock(&self.failed_texts).clear();
+        self.key_failed.store(false, Ordering::Relaxed);
         self.inputs = Some(CheckerInputs {
             settings: request.settings.clone(),
             dialect: request.dialect,
@@ -378,6 +391,7 @@ fn start_check<T: LlmTransport + 'static>(
     text: String,
     with_unfinished: bool,
     failed_texts: FailedTexts,
+    key_failed: Arc<AtomicBool>,
     permission: Arc<dyn SendPermission>,
 ) -> Check {
     let (sender, results) = mpsc::channel();
@@ -394,10 +408,15 @@ fn start_check<T: LlmTransport + 'static>(
         let _ = sender.send(Checked {
             document: document.clone(),
             lints: lookup.lints,
-            pending: if request {
-                lookup.missing.clone()
-            } else {
+            pending: if failed_before {
                 Vec::new()
+            } else {
+                lookup
+                    .missing
+                    .iter()
+                    .chain(&lookup.unfinished)
+                    .cloned()
+                    .collect()
             },
             interrupted: false,
             unfinished: lookup.unfinished.filter(|_| !request && !failed_before),
@@ -425,6 +444,10 @@ fn start_check<T: LlmTransport + 'static>(
             result => result,
         };
         let interrupted = result.is_none();
+        if let Some(result) = &result {
+            let failed = result.as_ref().is_err_and(is_key_failure);
+            key_failed.store(failed, Ordering::Relaxed);
+        }
         let succeeded = matches!(result, Some(Ok(())));
         match result {
             Some(Ok(())) => lock(&failed_texts).clear(),
@@ -443,9 +466,19 @@ fn start_check<T: LlmTransport + 'static>(
             document,
             lints: lookup.lints,
             pending: if interrupted {
-                lookup.missing
+                lookup
+                    .missing
+                    .iter()
+                    .chain(&lookup.unfinished)
+                    .cloned()
+                    .collect()
             } else {
-                Vec::new()
+                lookup
+                    .unfinished
+                    .iter()
+                    .filter(|_| succeeded)
+                    .cloned()
+                    .collect()
             },
             interrupted,
             unfinished: lookup.unfinished.filter(|_| succeeded),

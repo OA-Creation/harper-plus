@@ -237,6 +237,9 @@ fn text_is_checked_after_a_missing_key_is_added() {
     };
     let mut worker = transport.worker();
     assert!(finish(&mut worker, YESTERDAY).is_empty());
+    // Nothing waits for an answer that cannot come, also not in another text.
+    assert!(poll(&mut worker, UNFINISHED).is_empty());
+    assert_eq!(unchecked(&worker, UNFINISHED), 0);
 
     transport.no_key.store(false, Ordering::SeqCst);
     // Opening the settings and returning to the editor cancels the current check.
@@ -425,6 +428,7 @@ fn fix_all_does_not_wait_for_a_failed_request() {
     let mut worker = transport.worker();
     let text = "We was late for the train.";
 
+    poll(&mut worker, text);
     finish(&mut worker, text);
 
     let LlmState::Available { sentences } = worker.fix_state(text) else {
@@ -633,16 +637,29 @@ fn read_after(worker: &mut LlmWorker<FakeTransport>, text: &str, pause: Duration
     poll(worker, text)
 }
 
+/// How many sentences "Fix all" says are still being checked.
+fn unchecked(worker: &LlmWorker<FakeTransport>, text: &str) -> usize {
+    match worker.fix_state(text) {
+        LlmState::Available { sentences } => sentences
+            .iter()
+            .filter(|sentence| !sentence.checked)
+            .count(),
+        LlmState::Unavailable => panic!("expected the AI state"),
+    }
+}
+
 #[test]
 fn an_unfinished_sentence_is_checked_once_after_a_longer_pause() {
     let transport = FakeTransport::default();
     let mut worker = transport.worker();
     assert!(read_after(&mut worker, UNFINISHED, CHECK_DEBOUNCE).is_empty());
     assert_eq!(transport.requests(), 0);
+    assert_eq!(unchecked(&worker, UNFINISHED), 1);
 
     worker.cancel();
     let lints = read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE);
     assert_eq!(lints[0].span, Span::new(13, 15));
+    assert_eq!(unchecked(&worker, UNFINISHED), 0);
     worker.cancel();
     assert_eq!(
         read_after(&mut worker, UNFINISHED, UNFINISHED_DEBOUNCE),
@@ -659,6 +676,20 @@ fn finished_sentences_do_not_wait_for_an_unfinished_one() {
     assert_eq!(read_after(&mut worker, &text, CHECK_DEBOUNCE).len(), 1);
     assert_eq!(transport.requests(), 1);
     assert!(!transport.prompts.lock().unwrap()[0].1.contains(UNFINISHED));
+    assert_eq!(unchecked(&worker, &text), 1);
+}
+
+#[test]
+fn an_unfinished_sentence_counts_while_the_others_are_checked() {
+    let mut worker = FakeTransport::slow().worker();
+    let text = format!("{TODAY} {UNFINISHED}");
+    poll_settled(&mut worker, &text);
+    assert_eq!(unchecked(&worker, &text), 2);
+    wait_until("the check starts", || {
+        poll(&mut worker, &text);
+        worker.current.as_ref().unwrap().latest.is_some()
+    });
+    assert_eq!(unchecked(&worker, &text), 2);
 }
 
 #[test]
