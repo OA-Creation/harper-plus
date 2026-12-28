@@ -1,4 +1,4 @@
-//! The AI services that are on, and what must be sure before one of them gets text.
+//! Sends sentences to the AI services that are on, until one of them answers.
 
 use std::{
     sync::{
@@ -9,12 +9,13 @@ use std::{
 };
 
 use harper_ai_client::{Error, Failure, Provider};
-use harper_llm::LlmTransport;
+use harper_core::Document;
+use harper_llm::{AnswerCutOff, LlmChecker, LlmConfig, LlmTransport, batches};
 use tokio::{task::JoinSet, time::timeout};
 
 use crate::ai_route::{AiRoute, Load};
 use crate::config::AiServiceEntry;
-use crate::llm_worker::{AiTransport, NotConfirmed, SendPermission, lock};
+use crate::llm_worker::{AiTransport, NotConfirmed, SendPermission, lock, without_answer};
 
 pub trait ServiceTransport: LlmTransport + 'static {
     /// Whether a server on this computer passes the text on to another one. An error means that it
@@ -89,16 +90,36 @@ impl<T: ServiceTransport> AiServices<T> {
         GatedTransport {
             services: self.clone(),
             service: 0,
+            switched: false,
             permission: None,
         }
+    }
+
+    pub fn all_keys_failed(&self) -> bool {
+        self.list
+            .iter()
+            .all(|service| service.key_failed.load(Ordering::Relaxed))
     }
 
     pub fn stop_loads(&self) {
         lock(&self.loads).abort_all();
     }
 
+    fn next(&self, tried: Option<usize>) -> Option<usize> {
+        lock(&self.route).next(tried, Instant::now())
+    }
+
     fn answer_limit(&self, service: usize) -> Option<Duration> {
         lock(&self.route).answer_limit(service)
+    }
+
+    /// One sentence at a time fits into the short limit of a local service.
+    fn batches(&self, service: usize, config: &LlmConfig, missing: &[String]) -> Vec<Vec<String>> {
+        let mut config = config.clone();
+        if self.answer_limit(service).is_some() {
+            config.batch_size = 1;
+        }
+        batches(&config, missing.to_vec())
     }
 
     fn failed(self: &Arc<Self>, service: usize, failure: Failure) {
@@ -120,6 +141,14 @@ impl<T: ServiceTransport> AiServices<T> {
                 report.limited_for = transport.limited_for();
             });
         }
+    }
+
+    /// Whether the same service gets the next batch after a failure.
+    fn goes_on(&self, service: usize, failure: Failure, cut_off: bool) -> bool {
+        if service + 1 == self.list.len() {
+            return cut_off;
+        }
+        failure == Failure::Response && lock(&self.route).is_ready(service, Instant::now())
     }
 }
 
@@ -144,12 +173,15 @@ impl<T> Drop for LoadReport<T> {
 pub struct GatedTransport<T> {
     services: Arc<AiServices<T>>,
     service: usize,
+    /// Whether another service was tried before in this round.
+    switched: bool,
     pub permission: Option<Arc<dyn SendPermission>>,
 }
 
 impl<T: ServiceTransport> GatedTransport<T> {
     async fn confirm(&self) -> anyhow::Result<()> {
         let confirmed = match &self.permission {
+            Some(permission) if self.switched => permission.confirm_switch().await,
             Some(permission) => permission.confirm().await,
             None => false,
         };
@@ -194,6 +226,77 @@ impl<T: ServiceTransport> LlmTransport for GatedTransport<T> {
 
 pub fn failure_of(error: &anyhow::Error) -> Option<Failure> {
     error.downcast_ref::<Error>().map(|error| error.kind)
+}
+
+/// Why sentences have no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// Not a failure. A new check may send them.
+    Interrupted,
+    /// Only keys were missing or refused.
+    KeyFailed,
+    Failed,
+}
+
+/// Sends the `missing` sentences of `document` to the first service that is ready, and those that
+/// it does not answer to the next one. Each service gets a sentence at most once.
+///
+/// Calls `before` with each batch when it is next.
+pub async fn check_missing<T: ServiceTransport>(
+    checker: &mut LlmChecker<GatedTransport<T>>,
+    document: &Document,
+    mut missing: Vec<String>,
+    before: impl Fn(&mut LlmChecker<GatedTransport<T>>, &[String]),
+) -> Result<(), Stop> {
+    let services = checker.transport_mut().services.clone();
+    let is_ready_soon =
+        |tried: &[usize]| lock(&services.route).is_ready_soon(tried, Instant::now());
+    // Nothing was sent, and the text waits before it asks again.
+    if is_ready_soon(&[]) {
+        return Err(Stop::Interrupted);
+    }
+    let mut failures = Vec::new();
+    let mut tried = Vec::new();
+    while !missing.is_empty() {
+        let Some(service) = services.next(tried.last().copied()) else {
+            let all = |kind| failures.iter().all(|failure| *failure == kind);
+            // Without a key nothing was checked, so the text can wait for a service that was left
+            // out. Any other failure ends the wait, or the text could go around for ever.
+            return Err(
+                if all(Failure::Paused) || all(Failure::Credentials) && is_ready_soon(&tried) {
+                    Stop::Interrupted
+                } else if all(Failure::Credentials) && services.all_keys_failed() {
+                    Stop::KeyFailed
+                } else {
+                    Stop::Failed
+                },
+            );
+        };
+        let transport = checker.transport_mut();
+        transport.service = service;
+        transport.switched = !tried.is_empty();
+        tried.push(service);
+        for batch in services.batches(service, checker.config(), &missing) {
+            before(checker, &batch);
+            let Err(error) = checker.check_missing(batch).await else {
+                lock(&services.route).answered(service);
+                continue;
+            };
+            if error.is::<NotConfirmed>() {
+                return Err(Stop::Interrupted);
+            }
+            // Any other error is about the text of the answer.
+            let failure = failure_of(&error).unwrap_or(Failure::Response);
+            failures.push(failure);
+            services.failed(service, failure);
+            if !services.goes_on(service, failure, error.is::<AnswerCutOff>()) {
+                break;
+            }
+        }
+        let left = without_answer(&checker.lookup(document));
+        missing.retain(|sentence| left.contains(sentence));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::ai_route::ANSWER_LIMIT;
-use crate::config::AiProvider;
+use crate::config::{AiProvider, Config};
 use crate::llm_worker::AiTransport;
 use harper_ai_client::{AiClient, ApiKey, KeyStore, Service, StoreError};
+use harper_core::Dialect;
 use serde_json::{Value, json};
 use std::{
     io::{Read, Write},
@@ -12,11 +13,15 @@ use std::{
 };
 
 const WALK: &str = "They walk to the office.";
+const LUNCH: &str = "We had lunch there with Ann.";
+const TRAIN: &str = "The train leaves at noon.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mode {
     Works,
     Status(u16),
+    Unreadable,
+    CutOff,
     /// Answers only the request that loads the model.
     Slow,
     SlowToLoad,
@@ -64,6 +69,10 @@ impl Server {
         }
     }
 
+    fn set(&self, mode: Mode) {
+        *lock(&self.mode) = mode;
+    }
+
     /// The sentences of each request with user text.
     fn sentences(&self) -> Vec<Vec<String>> {
         let requests = lock(&self.requests);
@@ -83,7 +92,7 @@ fn is_load(body: &Value) -> bool {
 
 fn sentences_of(body: &Value) -> Vec<String> {
     let text = body.to_string();
-    [WALK]
+    [WALK, LUNCH, TRAIN]
         .into_iter()
         .filter(|sentence| text.contains(sentence))
         .map(str::to_owned)
@@ -123,6 +132,8 @@ fn answer(
             let _ = stream.read(&mut buffer);
             return None;
         }
+        Mode::Unreadable => (200, content("Sorry?")),
+        Mode::CutOff => (200, content(r#"{"fixes":[{"id":1,"te"#)),
         _ => (200, content(r#"{"fixes":[]}"#)),
     };
     let length = body.len();
@@ -236,4 +247,216 @@ async fn loading_a_model_sends_no_user_text_and_its_end_is_always_noted() {
         assert!(server.sentences().is_empty());
         assert_eq!(server.loads(), 1);
     }
+}
+
+type Checker = LlmChecker<GatedTransport<AiTransport>>;
+
+fn checker(entries: &[AiServiceEntry]) -> (Arc<AiServices<AiTransport>>, Checker) {
+    let services = AiServices::new(entries, transport).unwrap();
+    let config = LlmConfig::default();
+    let checker = LlmChecker::new(services.transport(), config, Dialect::American);
+    (services, checker)
+}
+
+/// One automatic round for `text`.
+async fn check(
+    checker: &mut Checker,
+    text: &str,
+    permission: impl SendPermission,
+) -> Result<(), Stop> {
+    checker.transport_mut().permission = Some(Arc::new(permission));
+    let document = Document::new_markdown_default_curated(text);
+    let missing = checker.lookup(&document).missing;
+    check_missing(checker, &document, missing, |_, _| {}).await
+}
+
+fn stopped() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
+#[tokio::test]
+async fn a_sentence_goes_to_the_next_service_when_the_first_one_fails() {
+    // Whether the text reaches the local server, and whether the server is left alone afterwards.
+    for (mode, gets_text, pauses) in [
+        (Mode::Status(401), false, true),
+        (Mode::Status(402), false, true),
+        (Mode::Status(429), false, true),
+        (Mode::Unknown, false, true),
+        (Mode::Remote, false, true),
+        (Mode::Slow, true, true),
+        (Mode::Unreadable, true, false),
+        (Mode::CutOff, true, false),
+    ] {
+        let (local, cloud) = (Server::new(mode), Server::new(Mode::Works));
+        let (_services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+        assert_eq!(check(&mut checker, WALK, || true).await, Ok(()), "{mode:?}");
+        assert_eq!(cloud.sentences(), [[WALK]], "{mode:?}");
+        assert_eq!(local.sentences().len(), usize::from(gets_text), "{mode:?}");
+
+        local.set(Mode::Status(500));
+        let before = lock(&local.requests).len();
+        if mode != Mode::Slow {
+            check(&mut checker, LUNCH, || true).await.unwrap();
+            assert_eq!(lock(&local.requests).len() == before, pauses, "{mode:?}");
+            assert_eq!(cloud.sentences(), [[WALK], [LUNCH]], "{mode:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn cloud_services_follow_each_other() {
+    for status in [401, 402, 404, 429, 500] {
+        let (first, second) = (Server::new(Mode::Status(status)), Server::new(Mode::Works));
+        let (_services, mut checker) = checker(&[first.entry(false), second.entry(false)]);
+        assert_eq!(check(&mut checker, WALK, || true).await, Ok(()));
+        assert_eq!(first.sentences(), [[WALK]], "{status}");
+        assert_eq!(second.sentences(), [[WALK]], "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_stopped_server_is_skipped() {
+    let cloud = Server::new(Mode::Works);
+    let mut local = cloud.entry(true);
+    local.service_address = stopped();
+    let (_services, mut checker) = checker(&[local, cloud.entry(false)]);
+    assert_eq!(check(&mut checker, WALK, || true).await, Ok(()));
+    assert_eq!(cloud.sentences(), [[WALK]]);
+}
+
+#[tokio::test]
+async fn with_only_local_services_on_the_cloud_gets_nothing() {
+    for mode in [Mode::Status(500), Mode::Unknown, Mode::Remote] {
+        let (local, cloud) = (Server::new(mode), Server::new(Mode::Works));
+        let mut off = cloud.entry(false);
+        off.enabled = false;
+        let mut config = Config::new();
+        config
+            .set_ai_services(vec![off, local.entry(true)])
+            .unwrap();
+        let (_services, mut checker) = checker(&config.ai_services_in_use());
+        for text in [WALK, LUNCH] {
+            let result = check(&mut checker, text, || true).await;
+            assert_eq!(result, Err(Stop::Failed), "{mode:?}");
+        }
+        assert!(local.sentences().is_empty(), "{mode:?}");
+        assert!(lock(&cloud.requests).is_empty(), "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn when_all_fail_each_got_the_sentence_once() {
+    for (mode, stop) in [
+        (Mode::Unreadable, Stop::Failed),
+        (Mode::Status(401), Stop::KeyFailed),
+    ] {
+        let servers = [Server::new(mode), Server::new(mode)];
+        let entries = servers.each_ref().map(|server| server.entry(false));
+        let (services, mut checker) = checker(&entries);
+        assert_eq!(check(&mut checker, WALK, || true).await, Err(stop));
+        assert!(servers.iter().all(|server| server.sentences() == [[WALK]]));
+        assert_eq!(services.all_keys_failed(), stop == Stop::KeyFailed);
+    }
+}
+
+#[tokio::test]
+async fn a_service_that_is_left_out_counts_in_the_result() {
+    let (local, cloud) = (Server::new(Mode::SlowToLoad), Server::new(Mode::Works));
+    let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    check(&mut checker, WALK, || true).await.unwrap();
+    cloud.set(Mode::Status(401));
+    // The model still loads, so a refused cloud key does not end the wait, and nothing more is sent.
+    for _ in 0..2 {
+        let result = check(&mut checker, LUNCH, || true).await;
+        assert_eq!(result, Err(Stop::Interrupted));
+    }
+    assert_eq!(cloud.sentences(), [[WALK], [LUNCH]]);
+    assert_eq!(local.sentences(), [[WALK]]);
+    // The load failed with a server error: only a short pause is left.
+    services.stop_loads();
+    let result = check(&mut checker, LUNCH, || true).await;
+    assert_eq!(result, Err(Stop::Interrupted));
+}
+
+#[tokio::test]
+async fn a_text_that_was_refused_does_not_go_around() {
+    let (first, second) = (
+        Server::new(Mode::Status(429)),
+        Server::new(Mode::Status(429)),
+    );
+    let (services, mut checker) = checker(&[first.entry(false), second.entry(false)]);
+    services.failed(0, Failure::Offline);
+    // The first service is left out for now, but the second one already got the text.
+    let result = check(&mut checker, WALK, || true).await;
+    assert_eq!(result, Err(Stop::Failed));
+    assert_eq!(second.sentences(), [[WALK]]);
+    assert!(first.sentences().is_empty());
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_does_not_stop_the_other_sentences() {
+    let (local, cloud) = (
+        Server::new(Mode::Unreadable),
+        Server::new(Mode::Status(401)),
+    );
+    let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    services.failed(1, Failure::Credentials);
+    let text = format!("{WALK} {LUNCH}");
+    let result = check(&mut checker, &text, || true).await;
+    assert_eq!(result, Err(Stop::Failed));
+    assert_eq!(local.sentences(), [[WALK], [LUNCH]]);
+    assert!(cloud.sentences().is_empty());
+}
+
+#[tokio::test]
+async fn only_sentences_without_an_answer_go_on() {
+    let (local, cloud) = (Server::new(Mode::Works), Server::new(Mode::Works));
+    let (_services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    let (mode, requests) = (local.mode.clone(), local.requests.clone());
+    // The local server fails from its second sentence on.
+    let permission = move || {
+        let requests = lock(&requests);
+        let asked = requests.iter().filter(|(path, _)| path != "/api/show");
+        if asked.count() == 1 {
+            *lock(&mode) = Mode::Unknown;
+        }
+        true
+    };
+    let text = format!("{WALK} {LUNCH} {TRAIN}");
+    assert_eq!(check(&mut checker, &text, permission).await, Ok(()));
+    assert_eq!(local.sentences(), [[WALK]]);
+    assert_eq!(cloud.sentences(), [[LUNCH, TRAIN]]);
+}
+
+#[tokio::test]
+async fn nothing_goes_on_without_permission() {
+    let (local, cloud) = (Server::new(Mode::Unreadable), Server::new(Mode::Works));
+    let (_services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    let requests = local.requests.clone();
+    // It ends once the local server has the text.
+    let permission = move || lock(&requests).len() < 2;
+    let result = check(&mut checker, WALK, permission).await;
+    assert_eq!(result, Err(Stop::Interrupted));
+    assert_eq!(local.sentences(), [[WALK]]);
+    assert!(lock(&cloud.requests).is_empty());
+
+    let before = lock(&local.requests).len();
+    let result = check(&mut checker, WALK, || false).await;
+    assert_eq!(result, Err(Stop::Interrupted));
+    assert_eq!(lock(&local.requests).len(), before);
+}
+
+#[tokio::test]
+async fn a_slow_model_is_loaded_without_user_text_and_used_again() {
+    let (local, cloud) = (Server::new(Mode::Slow), Server::new(Mode::Works));
+    let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    check(&mut checker, WALK, || true).await.unwrap();
+    wait_for("the model is loaded", || services.next(None) == Some(0)).await;
+    assert_eq!(local.loads(), 1);
+    assert_eq!(local.sentences(), [[WALK]]);
+    local.set(Mode::Works);
+    check(&mut checker, LUNCH, || true).await.unwrap();
+    assert_eq!(local.sentences(), [[WALK], [LUNCH]]);
+    assert_eq!(cloud.sentences(), [[WALK]]);
 }
