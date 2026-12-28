@@ -34,6 +34,7 @@ const RUNNING_RING_COLOR: egui::Color32 = egui::Color32::from_rgb(0xb6, 0xd3, 0x
 const FAILED_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xf1, 0xe5);
 const FAILED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x33, 0x00);
 const REMOVED_COLOR: egui::Color32 = egui::Color32::from_rgb(0xcf, 0x22, 0x2e);
+const REMOVED_SPACE_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xc9, 0xc9);
 const INSERTED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x11, 0x63, 0x29);
 const INSERTED_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xda, 0xfb, 0xe1);
 
@@ -367,18 +368,31 @@ fn change_heading(ui: &mut egui::Ui, change: &PlannedChange) {
             text.trim().to_owned()
         }
     };
+    // A mark on nothing but spaces is hard to see, so those are put into words.
+    let spaces = |text: &str| {
+        text.chars().all(|c| c == ' ').then(|| match text.len() {
+            1 => tr("a space").to_owned(),
+            count => tr_with("{count} spaces", &[("count", &count.to_string())]),
+        })
+    };
     let mut job = LayoutJob::default();
     if old.is_empty() {
         job.append(tr("added"), 0.0, plain(TEXT_COLOR));
         job.append(" ", 0.0, plain(TEXT_COLOR));
     } else {
-        job.append(&shown(old), 0.0, bold(removed()));
+        match spaces(old) {
+            Some(spaces) => job.append(&spaces, 0.0, plain(REMOVED_COLOR)),
+            None => job.append(&shown(old), 0.0, bold(removed())),
+        }
         job.append(" → ", 0.0, plain(TEXT_COLOR));
     }
     if new.is_empty() {
         job.append(tr("removed"), 0.0, plain(TEXT_COLOR));
     } else {
-        job.append(&shown(new), 0.0, bold(inserted()));
+        match spaces(new) {
+            Some(spaces) => job.append(&spaces, 0.0, inserted()),
+            None => job.append(&shown(new), 0.0, bold(inserted())),
+        }
     }
     if change.arrived {
         let new = TextFormat {
@@ -480,7 +494,10 @@ fn indented(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 }
 
 fn note(ui: &mut egui::Ui, text: &str) {
-    let text = egui::RichText::new(text).size(12.0).color(MUTED_TEXT_COLOR);
+    let text = egui::RichText::new(text)
+        .size(12.0)
+        .line_height(Some(16.0))
+        .color(MUTED_TEXT_COLOR);
     ui.add(egui::Label::new(text).wrap().selectable(false));
 }
 
@@ -505,12 +522,43 @@ fn inserted() -> TextFormat {
 /// One sentence, with the removed text struck out and the inserted text marked.
 fn sentence_job(parts: &[PreviewPart]) -> LayoutJob {
     let mut job = LayoutJob::default();
+    let mut after_removed = false;
     for part in parts {
         match part {
             PreviewPart::Same(text) => job.append(text, 0.0, plain(TEXT_COLOR)),
+            PreviewPart::Removed(text) if text.trim().is_empty() => {
+                let space = TextFormat {
+                    background: REMOVED_SPACE_BACKGROUND,
+                    ..plain(REMOVED_COLOR)
+                };
+                job.append(text, 0.0, space);
+            }
             PreviewPart::Removed(text) => job.append(text, 0.0, removed()),
-            PreviewPart::Inserted(text) => job.append(text, 4.0, inserted()),
+            // The gap sets the new word apart from the old one. Anywhere else it would look
+            // like a space in the text.
+            PreviewPart::Inserted(text) => {
+                let gap = if after_removed { 4.0 } else { 0.0 };
+                job.append(text, gap, inserted());
+            }
         }
+        after_removed = matches!(part, PreviewPart::Removed(_));
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_replaced_word_has_a_gap_before_the_new_text() {
+        let job = sentence_job(&[
+            PreviewPart::Removed("send".to_owned()),
+            PreviewPart::Inserted("Send".to_owned()),
+            PreviewPart::Same(" it".to_owned()),
+            PreviewPart::Inserted(".".to_owned()),
+        ]);
+        let gaps: Vec<f32> = job.sections.iter().map(|part| part.leading_space).collect();
+        assert_eq!(gaps, [0.0, 4.0, 0.0, 0.0]);
+    }
 }
