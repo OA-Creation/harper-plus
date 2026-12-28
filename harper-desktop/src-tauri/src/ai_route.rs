@@ -14,6 +14,8 @@ pub const ANSWER_LIMIT: Duration = if cfg!(test) {
 };
 const SOON: Duration = Duration::from_secs(30);
 const LATER: Duration = Duration::from_secs(600);
+/// A text waits for a service that is ready again within this time.
+const SOON_ENOUGH: Duration = Duration::from_secs(120);
 /// Servers can unload a model that was not used for longer than this.
 const STAYS_LOADED: Duration = Duration::from_secs(240);
 /// Answers that Harper cannot read before the service is left alone for a while.
@@ -107,12 +109,26 @@ impl AiRoute {
         ready.or_else(|| (tried.is_none() && !self.services.is_empty()).then_some(0))
     }
 
-    fn is_ready(&self, service: usize, now: Instant) -> bool {
+    pub fn is_ready(&self, service: usize, now: Instant) -> bool {
         match self.services[service].pause {
             None => true,
             Some(Pause::Until(until)) => until <= now,
             Some(Pause::Loading(_)) => false,
         }
+    }
+
+    /// Whether no service is ready, but one that was not `tried` will be soon.
+    pub fn is_ready_soon(&self, tried: &[usize], now: Instant) -> bool {
+        let mut all = 0..self.services.len();
+        self.services.len() > 1
+            && all.clone().all(|service| !self.is_ready(service, now))
+            && all.any(|service| {
+                !tried.contains(&service)
+                    && match self.services[service].pause {
+                        Some(Pause::Until(until)) => until <= now + SOON_ENOUGH,
+                        _ => true,
+                    }
+            })
     }
 
     pub fn answered(&mut self, service: usize) {
@@ -409,6 +425,24 @@ mod tests {
         fail(&mut route, CLOUD, Failure::Credentials, now);
         assert_eq!(route.next(None, now), Some(LOCAL));
         assert_eq!(route.next(Some(LOCAL), now), None);
+    }
+
+    #[test]
+    fn a_text_waits_only_for_a_short_pause_or_a_load() {
+        let now = Instant::now();
+        let mut route = AiRoute::new([true, false]);
+        fail(&mut route, CLOUD, Failure::Credentials, now);
+        assert!(!route.is_ready_soon(&[], now));
+        let load = time_out(&mut route, now);
+        assert!(route.is_ready_soon(&[], now));
+        assert!(!route.is_ready_soon(&[LOCAL], now));
+        route.loaded(load, Err(Failure::Timeout), None, now);
+        assert!(!route.is_ready_soon(&[], now));
+        assert!(route.is_ready_soon(&[], after(now, 480)));
+
+        let mut alone = AiRoute::new([false]);
+        fail(&mut alone, 0, Failure::Offline, now);
+        assert!(!alone.is_ready_soon(&[], now));
     }
 
     #[test]

@@ -77,6 +77,10 @@ impl<T: LlmTransport> LlmChecker<T> {
         }
     }
 
+    pub fn config(&self) -> &LlmConfig {
+        &self.config
+    }
+
     pub fn transport_mut(&mut self) -> &mut T {
         &mut self.transport
     }

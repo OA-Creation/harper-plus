@@ -73,6 +73,12 @@ pub trait SendPermission: Send + Sync + 'static {
     fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
         Box::pin(ready(self.still_given()))
     }
+
+    /// Like [`Self::confirm`], before the text goes to another service than the one that the check
+    /// started with. That was long ago, so the app, the field and the settings count too.
+    fn confirm_switch(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        self.confirm()
+    }
 }
 
 impl<F: Fn() -> bool + Send + Sync + 'static> SendPermission for F {
@@ -754,7 +760,7 @@ fn start_check<T: LlmTransport + 'static>(
     }
 }
 
-fn without_answer(lookup: &Lookup) -> Vec<String> {
+pub fn without_answer(lookup: &Lookup) -> Vec<String> {
     let sentences = lookup.missing.iter().chain(&lookup.unfinished);
     sentences.cloned().collect()
 }
