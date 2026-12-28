@@ -519,8 +519,14 @@ fn split_adjacent(original: &str, hunk: Hunk, changes: &[Change]) -> Vec<Hunk> {
                 .any(|c| c.old == old && c.new == part.replacement)
     };
     let explained = |part: &Hunk| {
-        let part = anchor_insertion(original, part.clone());
+        let raw = part;
+        let part = anchor_insertion(original, raw.clone());
+        // An addition cannot be shown on a word that another part replaces.
+        let is_free = parts
+            .iter()
+            .all(|other| other == raw || other.end <= part.start || part.end <= other.start);
         part.start < part.end
+            && is_free
             && change_of(&slice(part.start, part.end), &part.replacement, changes)
                 .is_some_and(has_reason)
     };
@@ -1924,6 +1930,156 @@ mod tests {
                 panic!("{original}");
             };
             assert_eq!(apply_fixes(original, &fixes), expected);
+        }
+    }
+
+    #[test]
+    fn an_addition_beside_punctuation_is_kept() {
+        for (original, fixed, change, shown) in [
+            // Without and with another change at the end of the sentence.
+            (
+                "Send it at first , call me later.",
+                "Send it first, and call me later.",
+                ("at first , call", "first, and call"),
+                "Send it first , and call me later.",
+            ),
+            (
+                "Send it at first , call me later",
+                "Send it first, and call me later.",
+                ("at first , call", "first, and call"),
+                "Send it first , and call me later.",
+            ),
+            (
+                "Send it first , call me later.",
+                "Send it first, and call me later.",
+                ("first , call", "first, and call"),
+                "Send it first , and call me later.",
+            ),
+            (
+                "Send it first , call me later.",
+                "Send it first, and then call me later.",
+                ("first , call", "first, and then call"),
+                "Send it first , and then call me later.",
+            ),
+            (
+                "Send it first ; call me later.",
+                "Send it first; then call me later.",
+                ("first ; call", "first; then call"),
+                "Send it first ; then call me later.",
+            ),
+            (
+                "Send it (first ) call me later.",
+                "Send it (first) and call me later.",
+                ("first ) call", "first) and call"),
+                "Send it (first ) and call me later.",
+            ),
+            (
+                "Send it first,call me later.",
+                "Send it first, and call me later.",
+                ("first,call", "first, and call"),
+                "Send it first, and call me later.",
+            ),
+            (
+                "Send it first , call me later .",
+                "Send it first, and call me later.",
+                ("first , call", "first, and call"),
+                "Send it first , and call me later .",
+            ),
+            (
+                "Send it first , 我 call later.",
+                "Send it first, and 我 call later.",
+                ("first , 我", "first, and 我"),
+                "Send it first , and 我 call later.",
+            ),
+            (
+                "Send it first , \"call\" me later.",
+                "Send it first, and \"call\" me later.",
+                ("first , \"call\"", "first, and \"call\""),
+                "Send it first , and \"call\" me later.",
+            ),
+            // More than one space: the model gets one, and the others stay.
+            (
+                "Send it first,  call me later.",
+                "Send it first, and call me later.",
+                ("first, call", "first, and call"),
+                "Send it first,  and call me later.",
+            ),
+            (
+                "Send it at first ,  call me later",
+                "Send it first, and call me later.",
+                ("at first , call", "first, and call"),
+                "Send it first ,  and call me later.",
+            ),
+            (
+                "Send it first,\r\ncall me later.",
+                "Send it first, and call me later.",
+                ("first, call", "first, and call"),
+                "Send it first,\r\nand call me later.",
+            ),
+            // Without a removed space.
+            (
+                "Send it first, \"call\" me later.",
+                "Send it first, and \"call\" me later.",
+                ("first, \"call\"", "first, and \"call\""),
+                "Send it first, and \"call\" me later.",
+            ),
+            (
+                "After that (or before) call me later.",
+                "After that (or before), call me later.",
+                ("before) call", "before), call"),
+                "After that (or before), call me later.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &[change, ("later", "later.")], 1.0);
+            assert_eq!(apply(original, &outcome), shown);
+        }
+    }
+
+    #[test]
+    fn an_addition_and_a_replacement_after_two_spaces_stay_together() {
+        let outcome = |space: &str| {
+            check(
+                &format!("Send it first,{space}call me later."),
+                "Send it first, and phone me later.",
+                &[("first, call", "first, and call"), ("call", "phone")],
+                1.0,
+            )
+        };
+        assert_eq!(
+            apply("Send it first,  call me later.", &outcome("  ")),
+            "Send it first, and phone me later."
+        );
+        assert_eq!(outcome("\r\n"), Outcome::Rejected(Rejection::LineBreak));
+    }
+
+    #[test]
+    fn an_addition_before_a_single_quote_does_not_overlap_the_next_fix() {
+        for (original, fixed, change, shown) in [
+            (
+                "Send it first,  'call' me later.",
+                "Send it first, and 'phone' me later.",
+                ("first, 'call'", "first, and 'phone'"),
+                "Send it first,  and 'phone' me later.",
+            ),
+            (
+                "Send it first, 'call' me later.",
+                "Send it first, and 'phone' me later.",
+                ("first, 'call'", "first, and 'phone'"),
+                "Send it first, and 'phone' me later.",
+            ),
+            (
+                "Send it first,  dogs' bark later.",
+                "Send it first, and dogs bark later.",
+                ("first, dogs' bark", "first, and dogs bark"),
+                "Send it first,  and dogs bark later.",
+            ),
+        ] {
+            let outcome = check(original, fixed, &[change], 1.0);
+            let Outcome::Fixed(fixes) = &outcome else {
+                panic!("{outcome:?}");
+            };
+            assert!(fixes.windows(2).all(|pair| pair[0].end <= pair[1].start));
+            assert_eq!(apply(original, &outcome), shown);
         }
     }
 
