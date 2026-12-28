@@ -395,8 +395,11 @@ impl RenderState {
         }
 
         if let Some(index) = self.highlighted_lint
-            && let Some(plan) = &self.fix_all
-            && let Some(positioned_lint) = self.lints().get(index)
+            && let Some(plan) = &mut self.fix_all
+            && let Some(positioned_lint) = self
+                .last_lints
+                .as_deref()
+                .and_then(|lints| lints.get(index))
         {
             if popup_window(screen_rects, &positioned_lint.rect) == Some(window) {
                 let (action, rendered) = render_fix_all_card(
@@ -405,6 +408,7 @@ impl RenderState {
                     egui::Rect::from_min_size(egui::Pos2::ZERO, window_rect.size()),
                     plan,
                     self.fix_all_opened.1,
+                    self.fix_all_opened.0.elapsed() < APPLY_DELAY,
                 );
                 let rendered = rendered.translate(window_rect.min.to_vec2());
                 self.rendered_popup = Some(PopupLayout {
@@ -412,11 +416,7 @@ impl RenderState {
                     flyout: rendered,
                 });
                 match action {
-                    // The second click of a double click on "Fix all" is not a confirmation.
-                    Some(FixAllAction::Apply) if self.fix_all_opened.0.elapsed() >= APPLY_DELAY => {
-                        self.apply_fix_all(index)
-                    }
-                    Some(FixAllAction::Apply) => {}
+                    Some(FixAllAction::Apply) => self.apply_fix_all(index),
                     Some(FixAllAction::Cancel) => self.close_popup(),
                     None => {}
                 }

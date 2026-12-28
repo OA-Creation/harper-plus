@@ -76,19 +76,25 @@ fn chinese(text: &str) -> Option<&'static str> {
         }
 
         // "Fix all" preview
-        "Apply" => "应用修改",
-        "Make these changes" => "按预览修改",
+        "Make all {count} changes" => "全部修改 {count} 处",
+        "Make {count} of {all} changes" => "修改选中的 {count} 处",
+        "Make the ticked changes" => "只改打勾的",
+        "Scroll down for more" => "往下滚看其余",
+        "Select none" => "全不选",
+        "Select all" => "全选",
+        "Click to include or leave out this change" => "点击选中或去掉这一处",
         "Cancel" => "取消",
         "Change nothing" => "不做任何修改",
         "The AI check is still running" => "AI 检查还没完成",
         "Close this and try again in a moment." => "请先关闭，稍后再试。",
         "Nothing to fix automatically" => "没有可以自动修复的错误",
-        "Fix all: 1 change" => "全部修复：1 处修改",
-        "Fix all: {count} changes" => "全部修复：{count} 处修改",
+        "1 change" => "共 1 处修改",
+        "{count} changes" => "共 {count} 处修改",
         "Not included: {count} with no fix or more than one fix. Check them one by one." => {
             "另有 {count} 处没有改法，或有多种改法，没有包括在内。请逐个查看。"
         }
-        "nothing" => "（无）",
+        "added" => "加上",
+        "removed" => "删除",
 
         // Kinds of errors
         "Agreement" => "一致",
