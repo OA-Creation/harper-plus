@@ -110,7 +110,6 @@ impl MacBroker {
     }
 
     /// Decides for which apps the text cursor is looked up too.
-    #[expect(dead_code, reason = "the strip is not connected yet")]
     pub fn with_text_cursor(mut self, wanted: impl Fn(&str) -> bool + 'static) -> Self {
         self.wants_cursor = Some(SendWrapper::new(Rc::new(wanted)));
         self

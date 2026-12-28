@@ -39,6 +39,7 @@ struct Screen {
     strip: StripState,
     width: f32,
     now: Instant,
+    cards: Vec<egui::Rect>,
 }
 
 struct Frame {
@@ -63,6 +64,7 @@ impl Screen {
             strip: StripState::default(),
             width,
             now: Instant::now(),
+            cards: Vec::new(),
         }
     }
 
@@ -74,7 +76,9 @@ impl Screen {
         };
         let mut result = (None, None);
         let output = self.context.clone().run_ui(input, |ui| {
-            result = self.strip.render(ui, &place(self.width), content, self.now);
+            result = self
+                .strip
+                .render(ui, &place(self.width), content, &self.cards, self.now);
         });
         let texts = output
             .shapes
@@ -260,4 +264,22 @@ fn a_short_strip_before_does_not_cut_off_the_versions() {
     screen.click(&long, "Casual");
     let whole = screen.settled(&long).bounds.unwrap();
     assert!(whole.height() > short.height() + 80.0, "{short} {whole}");
+}
+
+#[test]
+fn it_makes_way_for_a_card_in_the_same_place() {
+    let mut screen = Screen::new(800.0);
+    let bounds = screen.settled(&ready()).bounds.unwrap();
+    screen.cards = vec![egui::Rect::from_min_size(
+        bounds.min - egui::Vec2::splat(20.0),
+        egui::Vec2::splat(30.0),
+    )];
+    let hidden = screen.settled(&ready());
+    assert_eq!(hidden.bounds, None);
+    assert!(hidden.texts.is_empty());
+    screen.cards = vec![egui::Rect::from_min_size(
+        egui::Pos2::ZERO,
+        egui::Vec2::splat(30.0),
+    )];
+    assert_eq!(screen.settled(&ready()).bounds, Some(bounds));
 }

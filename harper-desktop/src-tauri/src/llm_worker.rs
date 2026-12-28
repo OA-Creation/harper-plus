@@ -447,24 +447,12 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     ///
     /// Call it only while the versions can be seen: otherwise nothing may be sent for them, and
     /// [`Self::cancel_rewrite`] stops what is on its way.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the strip is not connected yet")
-    )]
     pub fn rewrite(&mut self, text: &str, cursor: usize) -> Option<RewriteView> {
-        let found = self
-            .current
-            .as_ref()
-            .filter(|current| current.text == text && !self.key_failed.load(Ordering::Relaxed))
-            .and_then(|current| {
-                let sentences = current.sentences(&self.config);
-                let at = sentence_at_cursor(text, sentences, &self.config, cursor)?;
-                Some((current.corrections(&at), at))
-            });
-        let Some((corrections, at)) = found else {
+        let Some((current, at)) = self.cursor_sentence(text, cursor) else {
             self.rewrites.cancel();
             return None;
         };
+        let corrections = current.corrections(&at);
         let state = self.rewrites.state(&at.text, corrections)?;
         Some(RewriteView {
             span: at.span,
@@ -473,19 +461,26 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
         })
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the strip is not connected yet")
-    )]
+    /// Whether [`Self::rewrite`] has a sentence at `cursor`. Prepares and sends nothing.
+    pub fn has_rewrite(&self, text: &str, cursor: usize) -> bool {
+        self.cursor_sentence(text, cursor).is_some()
+    }
+
+    fn cursor_sentence(&self, text: &str, cursor: usize) -> Option<(&CurrentText, CursorSentence)> {
+        let current = self
+            .current
+            .as_ref()
+            .filter(|current| current.text == text && !self.key_failed.load(Ordering::Relaxed))?;
+        let sentences = current.sentences(&self.config);
+        let at = sentence_at_cursor(text, sentences, &self.config, cursor)?;
+        Some((current, at))
+    }
+
     pub fn cancel_rewrite(&mut self) {
         self.rewrites.cancel();
     }
 
     /// Sends the failed sentence at the cursor once more.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the strip is not connected yet")
-    )]
     pub fn retry_rewrite(&mut self) {
         self.rewrites.retry();
     }
@@ -493,7 +488,7 @@ impl<T: LlmTransport + 'static> LlmWorker<T> {
     /// Remembers a version that the user put into the text, so that it is not sent.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the strip is not connected yet")
+        expect(dead_code, reason = "no version can be put into the text yet")
     )]
     pub fn rewrite_applied(&mut self, version: &str) {
         self.rewrites.mark_applied(version.trim().to_owned());

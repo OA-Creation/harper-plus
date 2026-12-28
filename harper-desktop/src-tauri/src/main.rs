@@ -8,12 +8,12 @@ mod tray;
 mod windows;
 
 use self::debug_broker::DebugBroker;
-use self::highlighter::Highlighter;
+use self::highlighter::{Highlighter, StripAction, StripContent};
 use self::highlighter_service::HighlighterService;
 use self::tray::set_up_tray_menu;
 use crate::args::{Args, Command};
 use crate::communication::{Client, ProtocolError};
-use crate::config::{Config, Integration, OnboardingState};
+use crate::config::{Config, Integration, OnboardingState, RewriteSettings};
 use crate::debounce::{DebounceState, DebounceStatus};
 use crate::llm_worker::{LlmCheckRequest, LlmWorker, merge_llm_lints, platform_transport};
 use clap::Parser;
@@ -22,7 +22,7 @@ use harper_core::{
     linting::{Lint, LintGroup},
     spell::MergedDictionary,
 };
-use harper_llm::fix_all::VisibleLint;
+use harper_llm::{LlmTransport, fix_all::VisibleLint};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io::stderr;
@@ -35,7 +35,7 @@ use tauri::Manager as _;
 use tracing::{Level, error};
 use tracing_subscriber::FmtSubscriber;
 
-use crate::os_broker::{AccessibilityPermissionStatus, OsBroker};
+use crate::os_broker::{AccessibilityPermissionStatus, OsBroker, TextCursor};
 use crate::ui_language::UiLanguage;
 use tokio::{
     io::{Stdin, Stdout},
@@ -292,6 +292,8 @@ pub fn popup_debug() {
         |_| {},
         || false,
         || {},
+        |_| None,
+        |_, _| {},
     )
     .unwrap();
     highlighter.run_window_for_each_monitor().unwrap();
@@ -380,7 +382,13 @@ pub fn run_highlighter(has_parent: bool) {
         let last_source = RefCell::new(None);
         let source_llm_worker = llm_worker.clone();
         let focus_cache = debounce.clone();
+        let cursor_snapshot = config_snapshot.clone();
+        let cursor_integrations = integrations.clone();
         broker
+            .with_text_cursor(move |app_id| {
+                cursor_snapshot.borrow().rewrites.is_shown()
+                    && ai_enabled_for_app(&cursor_integrations, app_id)
+            })
             .with_focus_change(move || focus_cache.borrow_mut().pause())
             .with_input_policy(move || {
                 let current = objc2::MainThreadMarker::new().and_then(current_id);
@@ -511,6 +519,47 @@ pub fn run_highlighter(has_parent: bool) {
     #[cfg(not(target_os = "macos"))]
     let send_checks = move || send_llm_worker.borrow_mut().send(|| true);
     let refresh_llm_worker = llm_worker.clone();
+    let strip_llm_worker = llm_worker.clone();
+    let strip_snapshot = config_snapshot.clone();
+    let strip_integrations = integrations.clone();
+    let strip_content = move |cursor: Option<&TextCursor>| {
+        let mut worker = strip_llm_worker.borrow_mut();
+        let config = strip_snapshot.borrow();
+        let cursor = cursor.filter(|cursor| {
+            config.rewrites.is_shown() && ai_enabled_for_app(&strip_integrations, &cursor.app_id)
+        });
+        strip_for_cursor(&mut worker, &config.rewrites, cursor)
+    };
+    let click_llm_worker = llm_worker.clone();
+    let click_snapshot = config_snapshot.clone();
+    let click_client = client.clone();
+    let click_runtime = sync_runtime.clone();
+    let strip_clicked = move |app_id: &str, action: StripAction| {
+        let open = match action {
+            StripAction::Retry => return click_llm_worker.borrow_mut().retry_rewrite(),
+            StripAction::Open => true,
+            StripAction::Fold => false,
+        };
+        if !open {
+            click_llm_worker.borrow_mut().cancel_rewrite();
+        }
+        let previous = click_snapshot
+            .borrow_mut()
+            .rewrites
+            .open
+            .insert(app_id.to_owned(), open);
+        if !has_parent || previous == Some(open) {
+            return;
+        }
+        if let Err(error) = click_runtime.block_on(
+            click_client
+                .lock()
+                .expect("IPC client lock poisoned")
+                .set_rewrites_open(app_id, open),
+        ) {
+            eprintln!("failed to save the folded strip: {error}");
+        }
+    };
     let cancel_checks = move || llm_worker.borrow_mut().cancel();
 
     let ignore_lint = move |lint: &Lint, document: &Document| {
@@ -591,6 +640,11 @@ pub fn run_highlighter(has_parent: bool) {
             &refresh_runtime,
         ) {
             Ok(config) => {
+                let switched =
+                    config.rewrites.is_shown() != refresh_snapshot.borrow().rewrites.is_shown();
+                if switched {
+                    refresh_llm_worker.borrow_mut().cancel_rewrite();
+                }
                 if apply_highlighter_config(
                     config,
                     &refresh_ignored_lints,
@@ -605,7 +659,7 @@ pub fn run_highlighter(has_parent: bool) {
                     refresh_llm_worker.borrow_mut().unprepare();
                     return true;
                 }
-                false
+                switched
             }
             Err(error) => {
                 eprintln!("failed to refresh highlighter config: {error}");
@@ -626,6 +680,8 @@ pub fn run_highlighter(has_parent: bool) {
         disable_rule,
         refresh_config,
         open_settings,
+        strip_content,
+        strip_clicked,
     )
     .and_then(Highlighter::run_window_for_each_monitor)
     {
@@ -638,6 +694,36 @@ pub fn run_highlighter(has_parent: bool) {
 struct IntegrationState {
     integrations: Vec<Integration>,
     auto_enable_new_apps: bool,
+}
+
+/// What the strip shows at `cursor`. Only an open strip asks for the two versions.
+fn strip_for_cursor<T: LlmTransport + 'static>(
+    worker: &mut LlmWorker<T>,
+    settings: &RewriteSettings,
+    cursor: Option<&TextCursor>,
+) -> Option<StripContent> {
+    let Some(TextCursor {
+        app_id,
+        text,
+        offset,
+        ..
+    }) = cursor
+    else {
+        worker.cancel_rewrite();
+        return None;
+    };
+    // In the corner of the window, the strip starts folded.
+    if !settings.open.get(app_id).copied().unwrap_or(false) {
+        worker.cancel_rewrite();
+        return worker
+            .has_rewrite(text, *offset)
+            .then_some(StripContent::Folded);
+    }
+    let view = worker.rewrite(text, *offset)?;
+    Some(StripContent::Open {
+        among_others: view.sentence.trim() != text.trim(),
+        view,
+    })
 }
 
 /// Whether text from this app may be sent to the AI service. Unknown apps are never allowed.

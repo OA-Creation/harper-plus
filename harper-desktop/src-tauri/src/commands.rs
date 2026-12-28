@@ -606,7 +606,10 @@ async fn set_ui_language<R: Runtime>(
         config.ui_language = previous;
         return Err(error.to_string());
     }
-    if let Err(error) = crate::tray::set_tray_language(&app, ui_language) {
+    let shows_rewrites = config.rewrites.is_shown();
+    // The menu may wait for the main thread, which can be waiting for the settings.
+    drop(config);
+    if let Err(error) = crate::tray::update_tray_menu(&app, ui_language, shows_rewrites) {
         tracing::error!("Could not change the language of the menu: {error}");
     }
     Ok(())

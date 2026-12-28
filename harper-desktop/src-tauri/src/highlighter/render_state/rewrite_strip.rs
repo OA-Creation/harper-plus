@@ -19,6 +19,8 @@ const BOTH_VERSIONS_WIDTH: f32 = 340.0;
 const TEXT_LINE_HEIGHT: f32 = 18.0;
 const PADDING: f32 = 11.0;
 const LINE_HEIGHT: f32 = 30.0;
+/// An open strip needs this much to show any of its states. Longer versions scroll.
+const MIN_HEIGHT: f32 = 130.0;
 /// How long the strip says that the sentence is already natural.
 const NATURAL_TIME: Duration = Duration::from_secs(3);
 
@@ -42,6 +44,14 @@ pub enum StripContent {
     },
 }
 
+/// The strip for the editor that was just read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    pub app_id: String,
+    pub place: StripPlace,
+    pub content: StripContent,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripAction {
     Open,
@@ -55,32 +65,48 @@ pub struct StripState {
     shows_casual: bool,
     /// The natural sentence that is shown, and since when.
     natural: Option<(String, Instant)>,
-    /// What was drawn last, with its width and height.
-    measured: Option<(StripContent, f32, f32)>,
+    /// What was drawn last, with the greatest size it could have and its height.
+    measured: Option<(StripContent, egui::Vec2, f32)>,
+}
+
+fn width_at(place: &StripPlace, viewport: egui::Rect) -> f32 {
+    (place.window.intersect(viewport).width() - 2.0 * MARGIN).min(MAX_WIDTH)
+}
+
+/// Whether an open strip can be seen at `place` beside the open `cards`.
+pub fn has_room(place: &StripPlace, viewport: egui::Rect, cards: &[egui::Rect]) -> bool {
+    let size = egui::vec2(width_at(place, viewport), MIN_HEIGHT);
+    size.x > 0.0
+        && place
+            .find(viewport, size)
+            .is_some_and(|bounds| !cards.iter().any(|card| card.intersects(bounds)))
 }
 
 impl StripState {
-    /// Draws the strip at `place` in the window coordinates of `ui`. Returns the click and the
-    /// bounds, which are `None` while nothing can be seen.
+    /// Draws the strip at `place` in the window coordinates of `ui`, unless it would cover one of
+    /// the open `cards`. Returns the click and the bounds, which are `None` while nothing can be
+    /// seen.
     pub fn render(
         &mut self,
         ui: &mut egui::Ui,
         place: &StripPlace,
         content: &StripContent,
+        cards: &[egui::Rect],
         now: Instant,
     ) -> (Option<StripAction>, Option<egui::Rect>) {
         let content = self.after_natural(ui, content, now);
         let folded = content == StripContent::Folded;
         let viewport = ui.ctx().content_rect();
-        let width = (place.window.intersect(viewport).width() - 2.0 * MARGIN).min(MAX_WIDTH);
-        let max_height = viewport.height() / 3.0;
+        let width = width_at(place, viewport);
+        let max_height = (viewport.height() / 3.0).min(place.room(viewport));
+        let max_size = egui::vec2(width, max_height);
 
         // The height decides whether the strip fits next to the cursor, so new content is measured
         // before it is shown.
         let known = self
             .measured
             .as_ref()
-            .filter(|(old, old_width, _)| *old == content && *old_width == width)
+            .filter(|(old, old_size, _)| *old == content && *old_size == max_size)
             .map(|(.., height)| *height);
         let pill = folded.then(|| pill_galley(ui));
         let size = pill
@@ -88,7 +114,9 @@ impl StripState {
             .map_or(egui::vec2(width, known.unwrap_or(max_height)), |galley| {
                 egui::vec2(galley.size().x + 24.0, LINE_HEIGHT)
             });
-        let bounds = place.find(viewport, size);
+        let bounds = place
+            .find(viewport, size)
+            .filter(|bounds| !cards.iter().any(|card| card.intersects(*bounds)));
         if width <= 0.0 || bounds.is_none() && (folded || known.is_some()) {
             return (None, None);
         }
@@ -104,7 +132,7 @@ impl StripState {
                     ui.set_invisible();
                 }
                 // Otherwise the size of the last frame would limit the new content.
-                ui.set_max_size(egui::vec2(width, max_height));
+                ui.set_max_size(max_size);
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 match (&content, pill) {
                     (StripContent::Open { view, among_others }, _) => {
@@ -116,7 +144,7 @@ impl StripState {
             });
         let rect = drawn.response.rect;
         if !folded && known.is_none_or(|height| (height - rect.height()).abs() > 0.5) {
-            self.measured = Some((content, width, rect.height()));
+            self.measured = Some((content, max_size, rect.height()));
             ui.ctx().request_repaint();
         }
         (drawn.inner, visible.then_some(rect))

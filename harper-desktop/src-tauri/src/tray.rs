@@ -6,7 +6,7 @@ use tauri::tray::TrayIconBuilder;
 use tokio::time::sleep;
 use tracing::error;
 
-use tauri::menu::{Menu, MenuBuilder};
+use tauri::menu::{CheckMenuItemBuilder, Menu, MenuBuilder};
 use tauri::{AppHandle, Manager, Runtime, State};
 use tokio::runtime::Runtime as AsyncRuntime;
 use tokio::sync::Mutex;
@@ -18,14 +18,23 @@ use crate::ui_text::tr_in;
 use crate::windows::{open_issue_report, show_editor_window, show_settings_window};
 
 const TRAY_ID: &str = "main";
+const REWRITES_ID: &str = "show-rewrites";
 
 /// Defines the layout of the tray menu.
 fn tray_menu<R: Runtime, M: Manager<R>>(
     manager: &M,
     language: UiLanguage,
+    shows_rewrites: bool,
 ) -> tauri::Result<Menu<R>> {
+    let rewrites = CheckMenuItemBuilder::with_id(
+        REWRITES_ID,
+        tr_in(language, "Show Formal and Casual Versions"),
+    )
+    .checked(shows_rewrites)
+    .build(manager)?;
     MenuBuilder::new(manager)
         .text("toggle-service", tr_in(language, "Toggle Service"))
+        .item(&rewrites)
         .text("open-editor", tr_in(language, "Open Editor"))
         .text("settings", tr_in(language, "Settings"))
         .text("report-issue", tr_in(language, "Report Issue"))
@@ -33,14 +42,31 @@ fn tray_menu<R: Runtime, M: Manager<R>>(
         .build()
 }
 
-pub fn set_tray_language<R: Runtime>(
+pub fn update_tray_menu<R: Runtime>(
     app: &AppHandle<R>,
     language: UiLanguage,
+    shows_rewrites: bool,
 ) -> tauri::Result<()> {
     match app.tray_by_id(TRAY_ID) {
-        Some(tray) => tray.set_menu(Some(tray_menu(app, language)?)),
+        Some(tray) => tray.set_menu(Some(tray_menu(app, language, shows_rewrites)?)),
         None => Ok(()),
     }
+}
+
+/// Turns the strip with the formal and the casual versions on or off.
+fn toggle_rewrites(app: &AppHandle) {
+    let config: State<Arc<Mutex<Config>>> = app.state();
+    let mut config = config.blocking_lock();
+    let shown = !config.rewrites.is_shown();
+    if let Err(error) = config.change_rewrites(|rewrites| rewrites.shown = Some(shown)) {
+        error!("Could not save the menu switch: {error}");
+    }
+    // The menu has already moved the tick, also when saving failed.
+    let _ = update_tray_menu(app, config.ui_language, config.rewrites.is_shown())
+        .inspect_err(|err| error!("Could not update the menu: {err}"));
+    drop(config);
+    #[cfg(target_os = "macos")]
+    crate::mac_broker::notifications::post_settings_changed();
 }
 
 pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
@@ -49,12 +75,15 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
 
     let initial_is_running = highlighter_service.is_running();
     let config: State<Arc<Mutex<Config>>> = app.state();
-    let language = config.blocking_lock().ui_language;
+    let menu = {
+        let config = config.blocking_lock();
+        tray_menu(app, config.ui_language, config.rewrites.is_shown())?
+    };
 
     let tray_icon = TrayIconBuilder::with_id(TRAY_ID)
         .icon(menu_bar_icon(initial_is_running)?)
         .icon_as_template(cfg!(target_os = "macos"))
-        .menu(&tray_menu(app, language)?)
+        .menu(&menu)
         .on_menu_event(move |app, event| {
             let event_id = event.id().0.as_str();
 
@@ -66,6 +95,7 @@ pub fn set_up_tray_menu(app: &AppHandle) -> tauri::Result<()> {
                         .toggle()
                         .inspect_err(|err| error!("Could not toggle highlighter: {err}"));
                 }
+                REWRITES_ID => toggle_rewrites(app),
                 "open-editor" => {
                     let _ = show_editor_window(app)
                         .inspect_err(|err| error!("Could not open the editor window: {err}"));

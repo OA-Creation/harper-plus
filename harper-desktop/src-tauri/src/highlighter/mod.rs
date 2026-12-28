@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 
 pub use error::Error;
 pub use fonts::draws_chinese;
+pub use render_state::rewrite_strip::{StripAction, StripContent};
 use window_manager::{WindowManager, WindowManagerCallbacks};
 
 use harper_core::{Document, linting::Lint};
 use harper_llm::fix_all::VisibleLint;
 
 use crate::fix_all::FixAllList;
-use crate::os_broker::{LintText, OsBroker};
+use crate::os_broker::{LintText, OsBroker, TextCursor};
 use crate::rect::ActionableLint;
 
 type PlanFixAll = Box<dyn FnMut(&str, &[VisibleLint]) -> FixAllList>;
@@ -26,6 +27,8 @@ type AddToDictionary = Box<dyn FnMut(&str)>;
 type DisableRule = Box<dyn FnMut(&str)>;
 type RefreshConfig = Box<dyn FnMut() -> bool>;
 type OpenSettings = Box<dyn FnMut()>;
+type StripContentAt = Box<dyn FnMut(Option<&TextCursor>) -> Option<StripContent>>;
+type StripClicked = Box<dyn FnMut(&str, StripAction)>;
 
 /// Public entry point for the screen highlighter system.
 ///
@@ -50,6 +53,8 @@ impl Highlighter {
         disable_rule: impl FnMut(&str) + 'static,
         refresh_config: impl FnMut() -> bool + 'static,
         open_settings: impl FnMut() + 'static,
+        strip_content: impl FnMut(Option<&TextCursor>) -> Option<StripContent> + 'static,
+        strip_clicked: impl FnMut(&str, StripAction) + 'static,
     ) -> Result<Self, Error> {
         let lint_text: LintText = Box::new(lint_text);
         let plan_fix_all: PlanFixAll = Box::new(plan_fix_all);
@@ -61,6 +66,8 @@ impl Highlighter {
         let disable_rule: DisableRule = Box::new(disable_rule);
         let refresh_config: RefreshConfig = Box::new(refresh_config);
         let open_settings: OpenSettings = Box::new(open_settings);
+        let strip_content: StripContentAt = Box::new(strip_content);
+        let strip_clicked: StripClicked = Box::new(strip_clicked);
 
         Ok(Self {
             window_manager: WindowManager::new(
@@ -76,6 +83,8 @@ impl Highlighter {
                     disable_rule,
                     refresh_config,
                     open_settings,
+                    strip_content,
+                    strip_clicked,
                 },
             )?,
         })

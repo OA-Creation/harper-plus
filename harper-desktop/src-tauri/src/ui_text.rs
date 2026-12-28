@@ -46,6 +46,7 @@ fn chinese(text: &str) -> Option<&'static str> {
     Some(match text {
         // Menu bar
         "Toggle Service" => "开始或暂停检查",
+        "Show Formal and Casual Versions" => "显示书面和口语说法",
         "Open Editor" => "打开编辑器",
         "Settings" => "设置",
         "Report Issue" => "反馈问题",

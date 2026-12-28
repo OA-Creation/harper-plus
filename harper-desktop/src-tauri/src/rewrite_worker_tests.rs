@@ -321,3 +321,44 @@ fn unsuitable_sentences_are_not_sent() {
     }
     assert!(sent(&transport).is_empty());
 }
+
+#[test]
+fn only_an_open_strip_asks_for_the_versions() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let text = format!("{LUNCH} {LUNCH}");
+    finish(&mut worker, &text);
+    let cursor = crate::os_broker::TextCursor {
+        app_id: "org.example.Chat".to_owned(),
+        text: text.clone(),
+        offset: text.len(),
+        line: crate::rect::Rect::new(0.0, 0.0, 1.0, 1.0),
+        window: crate::rect::Rect::new(0.0, 0.0, 1.0, 1.0),
+    };
+    let mut settings = crate::config::RewriteSettings::default();
+    let mut content = |worker: &mut Worker, open| {
+        settings.open.insert(cursor.app_id.clone(), open);
+        let content = crate::strip_for_cursor(worker, &settings, Some(&cursor));
+        worker.send(|| true);
+        content
+    };
+    use crate::highlighter::StripContent;
+
+    assert_eq!(content(&mut worker, false), Some(StripContent::Folded));
+    assert!(worker.rewrites.target.is_none());
+    let mut shown = None;
+    wait_until("the versions are shown", || {
+        shown = content(&mut worker, true);
+        matches!(&shown, Some(StripContent::Open { view, .. }) if view.state != RewriteState::Waiting)
+    });
+    let Some(StripContent::Open { view, among_others }) = shown else {
+        unreachable!()
+    };
+    assert_eq!(Some(view.state), ready(LUNCH));
+    assert!(among_others);
+    assert_eq!(sent(&transport).len(), 1);
+
+    assert_eq!(content(&mut worker, false), Some(StripContent::Folded));
+    assert!(worker.rewrites.target.is_none());
+    assert_eq!(crate::strip_for_cursor(&mut worker, &settings, None), None);
+}

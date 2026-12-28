@@ -14,15 +14,19 @@ use super::Error;
 use super::IgnoreLint;
 use super::OpenSettings;
 use super::RefreshConfig;
-use super::render_state::{HitTarget, RenderState};
+use super::render_state::{
+    HitTarget, RenderState, rect_bounds, rewrite_strip::Strip, strip_place::StripPlace,
+};
 use super::window::Window;
 use super::{CancelChecks, SendChecks};
 use super::{MatchingAiLint, PlanFixAll};
+use super::{StripClicked, StripContentAt};
 use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
 const OS_POLL_INTERVAL: Duration = Duration::from_millis(16);
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const STRIP_KEPT_AFTER_FAILURE: Duration = Duration::from_millis(150);
 const OVERLAY_RESUME_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
 // Keep the event loop responsive while the pointer rests on a popup (harperSwift
@@ -75,6 +79,8 @@ pub struct WindowManager {
     disable_rule: DisableRule,
     refresh_config: RefreshConfig,
     open_settings: OpenSettings,
+    strip_content: StripContentAt,
+    strip_clicked: StripClicked,
 }
 
 pub struct WindowManagerCallbacks {
@@ -92,6 +98,10 @@ pub struct WindowManagerCallbacks {
     pub disable_rule: DisableRule,
     pub refresh_config: RefreshConfig,
     pub open_settings: OpenSettings,
+    /// What the strip shows for the text cursor of the latest read. `None` stops its request.
+    pub strip_content: StripContentAt,
+    /// Handles a click on the strip in an app.
+    pub strip_clicked: StripClicked,
 }
 
 impl WindowManager {
@@ -122,6 +132,8 @@ impl WindowManager {
             disable_rule: callbacks.disable_rule,
             refresh_config: callbacks.refresh_config,
             open_settings: callbacks.open_settings,
+            strip_content: callbacks.strip_content,
+            strip_clicked: callbacks.strip_clicked,
         })
     }
 
@@ -161,6 +173,8 @@ impl WindowManager {
                 disable_rule: self.disable_rule,
                 refresh_config: self.refresh_config,
                 open_settings: self.open_settings,
+                strip_content: self.strip_content,
+                strip_clicked: self.strip_clicked,
             },
         );
 
@@ -227,6 +241,9 @@ struct WindowManagerApp {
     lint_text: LintText,
     send_checks: SendChecks,
     cancel_checks: CancelChecks,
+    strip_content: StripContentAt,
+    /// When the text cursor was found last.
+    strip_read: Instant,
     last_config_poll: Instant,
     next_os_poll: Instant,
     #[cfg(target_os = "macos")]
@@ -259,11 +276,14 @@ impl WindowManagerApp {
                 callbacks.open_settings,
                 callbacks.plan_fix_all,
                 callbacks.matching_ai_lint,
+                callbacks.strip_clicked,
             ),
             os_broker,
             lint_text: callbacks.lint_text,
             send_checks: callbacks.send_checks,
             cancel_checks: callbacks.cancel_checks,
+            strip_content: callbacks.strip_content,
+            strip_read: Instant::now(),
             last_config_poll: Instant::now(),
             next_os_poll: Instant::now(),
             #[cfg(target_os = "macos")]
@@ -284,7 +304,9 @@ impl WindowManagerApp {
     fn read_rect_updates(&mut self) {
         #[cfg(target_os = "macos")]
         {
+            // The strip must follow the window, so it needs every read.
             if self.render_state.popup_layout().is_some()
+                && !self.render_state.has_strip()
                 && let Some(last) = self.last_ax_read
                 && let Some(cursor) = self.os_broker.cursor_position()
                 && defer_popup_read(
@@ -308,6 +330,7 @@ impl WindowManagerApp {
             (self.cancel_checks)();
         }
 
+        let strip_changed = self.update_strip(boxes.is_some() && !linted);
         let changed = match boxes {
             Some(lints) => self.render_state.set_lints(lints),
             #[cfg(target_os = "macos")]
@@ -318,9 +341,37 @@ impl WindowManagerApp {
             #[cfg(not(target_os = "macos"))]
             None => false,
         };
-        if changed {
+        if changed || strip_changed {
             self.request_redraws();
         }
+    }
+
+    /// Shows the strip for the text cursor of the read that just ended. Its place is used only
+    /// until the next read. While an editor is there but its cursor could not be read, the strip
+    /// stays for a moment, like the marks, so that one failure does not repeat a paid request.
+    fn update_strip(&mut self, no_editor: bool) -> bool {
+        let cursor = self.os_broker.take_text_cursor();
+        if cursor.is_none() && !no_editor && self.strip_read.elapsed() < STRIP_KEPT_AFTER_FAILURE {
+            return false;
+        }
+        self.strip_read = Instant::now();
+        let screens: Vec<_> = self.windows.iter().map(Window::screen_rect).collect();
+        let found = cursor
+            .map(|cursor| {
+                let place = StripPlace {
+                    window: rect_bounds(&cursor.window),
+                    line: rect_bounds(&cursor.line),
+                };
+                (cursor, place)
+            })
+            .filter(|(_, place)| self.render_state.has_room_for_strip(place, &screens));
+        let content = (self.strip_content)(found.as_ref().map(|(cursor, _)| cursor));
+        let strip = found.zip(content).map(|((cursor, place), content)| Strip {
+            app_id: cursor.app_id,
+            place,
+            content,
+        });
+        self.render_state.set_strip(strip)
     }
 
     fn request_redraws(&self) {
@@ -369,6 +420,7 @@ impl WindowManagerApp {
         // Empty geometry also closes the popup. Do not resurrect an old selection or stale
         // highlights if the first accessibility read after restoring visibility fails.
         self.render_state.set_lints(Vec::new());
+        self.render_state.set_strip(None);
         self.hovered_lint = None;
         for window in &self.windows {
             // Restore visibility even if orderOut previously marked the window occluded. Waiting
@@ -385,6 +437,7 @@ impl WindowManagerApp {
     fn refresh_config(&mut self) {
         if (self.refresh_config)() {
             self.render_state.set_lints(Vec::new());
+            self.render_state.set_strip(None);
             self.hovered_lint = None;
             self.next_os_poll = Instant::now();
             self.request_redraws();
@@ -563,7 +616,7 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
                 | WindowEvent::ScaleFactorChanged { .. }
         ) {
             // Old screen-space bounds must not intercept input before the new owner frame.
-            self.render_state.invalidate_popup_bounds();
+            self.render_state.invalidate_bounds();
             self.request_redraws();
         }
 
@@ -670,7 +723,11 @@ mod tests {
     use super::*;
     use crate::debug_broker::DebugBroker;
     use crate::fix_all::FixAllList;
-    use crate::os_broker::{AccessibilityPermissionStatus, AppSearchResult, LintCallback};
+    use crate::highlighter::StripContent;
+    use crate::os_broker::{
+        AccessibilityPermissionStatus, AppSearchResult, LintCallback, TextCursor,
+    };
+    use crate::rect::Rect;
     use std::{cell::Cell, cell::RefCell, rc::Rc};
 
     #[test]
@@ -785,6 +842,7 @@ mod tests {
     struct FakeBroker {
         hidden: Rc<Cell<bool>>,
         read_fails: Rc<Cell<bool>>,
+        text_cursor: Rc<RefCell<Option<TextCursor>>>,
     }
 
     impl OsBroker for FakeBroker {
@@ -794,6 +852,10 @@ mod tests {
             }
             lint_text("com.example.editor", "Some text");
             DebugBroker.get_boxes(lint_text)
+        }
+
+        fn take_text_cursor(&mut self) -> Option<TextCursor> {
+            self.text_cursor.borrow().clone()
         }
 
         fn cursor_position(&self) -> Option<egui::Pos2> {
@@ -829,12 +891,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn switching_to_an_unchecked_input_source_clears_marks_and_popup() {
-        let broker = FakeBroker::default();
-        let calls = Rc::new(RefCell::new(Vec::new()));
+    fn app(broker: &FakeBroker, calls: &Rc<RefCell<Vec<&'static str>>>) -> WindowManagerApp {
         let (read, cancelled) = (calls.clone(), calls.clone());
-        let mut app = WindowManagerApp::new(
+        WindowManagerApp::new(
             Vec::new(),
             Box::new(broker.clone()),
             WindowManagerCallbacks {
@@ -851,8 +910,17 @@ mod tests {
                 disable_rule: Box::new(|_| {}),
                 refresh_config: Box::new(|| false),
                 open_settings: Box::new(|| {}),
+                strip_content: Box::new(|cursor| cursor.map(|_| StripContent::Folded)),
+                strip_clicked: Box::new(|_, _| {}),
             },
-        );
+        )
+    }
+
+    #[test]
+    fn switching_to_an_unchecked_input_source_clears_marks_and_popup() {
+        let broker = FakeBroker::default();
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let mut app = app(&broker, &calls);
         let mark = DebugBroker.cursor_position().unwrap();
 
         app.read_rect_updates();
@@ -879,5 +947,59 @@ mod tests {
         app.update_overlay_visibility().unwrap();
         app.read_rect_updates();
         assert_eq!(app.render_state.hit_target_at_pos(mark), HitTarget::None);
+    }
+
+    #[test]
+    fn the_strip_follows_each_read_and_disappears_with_the_editor() {
+        let broker = FakeBroker::default();
+        let mut app = app(&broker, &Rc::default());
+        let context = super::super::fonts::context();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1512.0, 982.0));
+        // Whether a click in the lower right corner of the window would reach the strip.
+        let in_corner = |app: &mut WindowManagerApp, window: Rect| {
+            app.read_rect_updates();
+            let _ = context.run_ui(egui::RawInput::default(), |ui| {
+                app.render_state.render(ui, &[screen], 0)
+            });
+            // The next read finds the same, and nothing is drawn before the hit test.
+            app.read_rect_updates();
+            let corner = rect_bounds(&window).max - egui::Vec2::splat(20.0);
+            app.render_state.hit_target_at_pos(corner) == HitTarget::Popup
+        };
+        let put = |window| {
+            broker.text_cursor.replace(Some(TextCursor {
+                app_id: "com.example.editor".to_owned(),
+                text: "Some text".to_owned(),
+                offset: 9,
+                line: Rect::new(320.0, 330.0, 8.0, 18.0),
+                window,
+            }));
+        };
+        let first = Rect::new(300.0, 200.0, 700.0, 500.0);
+        let wider = Rect::new(300.0, 200.0, 1000.0, 600.0);
+        put(first);
+        assert!(in_corner(&mut app, first));
+        put(wider);
+        assert!(in_corner(&mut app, wider));
+        assert!(!in_corner(&mut app, first));
+
+        // Without room for the open strip, nothing may be asked for.
+        put(Rect::new(300.0, 300.0, 700.0, 150.0));
+        app.read_rect_updates();
+        assert!(!app.render_state.set_strip(None), "it has no room");
+        put(wider);
+        assert!(in_corner(&mut app, wider));
+
+        // One failed read keeps it, a lasting failure does not.
+        broker.text_cursor.replace(None);
+        assert!(in_corner(&mut app, wider));
+        app.strip_read -= STRIP_KEPT_AFTER_FAILURE;
+        assert!(!in_corner(&mut app, wider));
+
+        put(wider);
+        assert!(in_corner(&mut app, wider));
+        broker.hidden.set(true);
+        app.update_overlay_visibility().unwrap();
+        assert!(!app.render_state.set_strip(None), "it is already gone");
     }
 }
