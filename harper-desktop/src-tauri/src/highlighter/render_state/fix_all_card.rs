@@ -3,7 +3,7 @@
 use egui::text::{LayoutJob, TextFormat};
 use harper_llm::fix_all::PreviewPart;
 
-use super::popup_layout::{ANCHOR_GAP, popup_layout};
+use super::popup_layout::popup_layout;
 use super::render_lint_card::{
     BUTTON_BACKGROUND, ButtonContent, DISMISS_BACKGROUND, MUTED_TEXT_COLOR, TEXT_COLOR,
     flyout_button, show_card,
@@ -37,21 +37,19 @@ pub fn render_fix_all_card(
     plan: &FixAllPlan,
     preview: u64,
 ) -> (Option<FixAllAction>, egui::Rect) {
-    let size = egui::vec2(CARD_WIDTH, CARD_HEIGHT);
-    let mut bounds = popup_layout(anchor, viewport, size, egui::Vec2::ZERO, 0.0).list;
     let last_height = ui
         .ctx()
         .memory(|memory| memory.area_rect(CARD_NAME))
         .map(|rect| rect.height());
-    // Above the anchor, a card that is shorter than the limit must still end next to it.
-    if bounds.bottom() <= anchor.y as f32
-        && let Some(height) = last_height.filter(|height| *height < bounds.height())
-    {
-        bounds = bounds.translate(egui::vec2(
-            0.0,
-            anchor.y as f32 - ANCHOR_GAP - height - bounds.top(),
-        ));
-    }
+    let place = |height| {
+        let size = egui::vec2(CARD_WIDTH, height);
+        popup_layout(anchor, viewport, size, egui::Vec2::ZERO, 0.0).list
+    };
+    // The real height decides the place, so that a short card stays next to the text.
+    let bounds = egui::Rect::from_min_size(
+        place(last_height.unwrap_or(CARD_HEIGHT)).min,
+        place(CARD_HEIGHT).size(),
+    );
     let ready = matches!(plan, FixAllPlan::Ready(list) if list.changes().next().is_some());
 
     // Each preview starts at the top, not where an earlier one was scrolled to.

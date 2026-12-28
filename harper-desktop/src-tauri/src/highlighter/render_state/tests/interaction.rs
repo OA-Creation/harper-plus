@@ -345,18 +345,51 @@ fn fix_all_previews_mixed_text_and_writes_it_only_after_a_later_apply() {
 }
 
 #[test]
-fn a_short_fix_all_card_above_the_text_ends_next_to_it() {
-    let (mut overlay, _) = fixable(ready);
-    let bottom = SCREENS[0].height() as f64 - 40.0;
-    for lint in overlay.state.last_lints.as_mut().unwrap() {
-        lint.rect.y = bottom;
+fn a_fix_all_card_stays_next_to_the_text_and_on_the_screen() {
+    let screen = SCREENS[0].height();
+    for (y, on_top) in [
+        (100.0, false),
+        (screen - 40.0, true),
+        (screen + 100.0, true),
+    ] {
+        let (mut overlay, _) = fixable(ready);
+        overlay.click("See all 2 places");
+        for lint in overlay.state.last_lints.as_mut().unwrap() {
+            lint.rect.y = y as f64;
+        }
+        overlay.texts();
+
+        let lint = overlay.state.lints()[0].rect;
+        let card = overlay.state.popup_layout().unwrap().list;
+        assert!(card.top() > 0.0 && card.bottom() < screen, "{card:?}");
+        if y < screen {
+            let gap = if on_top {
+                y - card.bottom()
+            } else {
+                card.top() - (lint.y + lint.height) as f32
+            };
+            assert!((0.0..5.0).contains(&gap), "{y}: {card:?}");
+        }
     }
+}
 
-    overlay.click("See all 2 places");
-    overlay.texts();
-
-    let card = overlay.state.popup_layout().unwrap().list;
-    assert!((bottom as f32 - card.bottom()).abs() < 5.0, "{card:?}");
+#[test]
+fn a_short_fix_all_card_fits_above_the_text_on_a_low_screen() {
+    let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 480.0));
+    let anchor = Rect::new(100.0, 335.0, 40.0, 20.0);
+    let context = super::super::super::fonts::context();
+    let mut card = egui::Rect::NOTHING;
+    for _ in 0..4 {
+        let _ = context.run_ui(egui::RawInput::default(), |ui| {
+            card = render_fix_all_card(ui, &anchor, viewport, &FixAllPlan::Wait, 1).1;
+        });
+    }
+    let gap = 335.0 - card.bottom();
+    let below = card.top() - 355.0;
+    assert!(
+        (0.0..5.0).contains(&gap) || (0.0..5.0).contains(&below),
+        "{card:?}"
+    );
 }
 
 #[test]
