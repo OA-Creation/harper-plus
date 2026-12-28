@@ -16,6 +16,10 @@ import AiModelPicker from './AiModelPicker.svelte';
 
 /** The settings of one AI service. Use a new instance for another entry. */
 export let entry: AiServiceEntry;
+/** Whether another entry uses the same key. */
+export let keyShared = false;
+export let canMoveUp = false;
+export let canMoveDown = false;
 /** Saves a change of the entry, and gives whether that worked. */
 export let save: (change: Partial<AiServiceEntry>) => Promise<boolean>;
 /** Both give whether they worked, and show an error themselves. */
@@ -24,6 +28,9 @@ export let deleteKey: (service: AiService) => Promise<boolean>;
 
 const dispatch = createEventDispatcher<{
 	key: boolean;
+	tested: boolean | null;
+	move: number;
+	remove: undefined;
 }>();
 
 let name: string;
@@ -41,6 +48,7 @@ let badAddress = false;
 /** A changed address or API type that is not saved, or `null`. Keys must wait for it. */
 let pending: AiService | null = null;
 let placeProblem = '';
+let placeQuestion = Symbol();
 let fetchedAt = 0;
 let now = 0;
 let manual = false;
@@ -49,10 +57,18 @@ let typedModel = '';
 let modelQuestion = Symbol();
 /** The levels of the model, or `null` if nobody says what they are. */
 let levels: string[] | null = null;
+let rejectedLevel = '';
+
+let testing = false;
+let testFailure: AiFailure | null = null;
+let testSeconds = '';
+
+let confirming = false;
 let closed = false;
 
 /** Changes with the address, key or model. An answer to an older question is dropped. */
 let question = Symbol();
+let testQuestion = Symbol();
 
 $: preset = cloudPresetOf(entry);
 $: name = entry.name;
@@ -65,6 +81,29 @@ $: noList = failure === 'request' || (failure === 'response' && !preset);
 $: typing = manual || noList;
 $: unlisted =
 	models.length > 0 && model && !models.some(({ id }) => id === model || undated(id) === model);
+$: usual = entry.local ? ['none', 'on'] : ['low', 'medium', 'high'];
+$: options = [...new Set(['', ...(levels ?? usual), level])];
+// A small model answers this fixed task as well without thinking, and much sooner.
+$: recommended =
+	entry.local && options.includes('none')
+		? 'none'
+		: levels?.includes('low')
+			? 'low'
+			: levels?.includes('on')
+				? 'none'
+				: '';
+$: levelNames = {
+	// The rules page translates “Default” in another way.
+	'': $uiLanguage === 'zh' ? '跟随默认' : 'Default',
+	none: $t('Off'),
+	on: $t('On'),
+	minimal: $t('Minimal'),
+	low: $t('Low'),
+	medium: $t('Medium'),
+	high: $t('High'),
+	xhigh: $t('Extra high'),
+	max: $t('Max'),
+} as Record<string, string>;
 $: minutes = Math.floor((now - fetchedAt) / 60_000);
 $: failureTexts = {
 	address: $t('Enter a correct address. Use HTTPS, or HTTP for a service on this Mac.'),
@@ -99,6 +138,8 @@ onMount(() => {
 		closed = true;
 		question = Symbol();
 		modelQuestion = Symbol();
+		placeQuestion = Symbol();
+		testQuestion = Symbol();
 	};
 });
 
@@ -130,12 +171,22 @@ function reset() {
 	badAddress = false;
 	placeProblem = '';
 	fetching = false;
+	rejectedLevel = '';
+	clearTest();
 	question = Symbol();
 	return question;
 }
 
+function clearTest() {
+	testQuestion = Symbol();
+	testing = false;
+	testFailure = null;
+	testSeconds = '';
+}
+
 async function change(next: Partial<AiServiceEntry>) {
 	error = '';
+	clearTest();
 	return await save(next);
 }
 
@@ -162,6 +213,7 @@ async function changeService(next: Partial<AiService>) {
 	error = '';
 	const asked = reset();
 	modelQuestion = Symbol();
+	placeQuestion = Symbol();
 	typedModel = '';
 	if (service.service_address) {
 		try {
@@ -220,6 +272,7 @@ async function chooseModel(id: string) {
 	if (!next) return;
 	manual = false;
 	typedModel = next;
+	rejectedLevel = '';
 	const asked = Symbol();
 	modelQuestion = asked;
 	placeProblem = '';
@@ -247,6 +300,11 @@ async function chooseModel(id: string) {
 	if (saved && modelQuestion === asked && entry.model === next) levels = known;
 }
 
+async function chooseLevel(next: string) {
+	rejectedLevel = '';
+	await change({ level: next || undefined });
+}
+
 function typeModel() {
 	typedModel = model;
 	manual = true;
@@ -271,6 +329,53 @@ async function removeKey() {
 async function restart({ provider, service_address }: AiService) {
 	if (closed || pending) return;
 	if (provider === entry.provider && service_address === entry.service_address) await start();
+}
+
+/** The user can mark any server as a relay, but cannot call a known one local. */
+async function choosePlace(runs_elsewhere: boolean) {
+	if (pending) return;
+	const place = Symbol();
+	const current = model;
+	placeQuestion = place;
+	placeProblem = '';
+	if (runs_elsewhere) {
+		await change({ runs_elsewhere });
+		return;
+	}
+	try {
+		const elsewhere = Boolean(current) && (await Client.aiRunsElsewhere(entry, current));
+		if (placeQuestion !== place || model !== current) return;
+		await change({ runs_elsewhere: elsewhere });
+		if (elsewhere && placeQuestion === place)
+			placeProblem = $t('{name} says that this model runs in another place.', { name });
+	} catch (reason) {
+		if (placeQuestion === place) placeProblem = failureTexts[reason as AiFailure];
+	}
+}
+
+async function test() {
+	clearTest();
+	dispatch('tested', null);
+	const asked = testQuestion;
+	const tried = level;
+	testing = true;
+	try {
+		const result = await Client.testAiModel(entry, { model, level: tried || undefined });
+		if (testQuestion !== asked) return;
+		if (result.level_rejected) {
+			const saving = change({ level: undefined });
+			const current = testQuestion;
+			if (!(await saving) || testQuestion !== current) return;
+			rejectedLevel = tried;
+		}
+		testSeconds = (result.milliseconds / 1000).toFixed(1);
+		dispatch('tested', true);
+	} catch (reason) {
+		if (testQuestion !== asked) return;
+		testFailure = reason as AiFailure;
+		dispatch('tested', false);
+	}
+	testing = false;
 }
 
 const value = (event: CustomEvent<Event>) => (event.detail.currentTarget as HTMLInputElement).value;
@@ -318,6 +423,20 @@ const PROVIDERS: AiProvider[] = ['open-ai-compatible', 'anthropic'];
 					{/each}
 				</div>
 				{#if onThisMac}<p class="note">{$t('For most local services, choose “OpenAI-compatible”.')}</p>{/if}
+			</div>
+		</div>
+	{/if}
+
+	{#if onThisMac}
+		<div class="field">
+			<span class="label" id="ai-place">{$t('Model runs on')}</span>
+			<div>
+				<div class="segments" role="group" aria-labelledby="ai-place">
+					<button type="button" aria-pressed={!entry.runs_elsewhere} disabled={Boolean(pending)} on:click={() => choosePlace(false)}>{$t('This Mac')}</button>
+					<button type="button" aria-pressed={entry.runs_elsewhere} disabled={Boolean(pending)} on:click={() => choosePlace(true)}>{$t('Another place')}</button>
+				</div>
+				{#if placeProblem}<p class="note bad" role="alert">{placeProblem}</p>{/if}
+				<p class="note">{$t('If this address passes sentences on to another computer, choose “Another place”. The service then moves to the group below.')}</p>
 			</div>
 		</div>
 	{/if}
@@ -437,12 +556,73 @@ const PROVIDERS: AiProvider[] = ['open-ai-compatible', 'anthropic'];
 		</div>
 	</div>
 
+	{#if ready && !keyRefused}
+		<div class="field">
+			<span class="label" id="ai-level">{$t('Thinking level')}</span>
+			<div>
+				{#if !model}
+					<div class="box off">{$t('Choose a model first')}</div>
+				{:else if fetching}
+					<div class="box off">{$t('Getting levels…')}</div>
+				{:else if levels?.length === 0 && !level}
+					<p class="plain">{$t('This model has no thinking levels.')}</p>
+				{:else}
+					<div class="segments" role="group" aria-labelledby="ai-level">
+						{#each options as option (option)}
+							<button type="button" aria-pressed={option === level} on:click={() => chooseLevel(option)}>
+								{levelNames[option] ?? option}
+								{#if option && option === recommended}<em>{$t('Recommended')}</em>{/if}
+							</button>
+						{/each}
+					</div>
+					{#if rejectedLevel}
+						<p class="note bad" role="alert">
+							{$t('{model} does not accept {level}. Harper changed it back to Default. Checking continues.', { model, level: levelNames[rejectedLevel] ?? rejectedLevel })}
+						</p>
+					{:else if entry.local && recommended === 'none'}
+						<p class="note">{$t('A local model answers sooner with thinking off.')}</p>
+					{:else if levels}
+						<p class="note">{$t('More thinking is slower and costs more. Levels come from {name}.', { name })}</p>
+					{:else if !failure || noList}
+						<p class="note">{$t('This service does not say which levels it supports. Default is the safest choice.')}</p>
+					{/if}
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	<div class="line">
+		<Button unstyled class="button" disabled={!ready || !model || testing} on:click={test}>
+			{testing ? $t('Testing…') : $t('Test')}
+		</Button>
+		<span role="status">{#if testSeconds}<b class="ok">{$t('Works · {seconds} s', { seconds: testSeconds })}</b>{/if}{#if testFailure}<span class="bad">{failureTexts[testFailure]}</span>{/if}</span>
+		{#if !testFailure}<p>{$t('Sends one sample sentence, never your own text.')}</p>{/if}
+	</div>
+	<div class="line last">
+		<Button unstyled class="button" disabled={!canMoveUp} on:click={() => dispatch('move', -1)}>{$t('Move up')}</Button>
+		<Button unstyled class="button" disabled={!canMoveDown} on:click={() => dispatch('move', 1)}>{$t('Move down')}</Button>
+		<span class="space"></span>
+		{#if confirming}
+			<Button unstyled class="button" on:click={() => (confirming = false)}>{$t('Cancel')}</Button>
+			<Button unstyled class="button danger" on:click={() => dispatch('remove')}>{hasKey !== false && !keyShared ? $t('Delete it and its key') : $t('Delete it')}</Button>
+		{:else}
+			<Button unstyled class="button danger" on:click={() => (confirming = true)}>{$t('Delete this service')}</Button>
+		{/if}
+	</div>
 	{#if error}<p class="note bad" role="alert">{error}</p>{/if}
 </div>
 
 <style>
 	.details {
 		padding: 0 16px 18px 58px;
+	}
+	.last {
+		margin-top: 16px;
+		padding-top: 16px;
+		border-top: 0.5px solid var(--settings-line);
+	}
+	.space {
+		flex: 1;
 	}
 	.field {
 		display: grid;
@@ -461,6 +641,9 @@ const PROVIDERS: AiProvider[] = ['open-ai-compatible', 'anthropic'];
 	}
 	.field > div {
 		min-width: 0;
+	}
+	.details > .line:not(.last) {
+		margin-top: 16px;
 	}
 	.line {
 		display: flex;
@@ -493,6 +676,9 @@ const PROVIDERS: AiProvider[] = ['open-ai-compatible', 'anthropic'];
 	}
 	.end {
 		margin-left: auto;
+	}
+	.plain {
+		line-height: 30px;
 	}
 	.note {
 		margin-top: 6px;
@@ -536,6 +722,13 @@ const PROVIDERS: AiProvider[] = ['open-ai-compatible', 'anthropic'];
 		background: #fff;
 		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
 		color: var(--settings-ink);
+		font-weight: 700;
+	}
+	.segments em {
+		margin-left: 2px;
+		color: var(--settings-amber);
+		font-size: 11px;
+		font-style: normal;
 		font-weight: 700;
 	}
 	.spinner {
