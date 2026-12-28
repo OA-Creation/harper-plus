@@ -2,16 +2,8 @@ mod draw_highlight;
 mod fix_all_card;
 mod popup_layout;
 mod render_lint_card;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the strip is not connected yet")
-)]
-mod rewrite_strip;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the strip is not connected yet")
-)]
-mod strip_place;
+pub mod rewrite_strip;
+pub mod strip_place;
 mod tips;
 
 use std::time::Instant;
@@ -31,8 +23,13 @@ use self::{
         FIRST_ROW_OFFSET, LintCardAction, TipLayout, popup_layout_for_lint, render_lint_card,
         row_count, sidebar_target,
     },
+    rewrite_strip::{Strip, StripAction, StripState},
+    strip_place::StripPlace,
 };
-use super::{AddToDictionary, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll};
+use super::{
+    AddToDictionary, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll,
+    StripClicked,
+};
 use crate::{
     fix_all::FixAllList,
     lint_kind_color::lint_kind_color,
@@ -114,11 +111,19 @@ pub struct RenderState {
     plan_fix_all: PlanFixAll,
 
     matching_ai_lint: MatchingAiLint,
+
+    /// The other versions of the sentence at the cursor, as of the last read.
+    strip: Option<Strip>,
+    strip_state: StripState,
+    /// Where the strip was drawn last, in screen coordinates.
+    strip_bounds: Option<egui::Rect>,
+    strip_clicked: StripClicked,
 }
 
 impl RenderState {
     /// Creates render state through `set_lints` so initial lint data gets the same stale-popup guard
     /// used by later accessibility refreshes.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         rects: Vec<ActionableLint>,
         ignore_lint: IgnoreLint,
@@ -127,6 +132,7 @@ impl RenderState {
         open_settings: OpenSettings,
         plan_fix_all: PlanFixAll,
         matching_ai_lint: MatchingAiLint,
+        strip_clicked: StripClicked,
     ) -> Self {
         let mut state = Self {
             last_lints: None,
@@ -152,6 +158,10 @@ impl RenderState {
             open_settings,
             plan_fix_all,
             matching_ai_lint,
+            strip: None,
+            strip_state: StripState::default(),
+            strip_bounds: None,
+            strip_clicked,
         };
         state.set_lints(rects);
         state
@@ -205,6 +215,33 @@ impl RenderState {
             || new_ai_lint
             || new_fixes
             || popup_before != (self.highlighted_lint, self.shown_suggestion)
+    }
+
+    /// Replaces the strip with the one of the latest read. Returns whether it needs repainting.
+    pub fn set_strip(&mut self, strip: Option<Strip>) -> bool {
+        let changed = self.strip != strip;
+        if changed {
+            self.strip_bounds = None;
+            self.strip = strip;
+        }
+        changed
+    }
+
+    /// Whether an open strip can be seen at `place`. Its versions are not worth a request otherwise.
+    pub fn has_room_for_strip(&self, place: &StripPlace, screen_rects: &[egui::Rect]) -> bool {
+        let screen = nearest_window(screen_rects, place.line.center())
+            .map_or(place.window, |window| screen_rects[window]);
+        rewrite_strip::has_room(place, screen, &self.popup_cards())
+    }
+
+    fn popup_cards(&self) -> Vec<egui::Rect> {
+        self.rendered_popup
+            .map_or(Vec::new(), |popup| vec![popup.list, popup.flyout])
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn has_strip(&self) -> bool {
+        self.strip.is_some()
     }
 
     /// Looks up the AI lint for the open popup, which can arrive while it is open. Returns whether
@@ -317,6 +354,7 @@ impl RenderState {
         if self
             .popup_layout()
             .is_some_and(|layout| layout.contains(pos))
+            || self.strip_bounds.is_some_and(|bounds| bounds.contains(pos))
         {
             return HitTarget::Popup;
         }
@@ -336,7 +374,12 @@ impl RenderState {
     }
 
     /// Invalidates native hit regions before changed geometry is painted.
-    pub fn invalidate_popup_bounds(&mut self) {
+    pub fn invalidate_bounds(&mut self) {
+        self.invalidate_popup_bounds();
+        self.strip_bounds = None;
+    }
+
+    fn invalidate_popup_bounds(&mut self) {
         self.rendered_popup = None;
     }
 
@@ -398,6 +441,42 @@ impl RenderState {
     /// Only the popup's owning window advances the sidebar animation and requests further frames.
     /// Once it reaches its target, an unchanged popup needs no ongoing repaint.
     pub fn render(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
+        self.render_lints(ui, screen_rects, window);
+        self.render_strip(ui, screen_rects, window);
+    }
+
+    /// Draws the strip after the popup, whose place it leaves free.
+    fn render_strip(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
+        let Some(strip) = &self.strip else {
+            return;
+        };
+        if nearest_window(screen_rects, strip.place.line.center()) != Some(window) {
+            return;
+        }
+        let origin = screen_rects[window].min.to_vec2();
+        let cards: Vec<_> = self
+            .popup_cards()
+            .into_iter()
+            .map(|card| card.translate(-origin))
+            .collect();
+        let (action, bounds) = self.strip_state.render(
+            ui,
+            &strip.place.translate(-origin),
+            &strip.content,
+            &cards,
+            Instant::now(),
+        );
+        self.strip_bounds = bounds.map(|bounds| bounds.translate(origin));
+        if let Some(action) = action {
+            if action == StripAction::Open {
+                self.strip_state.opened();
+            }
+            (self.strip_clicked)(&strip.app_id, action);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn render_lints(&mut self, ui: &mut egui::Ui, screen_rects: &[egui::Rect], window: usize) {
         // The warning lasts from the first frame that shows it.
         #[cfg(any(target_os = "macos", test))]
         if std::mem::take(&mut self.write_warning_pending) {
@@ -612,7 +691,7 @@ fn same_lint_display(old: &[ActionableLint], new: &[ActionableLint]) -> bool {
 
 /// Converts accessibility rectangles into egui rectangles so rendering and hit-testing use the same
 /// screen-space geometry.
-fn rect_bounds(rect: &Rect) -> egui::Rect {
+pub fn rect_bounds(rect: &Rect) -> egui::Rect {
     egui::Rect::from_min_size(
         egui::pos2(rect.x as f32, rect.y as f32),
         egui::vec2(rect.width as f32, rect.height as f32),
@@ -636,8 +715,10 @@ fn to_window_space(rect: &Rect, window_rect: egui::Rect) -> Rect {
 /// Exactly one window lays out and draws both cards within its viewport. When the center is on
 /// the edge between two windows, the first one is picked.
 fn popup_window(screen_rects: &[egui::Rect], lint_rect: &Rect) -> Option<usize> {
-    let center = rect_bounds(lint_rect).center();
+    nearest_window(screen_rects, rect_bounds(lint_rect).center())
+}
 
+fn nearest_window(screen_rects: &[egui::Rect], center: egui::Pos2) -> Option<usize> {
     screen_rects
         .iter()
         .map(|screen_rect| screen_rect.distance_sq_to_pos(center))
@@ -687,6 +768,7 @@ mod tests {
             Box::new(|| {}),
             Box::new(|_, _| FixAllList::default()),
             Box::new(|_, _| None),
+            Box::new(|_, _| {}),
         )
     }
 

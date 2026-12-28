@@ -16,6 +16,25 @@ pub struct StripPlace {
 }
 
 impl StripPlace {
+    pub fn translate(self, by: egui::Vec2) -> Self {
+        Self {
+            window: self.window.translate(by),
+            line: self.line.translate(by),
+        }
+    }
+
+    /// The greatest height that [`Self::find`] can place.
+    pub fn room(&self, viewport: egui::Rect) -> f32 {
+        let window = self.window.intersect(viewport);
+        let below = window.bottom() - MARGIN - self.line.bottom() - self.line.height();
+        let above = self.line.top() - window.top() - TITLE_BAR;
+        // The strip may not touch the line.
+        below
+            .min(window.height() - MARGIN)
+            .max(above.min(window.height() - TITLE_BAR))
+            - 1.0
+    }
+
     /// The lower right corner, or the upper right one when the cursor is in the way. `None` when
     /// neither has room, or when the frames do not belong together.
     pub fn find(&self, viewport: egui::Rect, size: egui::Vec2) -> Option<egui::Rect> {
@@ -62,6 +81,22 @@ mod tests {
         assert_eq!(find(399.0), Some(lower));
         assert_eq!(find(401.0), Some(upper));
         assert_eq!(find(570.0), Some(upper));
+    }
+
+    #[test]
+    fn the_room_is_what_find_can_place() {
+        for line_top in [150.0, 200.0, 350.0, 401.0, 570.0] {
+            let place = StripPlace {
+                window: egui::Rect::from_min_max(
+                    egui::pos2(100.0, 100.0),
+                    egui::pos2(700.0, 900.0),
+                ),
+                line: egui::Rect::from_min_size(egui::pos2(120.0, line_top), egui::vec2(8.0, 20.0)),
+            };
+            let room = place.room(SCREEN);
+            let finds = |height| place.find(SCREEN, egui::vec2(400.0, height)).is_some();
+            assert!(finds(room) && !finds(room + 2.0), "{line_top} {room}");
+        }
     }
 
     #[test]
