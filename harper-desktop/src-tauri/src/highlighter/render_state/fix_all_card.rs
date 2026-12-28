@@ -14,6 +14,7 @@ use crate::{
     ui_text::{tr, tr_with},
 };
 
+const CARD_NAME: &str = "harper-fix-all-card";
 const CARD_WIDTH: f32 = 340.0;
 const CARD_HEIGHT: f32 = 360.0;
 /// The space below the scrolled preview for the buttons.
@@ -36,58 +37,68 @@ pub fn render_fix_all_card(
     plan: &FixAllPlan,
     preview: u64,
 ) -> (Option<FixAllAction>, egui::Rect) {
-    let size = egui::vec2(CARD_WIDTH, CARD_HEIGHT);
-    let layout = popup_layout(anchor, viewport, size, egui::Vec2::ZERO, 0.0);
+    let last_height = ui
+        .ctx()
+        .memory(|memory| memory.area_rect(CARD_NAME))
+        .map(|rect| rect.height());
+    let place = |height| {
+        let size = egui::vec2(CARD_WIDTH, height);
+        popup_layout(anchor, viewport, size, egui::Vec2::ZERO, 0.0).list
+    };
+    // The real height decides the place, so that a short card stays next to the text.
+    let bounds = egui::Rect::from_min_size(
+        place(last_height.unwrap_or(CARD_HEIGHT)).min,
+        place(CARD_HEIGHT).size(),
+    );
     let ready = matches!(plan, FixAllPlan::Ready(list) if list.changes().next().is_some());
 
     // Each preview starts at the top, not where an earlier one was scrolled to.
-    let card = show_card(
-        ui.ctx(),
-        "harper-fix-all-card",
-        preview,
-        layout.list,
-        |ui| {
-            let mut action = None;
-            ui.add_space(MARGIN);
-            egui::ScrollArea::vertical()
-                .id_salt(preview)
-                .max_height(layout.list.height() - BUTTONS_HEIGHT - 2.0 * MARGIN)
-                .show(ui, |ui| {
-                    indented(ui, |ui| render_plan(ui, plan));
-                });
-            ui.add_space(MARGIN);
-            indented(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if ready
-                        && flyout_button(
-                            ui,
-                            ButtonContent::Text(tr("Apply")),
-                            DISMISS_BACKGROUND,
-                            tr("Make these changes"),
-                        )
-                        .clicked()
-                    {
-                        action = Some(FixAllAction::Apply);
-                    }
-                    if flyout_button(
+    let card = show_card(ui.ctx(), CARD_NAME, preview, bounds, |ui| {
+        let mut action = None;
+        ui.add_space(MARGIN);
+        egui::ScrollArea::vertical()
+            .id_salt(preview)
+            .max_height(bounds.height() - BUTTONS_HEIGHT - 2.0 * MARGIN)
+            .show(ui, |ui| {
+                indented(ui, |ui| render_plan(ui, plan));
+            });
+        ui.add_space(MARGIN);
+        indented(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ready
+                    && flyout_button(
                         ui,
-                        ButtonContent::Text(tr("Cancel")),
-                        BUTTON_BACKGROUND,
-                        tr("Change nothing"),
+                        ButtonContent::Text(tr("Apply")),
+                        DISMISS_BACKGROUND,
+                        tr("Make these changes"),
                     )
                     .clicked()
-                    {
-                        action = Some(FixAllAction::Cancel);
-                    }
-                });
+                {
+                    action = Some(FixAllAction::Apply);
+                }
+                if flyout_button(
+                    ui,
+                    ButtonContent::Text(tr("Cancel")),
+                    BUTTON_BACKGROUND,
+                    tr("Change nothing"),
+                )
+                .clicked()
+                {
+                    action = Some(FixAllAction::Cancel);
+                }
             });
-            ui.add_space(MARGIN);
-            action
-        },
-    );
+        });
+        ui.add_space(MARGIN);
+        action
+    });
 
-    (card.inner, card.response.rect)
+    let rect = card.response.rect;
+    if last_height.is_none_or(|height| (height - rect.height()).abs() > 0.5) {
+        ui.ctx().request_repaint();
+    }
+
+    (card.inner, rect)
 }
 
 fn indented(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
