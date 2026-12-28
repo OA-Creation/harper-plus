@@ -10,7 +10,7 @@ use super::render_lint_card::{
     TEXT_COLOR, dialog_button, hover_text, kind_title, show_card,
 };
 use crate::{
-    fix_all::{FixAllList, FixAllPlan, PlannedChange},
+    fix_all::{AiCheck, FixAllList, PlannedChange},
     rect::Rect,
     ui_text::{tr, tr_with},
 };
@@ -25,6 +25,11 @@ const MARGIN: f32 = 14.0;
 const CHECKBOX_SIZE: f32 = 15.0;
 const CHECKBOX_BORDER: egui::Color32 = egui::Color32::from_rgb(0x6e, 0x77, 0x81);
 const FOOTER_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xf6, 0xf8, 0xfa);
+const RUNNING_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xea, 0xf3, 0xfd);
+const RUNNING_COLOR: egui::Color32 = egui::Color32::from_rgb(0x0b, 0x4a, 0x8c);
+const RUNNING_RING_COLOR: egui::Color32 = egui::Color32::from_rgb(0xb6, 0xd3, 0xf2);
+const FAILED_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xff, 0xf1, 0xe5);
+const FAILED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x7a, 0x33, 0x00);
 const REMOVED_COLOR: egui::Color32 = egui::Color32::from_rgb(0xcf, 0x22, 0x2e);
 const INSERTED_COLOR: egui::Color32 = egui::Color32::from_rgb(0x11, 0x63, 0x29);
 const INSERTED_BACKGROUND: egui::Color32 = egui::Color32::from_rgb(0xda, 0xfb, 0xe1);
@@ -35,13 +40,13 @@ pub enum FixAllAction {
 }
 
 /// Renders the list next to `anchor`, updates which changes are selected, and returns the picked
-/// action and the card bounds. A list that has `just_opened` ignores every click but Cancel, because
+/// action and the card bounds. A list that has `just_opened`, or that just got new content, ignores every click but Cancel, because
 /// it can be the second one of a double click on the button that opened it.
 pub fn render_fix_all_card(
     ui: &mut egui::Ui,
     anchor: &Rect,
     viewport: egui::Rect,
-    plan: &mut FixAllPlan,
+    list: &mut FixAllList,
     preview: u64,
     just_opened: bool,
 ) -> (Option<FixAllAction>, egui::Rect) {
@@ -61,21 +66,17 @@ pub fn render_fix_all_card(
 
     // Each list starts at the top, not where an earlier one was scrolled to.
     let card = show_card(ui.ctx(), CARD_NAME, preview, bounds, |ui| {
-        render_title(ui, plan, just_opened);
+        render_title(ui, list, just_opened);
+        render_ai_check(ui, list.ai);
+        let above = ui.min_rect().height();
         let scrolled = egui::ScrollArea::vertical()
             .id_salt(preview)
-            .max_height(bounds.height() - TITLE_HEIGHT - BUTTONS_HEIGHT - 2.0)
-            .show(ui, |ui| match plan {
-                FixAllPlan::Wait => indented(ui, |ui| {
-                    note(ui, tr("Close this and try again in a moment."));
-                    ui.add_space(MARGIN);
-                }),
-                FixAllPlan::Ready(list) => render_list(ui, list, just_opened),
-            });
+            .max_height(bounds.height() - above - BUTTONS_HEIGHT - 2.0)
+            .show(ui, |ui| render_list(ui, list, just_opened));
         let hidden = scrolled.content_size.y - scrolled.inner_rect.height();
         render_buttons(
             ui,
-            plan,
+            list,
             just_opened,
             hidden - scrolled.state.offset.y > 1.0,
         )
@@ -88,7 +89,7 @@ pub fn render_fix_all_card(
     (card.inner, rect)
 }
 
-fn render_title(ui: &mut egui::Ui, plan: &mut FixAllPlan, just_opened: bool) {
+fn render_title(ui: &mut egui::Ui, list: &mut FixAllList, just_opened: bool) {
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), TITLE_HEIGHT),
         egui::Sense::hover(),
@@ -102,12 +103,11 @@ fn render_title(ui: &mut egui::Ui, plan: &mut FixAllPlan, just_opened: bool) {
             .max_rect(row)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let FixAllPlan::Ready(list) = plan else {
-                ui.add(label(tr("The AI check is still running"), 14.0, TEXT_COLOR));
-                return;
-            };
             let count = list.changes().count();
             let title = match count {
+                _ if matches!(list.ai, AiCheck::Running(_)) => {
+                    tr_with("Found {count} so far", &[("count", &count.to_string())])
+                }
                 0 => tr("Nothing to fix automatically").to_owned(),
                 1 => tr("1 change").to_owned(),
                 _ => tr_with("{count} changes", &[("count", &count.to_string())]),
@@ -165,6 +165,56 @@ fn render_list(ui: &mut egui::Ui, list: &mut FixAllList, just_opened: bool) {
         });
         ui.add_space(8.0);
     }
+}
+
+/// Says when the list is not complete, because the AI check is running or failed.
+fn render_ai_check(ui: &mut egui::Ui, ai: AiCheck) {
+    let (text, background, color) = match ai {
+        AiCheck::Done => return,
+        AiCheck::Running(left) => (
+            tr_with(
+                "The AI check is still running. New changes appear here. Sentences left: {count}",
+                &[("count", &left.to_string())],
+            ),
+            RUNNING_BACKGROUND,
+            RUNNING_COLOR,
+        ),
+        AiCheck::Failed => (
+            tr("The AI check did not finish. Some changes may be missing. Try again later.")
+                .to_owned(),
+            FAILED_BACKGROUND,
+            FAILED_COLOR,
+        ),
+    };
+    divider(ui);
+    egui::Frame::new().fill(background).show(ui, |ui| {
+        ui.add_space(8.0);
+        indented(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if ai != AiCheck::Failed {
+                    progress_ring(ui);
+                }
+                let text = egui::RichText::new(text).size(12.0).color(color);
+                ui.add(egui::Label::new(text).wrap().selectable(false));
+            });
+        });
+        ui.add_space(8.0);
+    });
+}
+
+/// A still ring, so that waiting needs no repaint.
+fn progress_ring(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(13.0), egui::Sense::hover());
+    let radius = 5.0;
+    let quarter = (0..=8).map(|step| {
+        let angle = std::f32::consts::FRAC_PI_2 * (step as f32 / 8.0 - 1.0);
+        rect.center() + radius * egui::Vec2::angled(angle)
+    });
+    let ring = egui::Stroke::new(2.0_f32, RUNNING_RING_COLOR);
+    ui.painter().circle_stroke(rect.center(), radius, ring);
+    ui.painter()
+        .line(quarter.collect(), egui::Stroke::new(2.0_f32, RUNNING_COLOR));
 }
 
 /// Renders one change with its checkbox and reason. A click anywhere on the row counts.
@@ -267,6 +317,14 @@ fn change_heading(ui: &mut egui::Ui, change: &PlannedChange) {
     } else {
         job.append(&shown(new), 0.0, bold(inserted()));
     }
+    if change.arrived {
+        let new = TextFormat {
+            font_id: egui::FontId::proportional(11.0),
+            background: RUNNING_BACKGROUND,
+            ..plain(RUNNING_COLOR)
+        };
+        job.append(tr("New"), 8.0, new);
+    }
     let label = ui
         .scope(|ui| {
             ui.set_max_width(ui.available_width() - kind.size().x - 10.0);
@@ -279,7 +337,7 @@ fn change_heading(ui: &mut egui::Ui, change: &PlannedChange) {
 
 fn render_buttons(
     ui: &mut egui::Ui,
-    plan: &FixAllPlan,
+    list: &FixAllList,
     just_opened: bool,
     more_below: bool,
 ) -> Option<FixAllAction> {
@@ -297,30 +355,30 @@ fn render_buttons(
             indented(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if let FixAllPlan::Ready(list) = plan {
-                        let all = list.changes().count();
-                        let selected = list.changes().filter(|change| change.selected).count();
-                        let text = if selected == all {
-                            "Make all {count} changes"
-                        } else {
-                            "Make {count} of {all} changes"
-                        };
-                        let text = tr_with(
-                            text,
-                            &[("count", &selected.to_string()), ("all", &all.to_string())],
-                        );
-                        if selected > 0
-                            && dialog_button(
-                                ui,
-                                &text,
-                                tr("Make the ticked changes"),
-                                (PRIMARY_COLOR, egui::Color32::WHITE),
-                            )
-                            .clicked()
-                            && !just_opened
-                        {
-                            action = Some(FixAllAction::Apply);
-                        }
+                    let all = list.changes().count();
+                    let selected = list.changes().filter(|change| change.selected).count();
+                    let text = if matches!(list.ai, AiCheck::Running(_)) {
+                        "Make {count} changes now"
+                    } else if selected == all {
+                        "Make all {count} changes"
+                    } else {
+                        "Make {count} of {all} changes"
+                    };
+                    let text = tr_with(
+                        text,
+                        &[("count", &selected.to_string()), ("all", &all.to_string())],
+                    );
+                    if selected > 0
+                        && dialog_button(
+                            ui,
+                            &text,
+                            tr("Make the ticked changes"),
+                            (PRIMARY_COLOR, egui::Color32::WHITE),
+                        )
+                        .clicked()
+                        && !just_opened
+                    {
+                        action = Some(FixAllAction::Apply);
                     }
                     if dialog_button(
                         ui,

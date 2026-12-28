@@ -282,9 +282,16 @@ const REASON: &str = "The verb does not agree (一致) with \"dog\" \
                       (主谓一致：主语是单数，动词也要用单数形式).";
 
 /// Two errors in `TEXT` with one fix each, and the edits that "Fix all" writes.
-fn fixable(plan: fn(&str, &[VisibleLint]) -> FixAllPlan) -> (Overlay, Rc<RefCell<Vec<TextEdit>>>) {
+fn fixable(plan: fn(&str, &[VisibleLint]) -> FixAllList) -> (Overlay, Rc<RefCell<Vec<TextEdit>>>) {
     let written = Rc::new(RefCell::new(Vec::new()));
-    let lints = [
+    let mut state = state(fixable_lints(&written));
+    state.plan_fix_all = Box::new(plan);
+    state.open_popup(Some(0), || None);
+    (Overlay::new(state), written)
+}
+
+fn fixable_lints(written: &Rc<RefCell<Vec<TextEdit>>>) -> Vec<ActionableLint> {
+    [
         ("teh", "the", "SpellCheck"),
         ("runz", "runs", LLM_ORIGIN_TAG),
     ]
@@ -298,14 +305,11 @@ fn fixable(plan: fn(&str, &[VisibleLint]) -> FixAllPlan) -> (Overlay, Rc<RefCell
         lint.lint.message = REASON.to_owned();
         let written = written.clone();
         lint.with_fix_all(move |edits| written.borrow_mut().extend(edits))
-    });
-    let mut state = state(lints.into());
-    state.plan_fix_all = Box::new(plan);
-    state.open_popup(Some(0), || None);
-    (Overlay::new(state), written)
+    })
+    .into()
 }
 
-fn ready(text: &str, visible: &[VisibleLint]) -> FixAllPlan {
+fn ready(text: &str, visible: &[VisibleLint]) -> FixAllList {
     let sentence = LlmSentence {
         span: Span::new(0, text.chars().count()),
         text: text.to_owned(),
@@ -314,7 +318,7 @@ fn ready(text: &str, visible: &[VisibleLint]) -> FixAllPlan {
     let llm = LlmState::Available {
         sentences: vec![sentence],
     };
-    crate::fix_all::plan(text, visible, &llm)
+    crate::fix_all::plan(text, visible, &llm, false)
 }
 
 #[test]
@@ -409,7 +413,8 @@ fn a_short_fix_all_card_fits_above_the_text_on_a_low_screen() {
     let mut card = egui::Rect::NOTHING;
     for _ in 0..4 {
         let _ = context.run_ui(egui::RawInput::default(), |ui| {
-            card = render_fix_all_card(ui, &anchor, viewport, &mut FixAllPlan::Wait, 1, false).1;
+            card =
+                render_fix_all_card(ui, &anchor, viewport, &mut FixAllList::default(), 1, false).1;
         });
     }
     let gap = 335.0 - card.bottom();
@@ -421,21 +426,35 @@ fn a_short_fix_all_card_fits_above_the_text_on_a_low_screen() {
 }
 
 #[test]
-fn fix_all_waits_for_the_ai_check_without_offering_apply() {
-    let (mut overlay, written) = fixable(|_, _| FixAllPlan::Wait);
+fn an_open_list_takes_ai_answers_but_no_click_meant_for_the_old_one() {
+    let (mut overlay, written) = fixable(|text, visible| {
+        let sentence = LlmSentence {
+            span: Span::new(0, text.chars().count()),
+            text: text.to_owned(),
+            checked: visible.len() == 2,
+        };
+        let sentences = vec![sentence];
+        crate::fix_all::plan(text, visible, &LlmState::Available { sentences }, false)
+    });
+    let local = || fixable_lints(&written).into_iter().take(1).collect();
+    let running = "The AI check is still running. New changes appear here. Sentences left: 1";
+    overlay.state.set_lints(local());
+    overlay.state.open_popup(Some(0), || None);
+    overlay.state.preview_fix_all(0);
+    assert!(overlay.shows(running));
+    assert!(overlay.shows("Found 1 so far"));
+    assert!(overlay.shows("Make 1 changes now"));
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    assert!(!overlay.state.set_lints(local()));
 
-    overlay.click("See all 2 places");
-    assert!(overlay.shows("The AI check is still running"));
-    assert!(
-        !overlay
-            .texts()
-            .iter()
-            .any(|(text, _)| text.starts_with("Make"))
-    );
-    overlay.click("Cancel");
+    assert!(overlay.state.set_lints(fixable_lints(&written)));
+    assert!(overlay.state.fix_all_opened.0.elapsed() < APPLY_DELAY);
+    assert!(!overlay.shows(running));
+    assert!(overlay.shows("runz → runsNew"));
 
-    assert!(!overlay.shows("Cancel"));
-    assert!(written.borrow().is_empty());
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    overlay.click("Make all 2 changes");
+    assert_eq!(written.borrow().len(), 2);
 }
 
 #[test]

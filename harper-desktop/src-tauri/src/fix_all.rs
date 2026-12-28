@@ -5,7 +5,8 @@ use harper_core::{Span, linting::LintKind};
 use harper_llm::{
     LLM_ORIGIN_TAG,
     fix_all::{
-        Choice, LlmState, PreviewPart, TextEdit, VisibleLint, choose_fixes, line_edits, preview,
+        Choice, Fix, LlmState, PreviewPart, TextEdit, VisibleLint, choose_fixes, line_edits,
+        preview,
     },
 };
 
@@ -18,6 +19,8 @@ pub struct PlannedChange {
     pub kind: LintKind,
     pub from_ai: bool,
     pub selected: bool,
+    /// It came in while the list was open.
+    pub arrived: bool,
 }
 
 /// A sentence and its changes, sorted by position.
@@ -48,12 +51,27 @@ impl PlannedSentence {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How far the AI check of the text is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AiCheck {
+    /// It answered for every sentence, or it is off.
+    #[default]
+    Done,
+    /// This many sentences have no answer yet.
+    Running(usize),
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FixAllList {
-    text: Vec<char>,
+    text: String,
+    visible: Vec<VisibleLint>,
+    /// What the user left out. A change can go away for a moment while the AI check restarts.
+    left_out: Vec<TextEdit>,
     pub sentences: Vec<PlannedSentence>,
     /// Marked errors that no change covers, because they offer no single fix.
     pub left: usize,
+    pub ai: AiCheck,
 }
 
 impl FixAllList {
@@ -74,85 +92,140 @@ impl FixAllList {
         let sentence = &mut self.sentences[sentence];
         let change = &mut sentence.changes[change];
         change.selected = !change.selected;
-        sentence.mark_changes(&self.text);
+        if change.selected {
+            self.left_out.retain(|edit| *edit != change.edit);
+        } else {
+            self.left_out.push(change.edit.clone());
+        }
+        sentence.mark_changes(&self.text.chars().collect::<Vec<_>>());
     }
 
     pub fn select_all(&mut self, selected: bool) {
+        let text: Vec<char> = self.text.chars().collect();
+        if selected {
+            self.left_out.clear();
+        }
         for sentence in &mut self.sentences {
             for change in &mut sentence.changes {
                 change.selected = selected;
+                if !selected && !self.left_out.contains(&change.edit) {
+                    self.left_out.push(change.edit.clone());
+                }
             }
-            sentence.mark_changes(&self.text);
+            sentence.mark_changes(&text);
         }
     }
-}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FixAllPlan {
-    /// The AI check has not answered for every sentence with an error.
-    Wait,
-    Ready(FixAllList),
-}
+    /// Takes the errors of a `newer` list of the same text. Keeps what the user left out,
+    /// and marks the changes that were not there before.
+    pub fn update(&mut self, newer: Self) {
+        self.visible = newer.visible;
+        self.ai = newer.ai;
+        self.rebuild(true);
+    }
 
-pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState) -> FixAllPlan {
-    let fixes = match choose_fixes(text, visible, llm) {
-        Choice::Wait(_) => return FixAllPlan::Wait,
-        Choice::Ready(fixes) => fixes,
-    };
-    let left = visible
-        .iter()
-        .filter(|visible| {
-            let lint = visible.lint.span;
-            !fixes.iter().any(|fix| {
-                let edit = fix.edit.span;
-                fix.settles.contains(&lint)
-                    || edit.overlaps_with(lint)
-                    || edit.is_empty() && (lint.start..=lint.end).contains(&edit.start)
+    fn rebuild(&mut self, arriving: bool) {
+        let before: Vec<PlannedChange> = self.changes().cloned().collect();
+        let fixes = fixes(&self.text, &self.visible);
+        let chars: Vec<char> = self.text.chars().collect();
+
+        self.left = self
+            .visible
+            .iter()
+            .filter(|visible| {
+                let lint = visible.lint.span;
+                !fixes.iter().any(|fix| {
+                    let edit = fix.edit.span;
+                    fix.settles.contains(&lint)
+                        || edit.overlaps_with(lint)
+                        || edit.is_empty() && (lint.start..=lint.end).contains(&edit.start)
+                })
             })
-        })
-        .count();
+            .count();
 
-    let chars: Vec<char> = text.chars().collect();
-    let mut sentences: Vec<PlannedSentence> = Vec::new();
-    for fix in fixes {
-        // The first settled span is the one of the lint that the fix comes from.
-        let source = visible.iter().find(|visible| {
-            fix.settles.first() == Some(&visible.lint.span)
-                && visible.lint.message == fix.reason
-                && visible.lint.suggestions.len() == 1
-        });
-        let change = PlannedChange {
-            old: chars[fix.edit.span.start..fix.edit.span.end]
-                .iter()
-                .collect(),
-            edit: fix.edit,
-            reason: fix.reason,
-            kind: source.map_or(LintKind::Miscellaneous, |source| source.lint.lint_kind),
-            from_ai: source.is_some_and(|source| source.rule_name == LLM_ORIGIN_TAG),
-            selected: true,
-        };
-        let span = sentence_span(text, change.edit.span);
-        match sentences.last_mut() {
-            Some(last) if span.start < last.span.end || span == last.span => {
-                last.span.end = last.span.end.max(span.end);
-                last.changes.push(change);
+        self.sentences.clear();
+        for fix in fixes {
+            // The first settled span is the one of the lint that the fix comes from.
+            let source = self.visible.iter().find(|visible| {
+                fix.settles.first() == Some(&visible.lint.span)
+                    && visible.lint.message == fix.reason
+                    && visible.lint.suggestions.len() == 1
+            });
+            let selected = !self.left_out.contains(&fix.edit);
+            let known = before.iter().find(|change| change.edit == fix.edit);
+            let change = PlannedChange {
+                old: chars[fix.edit.span.start..fix.edit.span.end]
+                    .iter()
+                    .collect(),
+                edit: fix.edit,
+                reason: fix.reason,
+                kind: source.map_or(LintKind::Miscellaneous, |source| source.lint.lint_kind),
+                from_ai: source.is_some_and(|source| source.rule_name == LLM_ORIGIN_TAG),
+                selected,
+                arrived: known.map_or(arriving, |change| change.arrived),
+            };
+            let span = sentence_span(&self.text, change.edit.span);
+            match self.sentences.last_mut() {
+                Some(last) if span.start < last.span.end || span == last.span => {
+                    last.span.end = last.span.end.max(span.end);
+                    last.changes.push(change);
+                }
+                _ => self.sentences.push(PlannedSentence {
+                    span,
+                    preview: Vec::new(),
+                    changes: vec![change],
+                }),
             }
-            _ => sentences.push(PlannedSentence {
-                span,
-                preview: Vec::new(),
-                changes: vec![change],
-            }),
+        }
+        for sentence in &mut self.sentences {
+            sentence.mark_changes(&chars);
         }
     }
-    for sentence in &mut sentences {
-        sentence.mark_changes(&chars);
-    }
+}
 
-    FixAllPlan::Ready(FixAllList {
-        text: chars,
-        sentences,
-        left,
-    })
+/// Lists what is known now. `ai_failed` says that the AI check of `text` stopped with an error.
+pub fn plan(text: &str, visible: &[VisibleLint], llm: &LlmState, ai_failed: bool) -> FixAllList {
+    let (visible, unchecked) = match llm {
+        // An AI lint that is still marked is out of date.
+        LlmState::Unavailable => (
+            visible
+                .iter()
+                .filter(|visible| visible.rule_name != LLM_ORIGIN_TAG)
+                .cloned()
+                .collect(),
+            0,
+        ),
+        LlmState::Available { sentences } => (
+            visible.to_vec(),
+            sentences
+                .iter()
+                .filter(|sentence| !sentence.checked)
+                .count(),
+        ),
+    };
+    let mut list = FixAllList {
+        text: text.to_owned(),
+        visible,
+        ai: match unchecked {
+            _ if ai_failed => AiCheck::Failed,
+            0 => AiCheck::Done,
+            _ => AiCheck::Running(unchecked),
+        },
+        ..FixAllList::default()
+    };
+    list.rebuild(false);
+    list
+}
+
+/// The fixes of the `visible` lints. Without sentences there is no answer to wait for.
+fn fixes(text: &str, visible: &[VisibleLint]) -> Vec<Fix> {
+    let llm = LlmState::Available {
+        sentences: Vec::new(),
+    };
+    match choose_fixes(text, visible, &llm) {
+        Choice::Ready(fixes) => fixes,
+        Choice::Wait(_) => Vec::new(),
+    }
 }
 
 fn preview_one(text: &str, edit: TextEdit) -> Vec<PreviewPart> {
@@ -211,10 +284,7 @@ mod tests {
     }
 
     fn list(text: &str, marked: &[VisibleLint], llm: &LlmState) -> FixAllList {
-        match plan(text, marked, llm) {
-            FixAllPlan::Ready(list) => list,
-            FixAllPlan::Wait => panic!("expected a plan"),
-        }
+        plan(text, marked, llm, false)
     }
 
     /// The marked sentence, with "[old|new]" for each change.
@@ -293,24 +363,61 @@ mod tests {
                 kind: LintKind::Miscellaneous,
                 from_ai: false,
                 selected: true,
+                arrived: false,
             }
         );
         assert_eq!(changes[1].reason, "Reason for Last.");
     }
 
+    fn answers(checked: &[bool]) -> LlmState {
+        LlmState::Available {
+            sentences: checked
+                .iter()
+                .map(|&checked| harper_llm::fix_all::LlmSentence {
+                    span: Span::new(0, 13),
+                    text: "teh dog runz.".to_owned(),
+                    checked,
+                })
+                .collect(),
+        }
+    }
+
     #[test]
-    fn waits_for_the_ai_check_of_a_sentence_with_an_error() {
-        let llm = LlmState::Available {
-            sentences: vec![harper_llm::fix_all::LlmSentence {
-                span: Span::new(0, 13),
-                text: "teh dog runs.".to_owned(),
-                checked: false,
-            }],
-        };
+    fn answers_that_arrive_keep_what_the_user_chose() {
+        let text = "teh dog runz.";
+        let mut marked = vec![visible("First", 0, 3, &["The"])];
+        let mut list = list(text, &marked, &answers(&[false, false]));
+        assert_eq!(list.ai, AiCheck::Running(2));
+        list.toggle(0, 0);
+        // An AI check that restarts takes its lints back for a moment.
+        let open = list.clone();
+        list.update(plan(text, &[], &answers(&[false, false]), false));
+        assert_eq!(list.changes().count(), 0);
+        list.select_all(false);
+        list.update(plan(text, &marked, &answers(&[false, false]), false));
+        assert!(list.selected_edits().is_empty());
+        list = open;
 
+        marked.insert(0, visible(LLM_ORIGIN_TAG, 8, 12, &["runs"]));
+        list.update(plan(text, &marked, &answers(&[true, true]), false));
+
+        assert_eq!(list.ai, AiCheck::Done);
+        let changes: Vec<_> = list
+            .changes()
+            .map(|change| (change.edit.text.as_str(), change.selected, change.arrived))
+            .collect();
+        assert_eq!(changes, [("The", false, false), ("runs", true, true)]);
+        let before = list.clone();
+        list.update(plan(text, &marked, &answers(&[true, true]), false));
+        assert_eq!(list, before);
+    }
+
+    #[test]
+    fn a_failed_ai_check_is_reported() {
         let marked = [visible("First", 0, 3, &["The"])];
-
-        assert_eq!(plan("teh dog runs.", &marked, &llm), FixAllPlan::Wait);
+        let list = plan("teh dog runz.", &marked, &answers(&[true]), true);
+        assert_eq!(list.ai, AiCheck::Failed);
+        assert_eq!(list.selected_edits().len(), 1);
     }
 
     /// Merges the lints as the overlay does, plans "Fix all" and returns the text after the

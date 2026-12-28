@@ -24,7 +24,7 @@ use self::{
 };
 use super::{AddToDictionary, DisableRule, IgnoreLint, MatchingAiLint, OpenSettings, PlanFixAll};
 use crate::{
-    fix_all::FixAllPlan,
+    fix_all::FixAllList,
     lint_kind_color::lint_kind_color,
     rect::{ActionableLint, Rect},
     rule_chinese::{message_with_chinese, rule_chinese},
@@ -70,8 +70,8 @@ pub struct RenderState {
     rendered_popup: Option<PopupLayout>,
 
     /// The "Fix all" preview, which replaces the suggestion cards of the open popup.
-    fix_all: Option<FixAllPlan>,
-    /// When the preview opened, and how many have opened.
+    fix_all: Option<FixAllList>,
+    /// When the preview opened or got new content, and how many have opened.
     fix_all_opened: (Instant, u64),
 
     /// The flyout card's drawn offset from the list card's top, in points.
@@ -189,8 +189,12 @@ impl RenderState {
             .shown_suggestion
             .filter(|index| row_count.is_some_and(|row_count| *index < row_count));
         let new_ai_lint = self.update_ai_lint();
+        let new_fixes = self.update_fix_all();
 
-        changed || new_ai_lint || popup_before != (self.highlighted_lint, self.shown_suggestion)
+        changed
+            || new_ai_lint
+            || new_fixes
+            || popup_before != (self.highlighted_lint, self.shown_suggestion)
     }
 
     /// Looks up the AI lint for the open popup, which can arrive while it is open. Returns whether
@@ -203,6 +207,24 @@ impl RenderState {
             .and_then(|item| (self.matching_ai_lint)(&item.source_text, &item.lint));
         let changed = self.ai_lint != ai_lint;
         self.ai_lint = ai_lint;
+        changed
+    }
+
+    /// Adds what the AI check found since "Fix all" opened. Returns whether the list changed.
+    fn update_fix_all(&mut self) -> bool {
+        let Some(index) = self.highlighted_lint.filter(|_| self.fix_all.is_some()) else {
+            return false;
+        };
+        let newer = self.plan_for(index);
+        let Some(list) = &mut self.fix_all else {
+            return false;
+        };
+        let before = list.clone();
+        list.update(newer);
+        let changed = *list != before;
+        if changed {
+            self.fix_all_opened.0 = Instant::now();
+        }
         changed
     }
 
@@ -315,9 +337,13 @@ impl RenderState {
 
     /// Plans "Fix all" for the text of the lint at `index` and shows the preview.
     fn preview_fix_all(&mut self, index: usize) {
-        let Some(text) = self.lints().get(index).map(|item| item.source_text.clone()) else {
-            return;
-        };
+        self.fix_all = Some(self.plan_for(index));
+        self.fix_all_opened = (Instant::now(), self.fix_all_opened.1 + 1);
+        self.invalidate_popup_bounds();
+    }
+
+    fn plan_for(&mut self, index: usize) -> FixAllList {
+        let text = self.lints()[index].source_text.clone();
         let visible: Vec<VisibleLint> = self
             .lints()
             .iter()
@@ -331,14 +357,12 @@ impl RenderState {
                 }
             })
             .collect();
-        self.fix_all = Some((self.plan_fix_all)(&text, &visible));
-        self.fix_all_opened = (Instant::now(), self.fix_all_opened.1 + 1);
-        self.invalidate_popup_bounds();
+        (self.plan_fix_all)(&text, &visible)
     }
 
     /// Writes the previewed edits. The popup closes when the text changes, so they still fit.
     fn apply_fix_all(&mut self, index: usize) {
-        if let Some(FixAllPlan::Ready(list)) = self.fix_all.take()
+        if let Some(list) = self.fix_all.take()
             && let Some(item) = self
                 .last_lints
                 .as_mut()
@@ -646,7 +670,7 @@ mod tests {
             Box::new(|_| {}),
             Box::new(|_| {}),
             Box::new(|| {}),
-            Box::new(|_, _| FixAllPlan::Wait),
+            Box::new(|_, _| FixAllList::default()),
             Box::new(|_, _| None),
         )
     }
@@ -797,7 +821,12 @@ mod tests {
         };
         let mut state = state(vec![fixable(100.0), fixable(200.0)]);
         state.plan_fix_all = Box::new(|text, visible| {
-            crate::fix_all::plan(text, visible, &harper_llm::fix_all::LlmState::Unavailable)
+            crate::fix_all::plan(
+                text,
+                visible,
+                &harper_llm::fix_all::LlmState::Unavailable,
+                false,
+            )
         });
         for item in state.last_lints.as_mut().unwrap() {
             item.lint.suggestions.truncate(1);
