@@ -15,10 +15,12 @@ use core_foundation_sys::runloop::{
 };
 use objc2::MainThreadMarker;
 use std::{
+    cell::Cell,
     collections::HashSet,
     io::{self, BufRead, BufReader, Read, Write},
     pin::Pin,
     process::{Command, Stdio},
+    rc::Rc,
     sync::{Once, mpsc},
     thread,
     time::{Duration, SystemTime},
@@ -26,7 +28,7 @@ use std::{
 
 static LATEST: LatestSource = LatestSource::new();
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
-/// How long an AI request waits for the next report.
+/// How long an AI request waits for a new report.
 const CONFIRM_LIMIT: Duration = Duration::from_secs(2);
 const MAX_SILENCE: Duration = Duration::from_secs(3);
 /// On a busy Mac a healthy watcher can fall silent for seconds, and a new one takes even longer.
@@ -114,7 +116,9 @@ impl SendPermission for WhileSource {
     }
 
     fn confirm(&self) -> Pin<Box<dyn Future<Output = bool> + Send + '_>> {
-        Box::pin(LATEST.confirm_new(&self.0, SystemTime::now(), CONFIRM_LIMIT))
+        // If the question gets lost, the next regular report answers it.
+        let ask = super::notifications::post_source_asked;
+        Box::pin(LATEST.ask(&self.0, ask, CONFIRM_LIMIT))
     }
 }
 
@@ -156,8 +160,8 @@ fn follow_watcher() -> io::Result<()> {
     child.wait().map(|_| ())
 }
 
-/// Runs as the watcher process: prints the current source after each switch and at least once per
-/// `REPORT_INTERVAL`, which shows that it is not stuck.
+/// Runs as the watcher process: prints the current source after each switch, when asked, and at
+/// least once per `REPORT_INTERVAL`, which shows that it is not stuck.
 pub fn run_watcher() {
     let main_thread = MainThreadMarker::new().expect("the watcher runs on the main thread");
     thread::spawn(|| {
@@ -166,7 +170,13 @@ pub fn run_watcher() {
     });
     // Makes the notification wake the loop below, which then reports the source.
     let _observer = super::notifications::observe_selected_source(|| {});
+    let asked = Rc::new(Cell::new(false));
+    let set_asked = asked.clone();
+    // A question comes the same way as a switch. Stopping the loop from another thread instead
+    // could end the drain below while a switch is still queued.
+    let _question = super::notifications::observe_source_asked(move || set_asked.set(true));
     loop {
+        asked.set(false);
         let read_at = SystemTime::now();
         // This process may have been stuck since the wait below. Take in every switch that is
         // already queued, so that the time above is not newer than the source.
@@ -180,7 +190,10 @@ pub fn run_watcher() {
             return;
         }
         drop(output);
-        run_loop_once(REPORT_INTERVAL);
+        // A question that came during the drain is newer than `read_at`.
+        if !asked.get() {
+            run_loop_once(REPORT_INTERVAL);
+        }
     }
 }
 
