@@ -460,7 +460,7 @@ pub fn ai_service_at(provider: AiProvider, service_address: &str) -> Result<Serv
 
 #[tauri::command]
 async fn get_ai_settings(config: State<'_, Arc<Mutex<Config>>>) -> Result<AiSettings, String> {
-    Ok(config.lock().await.ai_settings.clone())
+    Ok(config.lock().await.stored_ai_settings())
 }
 
 #[tauri::command]
@@ -478,10 +478,11 @@ async fn set_ai_settings(
 
     let mut config = config.lock().await;
     let choices = remembered_choices(&config.ai_choices, [&config.ai_settings, &ai_settings]);
-    let previous = std::mem::replace(&mut config.ai_settings, ai_settings);
+    let previous = (config.ai_settings.clone(), config.ai_services.clone());
+    config.use_only(ai_settings)?;
     let previous_choices = std::mem::replace(&mut config.ai_choices, choices);
     if let Err(error) = config.save_to_system().await {
-        config.ai_settings = previous;
+        (config.ai_settings, config.ai_services) = previous;
         config.ai_choices = previous_choices;
         return Err(error.to_string());
     }

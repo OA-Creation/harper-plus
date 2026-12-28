@@ -154,6 +154,58 @@ impl Config {
         Ok(())
     }
 
+    /// Takes the settings of the page that knows only one service, without saving them. If there is
+    /// a list, for example from a newer Harper, that service becomes the only one that is on.
+    pub fn use_only(&mut self, settings: AiSettings) -> Result<(), &'static str> {
+        let Some(mut entries) = self.ai_services.clone() else {
+            self.ai_settings = settings;
+            return Ok(());
+        };
+        let switched = AiSettings {
+            enabled: settings.enabled,
+            ..self.ai_settings.clone()
+        };
+        let one_is_on = entries.iter().any(|entry| entry.enabled);
+        if settings == switched && (one_is_on || !settings.enabled) {
+            self.ai_settings = settings;
+            return Ok(());
+        }
+        let account = Service::new(settings.provider.into(), &settings.service_address)
+            .map_err(|_| "the address of the AI service is not correct")?
+            .account();
+        // Entries can share an address. The one in use is meant, unless another has the model.
+        let in_use = entries.iter().position(|entry| entry.enabled);
+        let found = (0..entries.len())
+            .filter(|index| {
+                let service = entries[*index].service();
+                service.is_some_and(|service| service.account() == account)
+            })
+            .min_by_key(|index| {
+                let same_model = entries[*index].model == settings.model;
+                (!same_model, Some(*index) != in_use)
+            });
+        for entry in &mut entries {
+            entry.enabled = false;
+        }
+        let used = found.unwrap_or_else(|| {
+            let mut id = account.clone();
+            while entries.iter().any(|entry| entry.id == id) {
+                id.push('+');
+            }
+            let address = settings.service_address.clone();
+            let choice = AiChoice::from(&settings);
+            entries.push(AiServiceEntry::new(id, settings.provider, address, choice));
+            entries.len() - 1
+        });
+        let entry = &mut entries[used];
+        entry.model = settings.model.clone();
+        entry.level = settings.level.clone();
+        entry.enabled = true;
+        check(&entries)?;
+        self.ai_settings = settings;
+        self.set_ai_services(entries)
+    }
+
     pub fn stored_ai_services(&self) -> Option<StoredAiServices> {
         Some(StoredAiServices {
             enabled: self.ai_settings.enabled,
