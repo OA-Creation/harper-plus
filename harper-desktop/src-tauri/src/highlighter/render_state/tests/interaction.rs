@@ -318,7 +318,7 @@ fn ready(text: &str, visible: &[VisibleLint]) -> FixAllList {
     let llm = LlmState::Available {
         sentences: vec![sentence],
     };
-    crate::fix_all::plan(text, visible, &llm, false)
+    crate::fix_all::plan(text, visible, vec![], &llm, false)
 }
 
 #[test]
@@ -434,7 +434,13 @@ fn an_open_list_takes_ai_answers_but_no_click_meant_for_the_old_one() {
             checked: visible.len() == 2,
         };
         let sentences = vec![sentence];
-        crate::fix_all::plan(text, visible, &LlmState::Available { sentences }, false)
+        crate::fix_all::plan(
+            text,
+            visible,
+            vec![],
+            &LlmState::Available { sentences },
+            false,
+        )
     });
     let local = || fixable_lints(&written).into_iter().take(1).collect();
     let running = "The AI check is still running. New changes appear here. Sentences left: 1";
@@ -455,6 +461,31 @@ fn an_open_list_takes_ai_answers_but_no_click_meant_for_the_old_one() {
     overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
     overlay.click("Make all 2 changes");
     assert_eq!(written.borrow().len(), 2);
+}
+
+#[test]
+fn an_error_with_several_fixes_joins_the_changes_once_one_is_picked() {
+    let (mut overlay, written) = fixable(ready);
+    let lint = &mut overlay.state.last_lints.as_mut().unwrap()[1].lint;
+    lint.suggestions
+        .push(Suggestion::ReplaceWith("ran".chars().collect()));
+    overlay.click("See all 2 places");
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    assert!(overlay.shows("2 in all, 1 for you to check"));
+    assert!(overlay.shows("Not changed automatically: 1"));
+
+    overlay.click("ran");
+    assert!(overlay.shows("2 changes"));
+    assert!(overlay.state.fix_all_opened.0.elapsed() < APPLY_DELAY);
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    overlay.click("runz → ran");
+    assert!(overlay.shows("Make all 1 changes"));
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    overlay.click("runs");
+    overlay.state.fix_all_opened.0 = Instant::now().checked_sub(APPLY_DELAY).unwrap();
+    overlay.click("Make all 2 changes");
+
+    assert_eq!(written.borrow()[1].text, "runs");
 }
 
 #[test]

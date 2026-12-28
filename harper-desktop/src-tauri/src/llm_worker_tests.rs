@@ -398,10 +398,15 @@ fn a_local_lint_finds_the_ai_lint_with_the_same_change() {
     finish(&mut worker, YESTERDAY);
 
     let ai = worker.matching_lint(YESTERDAY, &same).unwrap();
+    let agreed = worker.agreed_fix(YESTERDAY, &same).unwrap();
+    assert_eq!(agreed.suggestions, same.suggestions[1..]);
+    assert_eq!(agreed.message, ai.message);
     assert_eq!(ai.message, "Yesterday requires past tense.");
     // The same change, marked together with the next word.
     let wider = local(go, go + 5, &["went to"]);
     assert_eq!(worker.matching_lint(YESTERDAY, &wider), Some(ai));
+    let several = local(go, go + 2, &["goes", "gone"]);
+    assert_eq!(worker.agreed_fix(YESTERDAY, &several), None);
     let different = local(go, go + 2, &["goes"]);
     assert_eq!(worker.matching_lint(YESTERDAY, &different), None);
     let elsewhere = local(0, 9, &["went"]);

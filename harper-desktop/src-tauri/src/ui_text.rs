@@ -93,13 +93,14 @@ fn chinese(text: &str) -> Option<&'static str> {
             "AI 检查没有完成，下面的修改可能不全。请稍后再试。"
         }
         "Found {count} so far" => "已找到 {count} 处",
+        "{count} in all, {open} for you to check" => "共 {count} 处，{open} 处要你看",
         "New" => "新",
+        "Not changed automatically: {count}" => "这 {count} 处不会自动改",
+        "There is more than one fix. Pick one to add it." => "有几种改法，选一个就加入修改。",
+        "There is no ready fix. Change it yourself." => "没有现成的改法，要自己改。",
         "Nothing to fix automatically" => "没有可以自动修复的错误",
         "1 change" => "共 1 处修改",
         "{count} changes" => "共 {count} 处修改",
-        "Not included: {count} with no fix or more than one fix. Check them one by one." => {
-            "另有 {count} 处没有改法，或有多种改法，没有包括在内。请逐个查看。"
-        }
         "added" => "加上",
         "removed" => "删除",
 
