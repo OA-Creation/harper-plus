@@ -240,11 +240,19 @@ fn text_is_checked_after_a_missing_key_is_added() {
     // Nothing waits for an answer that cannot come, also not in another text.
     assert!(poll(&mut worker, UNFINISHED).is_empty());
     assert_eq!(unchecked(&worker, UNFINISHED), 0);
-
+    // An outage does not mean that the key works now.
     transport.no_key.store(false, Ordering::SeqCst);
+    transport.fails.store(true, Ordering::SeqCst);
+    finish(&mut worker, TODAY);
+    poll(&mut worker, UNFINISHED);
+    assert_eq!(unchecked(&worker, UNFINISHED), 0);
+    transport.fails.store(false, Ordering::SeqCst);
+
     // Opening the settings and returning to the editor cancels the current check.
     worker.cancel();
     assert_eq!(finish(&mut worker, YESTERDAY).len(), 1);
+    poll(&mut worker, UNFINISHED);
+    assert_eq!(unchecked(&worker, UNFINISHED), 1);
 }
 
 #[test]
@@ -682,7 +690,8 @@ fn finished_sentences_do_not_wait_for_an_unfinished_one() {
 #[test]
 fn an_unfinished_sentence_counts_while_the_others_are_checked() {
     let mut worker = FakeTransport::slow().worker();
-    let text = format!("{TODAY} {UNFINISHED}");
+    // A list item without punctuation is never sent.
+    let text = format!("- This item has no end\n\n{TODAY} {UNFINISHED}");
     poll_settled(&mut worker, &text);
     assert_eq!(unchecked(&worker, &text), 2);
     wait_until("the check starts", || {
