@@ -33,6 +33,12 @@ enum Mode {
     Remote,
     /// Fails when asked where the model runs.
     Unknown,
+    /// Works, but gives this status to a request for JSON only, or closes the connection.
+    NoJson(Option<u16>),
+    /// Needs more than half of the limit for each answer, which is empty for JSON only.
+    Halfway,
+    /// Refuses a request for JSON only, and is `Remote` from then on.
+    Moves,
     /// Gives this answer when asked where the model runs, and works.
     Says(u16, &'static str),
 }
@@ -86,6 +92,16 @@ impl Server {
         texts.filter(|sentences| !sentences.is_empty()).collect()
     }
 
+    /// Whether each request with user text asked for JSON only.
+    fn json_only(&self) -> Vec<bool> {
+        let requests = lock(&self.requests);
+        let texts = requests.iter().map(|(_, body)| body);
+        texts
+            .filter(|body| !sentences_of(body).is_empty())
+            .map(wants_json)
+            .collect()
+    }
+
     fn loads(&self) -> usize {
         let requests = lock(&self.requests);
         requests.iter().filter(|(_, body)| is_load(body)).count()
@@ -94,6 +110,10 @@ impl Server {
 
 fn is_load(body: &Value) -> bool {
     body["max_tokens"] == 1
+}
+
+fn wants_json(body: &Value) -> bool {
+    body.get("response_format").is_some()
 }
 
 fn sentences_of(body: &Value) -> Vec<String> {
@@ -107,7 +127,7 @@ fn sentences_of(body: &Value) -> Vec<String> {
 
 fn answer(
     mut stream: TcpStream,
-    mode: &StdMutex<Mode>,
+    current: &StdMutex<Mode>,
     requests: &StdMutex<Vec<(String, Value)>>,
 ) -> Option<()> {
     let mut request = Vec::new();
@@ -124,8 +144,9 @@ fn answer(
     };
     let asks_where = path == "/api/show";
     let load = is_load(&body);
+    let json_only = wants_json(&body);
     lock(requests).push((path, body));
-    let mode = *lock(mode);
+    let mode = *lock(current);
     let content = |text: &str| json!({"choices": [{"message": {"content": text}}]}).to_string();
     let (status, body) = match mode {
         Mode::Status(status) => (status, "{}".to_owned()),
@@ -138,6 +159,18 @@ fn answer(
             // Ends when the client gives up.
             let _ = stream.read(&mut buffer);
             return None;
+        }
+        Mode::Moves if json_only => {
+            *lock(current) = Mode::Remote;
+            (400, "{}".to_owned())
+        }
+        Mode::NoJson(Some(status)) if json_only => (status, "{}".to_owned()),
+        Mode::NoJson(None) if json_only => return None,
+        Mode::Halfway => {
+            if !load {
+                sleep(ANSWER_LIMIT * 3 / 5);
+            }
+            (200, content(if json_only { "" } else { "{}" }))
         }
         Mode::Unreadable => (200, content("Sorry?")),
         Mode::CutOff => (200, content(r#"{"fixes":[{"id":1,"te"#)),
@@ -505,6 +538,122 @@ async fn a_slow_model_is_loaded_without_user_text_and_used_again() {
     check(&mut checker, LUNCH, || true).await.unwrap();
     assert_eq!(local.sentences(), [[WALK], [LUNCH]]);
     assert_eq!(cloud.sentences(), [[WALK]]);
+}
+
+#[tokio::test]
+async fn only_a_local_service_gets_single_sentences_and_a_wish_for_json() {
+    let text = format!("{WALK} {LUNCH}");
+    for local in [true, false] {
+        let server = Server::new(Mode::Works);
+        let (_services, mut checker) = checker(&[server.entry(local)]);
+        assert_eq!(check(&mut checker, &text, || true).await, Ok(()));
+        if local {
+            assert_eq!(server.sentences(), [[WALK], [LUNCH]]);
+            assert_eq!(server.json_only(), [true, true]);
+        } else {
+            assert_eq!(server.sentences(), [[WALK, LUNCH]]);
+            assert_eq!(server.json_only(), [false]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_know_json_only_still_answers() {
+    for status in [Some(400), Some(422), Some(500), None] {
+        let (local, cloud) = (Server::new(Mode::NoJson(status)), Server::new(Mode::Works));
+        let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+        let text = format!("{WALK} {LUNCH} {TRAIN}");
+        assert_eq!(check(&mut checker, &text, || true).await, Ok(()));
+        // It is asked twice, and then no more.
+        assert_eq!(local.json_only(), [true, false, true, false, false]);
+        assert!(cloud.sentences().is_empty(), "{status:?}");
+        assert_eq!(services.states()[0].trouble, None, "{status:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_slow_server_that_does_not_know_json_only_is_not_asked_for_ever() {
+    let (local, cloud) = (Server::new(Mode::Halfway), Server::new(Mode::Works));
+    let (services, mut checker) = checker(&[local.entry(true), cloud.entry(false)]);
+    for sentence in [WALK, LUNCH, TRAIN] {
+        check(&mut checker, sentence, || true).await.unwrap();
+        wait_for("the model is loaded", || {
+            services.retry_now();
+            services.next(None) == Some(0)
+        })
+        .await;
+    }
+    assert_eq!(local.json_only(), [true, false, true, false, false]);
+    assert_eq!(cloud.sentences(), [[WALK], [LUNCH]]);
+}
+
+#[tokio::test]
+async fn a_request_without_json_needs_a_new_permission() {
+    let server = Server::new(Mode::NoJson(Some(400)));
+    let requests = server.requests.clone();
+    // It ends once the server has the text.
+    let permission = move || lock(&requests).len() < 2;
+    let (services, mut checker) = checker(&[server.entry(true)]);
+    let result = check(&mut checker, WALK, permission).await;
+    assert_eq!(result, Err(Stop::Interrupted));
+    assert_eq!(server.json_only(), [true]);
+    assert_eq!(services.states()[0].trouble, None);
+}
+
+#[tokio::test]
+async fn a_model_that_moved_gets_no_request_without_json() {
+    let server = Server::new(Mode::Moves);
+    let error = send(&[server.entry(true)], WALK, || true)
+        .await
+        .unwrap_err();
+    assert_eq!(failure_of(&error), Some(Failure::Elsewhere));
+    assert_eq!(server.sentences().len(), 1);
+}
+
+#[tokio::test]
+async fn a_local_service_alone_goes_on_after_an_unreadable_answer() {
+    let server = Server::new(Mode::Unreadable);
+    let (_services, mut checker) = checker(&[server.entry(true)]);
+    let (mode, requests) = (server.mode.clone(), server.requests.clone());
+    let permission = move || {
+        let requests = lock(&requests);
+        if requests
+            .iter()
+            .any(|(_, body)| !sentences_of(body).is_empty())
+        {
+            *lock(&mode) = Mode::Works;
+        }
+        true
+    };
+    let text = format!("{WALK} {LUNCH} {TRAIN}");
+    let result = check(&mut checker, &text, permission).await;
+    assert_eq!(result, Err(Stop::Failed));
+    assert_eq!(server.sentences(), [[WALK], [LUNCH], [TRAIN]]);
+    let document = Document::new_markdown_default_curated(&text);
+    assert_eq!(checker.lookup(&document).missing, [WALK]);
+}
+
+#[tokio::test]
+async fn a_local_service_alone_that_stops_gets_no_more_sentences() {
+    let server = Server::new(Mode::Works);
+    let (_services, mut checker) = checker(&[server.entry(true)]);
+    let (mode, requests) = (server.mode.clone(), server.requests.clone());
+    let permission = move || {
+        let requests = lock(&requests);
+        if requests
+            .iter()
+            .any(|(_, body)| !sentences_of(body).is_empty())
+        {
+            *lock(&mode) = Mode::Status(503);
+        }
+        true
+    };
+    let text = format!("{WALK} {LUNCH} {TRAIN}");
+    let result = check(&mut checker, &text, permission).await;
+    assert_eq!(result, Err(Stop::Failed));
+    assert_eq!(server.sentences(), [[WALK]]);
+    let document = Document::new_markdown_default_curated(&text);
+    assert_eq!(checker.lookup(&document).missing, [LUNCH, TRAIN]);
 }
 
 fn rewriter(

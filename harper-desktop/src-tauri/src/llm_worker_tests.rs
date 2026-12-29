@@ -101,6 +101,14 @@ impl ServiceTransport for FakeTransport {
         None
     }
 
+    async fn asks_for_json(&self) -> bool {
+        false
+    }
+
+    async fn complete_without_json(&self, _: &str, _: &str) -> anyhow::Result<String> {
+        unreachable!()
+    }
+
     fn key_changed(&self) {}
 }
 

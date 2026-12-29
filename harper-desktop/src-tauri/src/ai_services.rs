@@ -28,6 +28,16 @@ pub trait ServiceTransport: LlmTransport + 'static {
     /// Makes a server on this computer load its model. Sends no text of the user.
     fn load(&self) -> impl Future<Output = Result<(), Error>> + Send;
 
+    /// Whether requests ask the server for JSON only, which it may not know.
+    fn asks_for_json(&self) -> impl Future<Output = bool> + Send;
+
+    /// Sends a request again that failed while it asked for JSON.
+    fn complete_without_json(
+        &self,
+        system: &str,
+        user: &str,
+    ) -> impl Future<Output = anyhow::Result<String>> + Send;
+
     /// How long the service still refuses requests because of a limit.
     fn limited_for(&self) -> Option<Duration>;
 
@@ -42,6 +52,14 @@ impl ServiceTransport for AiTransport {
 
     async fn load(&self) -> Result<(), Error> {
         self.0.load_model().await
+    }
+
+    async fn asks_for_json(&self) -> bool {
+        self.0.asks_for_json().await
+    }
+
+    async fn complete_without_json(&self, system: &str, user: &str) -> anyhow::Result<String> {
+        Ok(self.0.complete_without_json(system, user).await?)
     }
 
     fn limited_for(&self) -> Option<Duration> {
@@ -179,10 +197,12 @@ impl<T: ServiceTransport> AiServices<T> {
         lock(&self.route).answer_limit(service)
     }
 
-    /// One sentence at a time fits into the short limit of a local service.
+    /// A small model explains its changes better one sentence at a time, and a single one fits into
+    /// the short limit of a local service. The server keeps the long prompt in memory, so more
+    /// requests take hardly more time.
     fn batches(&self, service: usize, config: &LlmConfig, missing: &[String]) -> Vec<Vec<String>> {
         let mut config = config.clone();
-        if self.answer_limit(service).is_some() {
+        if self.list[service].local {
             config.batch_size = 1;
         }
         batches(&config, missing.to_vec())
@@ -211,7 +231,7 @@ impl<T: ServiceTransport> AiServices<T> {
 
     /// Whether the same service gets the next batch after a failure.
     fn goes_on(&self, service: usize, failure: Failure, cut_off: bool) -> bool {
-        if service + 1 == self.list.len() {
+        if service + 1 == self.list.len() && !self.list[service].local {
             return cut_off;
         }
         failure == Failure::Response && lock(&self.route).is_ready(service, Instant::now())
@@ -268,14 +288,33 @@ impl<T: ServiceTransport> LlmTransport for GatedTransport<T> {
             provider: service.provider,
             kind,
         };
+        let confirm_local = async || -> anyhow::Result<()> {
+            if service.transport.runs_elsewhere().await? {
+                return Err(failure(Failure::Elsewhere).into());
+            }
+            self.confirm().await
+        };
         let answer = async {
             if service.local {
-                if service.transport.runs_elsewhere().await? {
-                    return Err(failure(Failure::Elsewhere).into());
-                }
-                self.confirm().await?;
+                confirm_local().await?;
             }
-            service.transport.complete(system, user).await
+            let result = service.transport.complete(system, user).await;
+            // Not every server says that it does not know the format. It may even close the
+            // connection.
+            let may_be_format = |error| {
+                matches!(
+                    failure_of(error),
+                    Some(Failure::Request | Failure::Server | Failure::Response | Failure::Offline)
+                )
+            };
+            if service.local
+                && result.as_ref().is_err_and(may_be_format)
+                && service.transport.asks_for_json().await
+            {
+                confirm_local().await?;
+                return service.transport.complete_without_json(system, user).await;
+            }
+            result
         };
         let result = match self.services.answer_limit(self.service) {
             Some(limit) => timeout(limit, answer)

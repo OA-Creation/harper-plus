@@ -6,6 +6,9 @@ use tokio::{sync::Mutex as AsyncMutex, time::Instant};
 /// After a longer pause, callers should not wait for it.
 const SHORT_PAUSE: Duration = Duration::from_secs(120);
 
+/// A single failure can have another reason, such as a server that just restarted.
+const MAX_JSON_FAILURES: u32 = 2;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Usage {
     /// Input tokens excluding cache reads and cache writes.
@@ -51,6 +54,8 @@ pub struct State {
     next_start: Option<Instant>,
     /// The levels that the service refused for this model.
     pub rejected_levels: Vec<String>,
+    /// How many requests in a row failed while they asked for JSON, and not without it.
+    json_failures: u32,
 }
 
 impl State {
@@ -211,9 +216,52 @@ pub fn undated(name: &str) -> &str {
 
 impl Transport for AiClient {
     async fn complete(&self, system: &str, user: &str) -> Result<String, Error> {
+        let json = self.asks_for_json().await;
+        let result = self.request(system, user, json).await;
+        if json && result.is_ok() {
+            self.bucket().lock().await.json_failures = 0;
+        }
+        result
+    }
+}
+
+impl AiClient {
+    /// Whether [`Transport::complete`] still asks for JSON.
+    pub async fn asks_for_json(&self) -> bool {
+        self.ask_for_json && self.bucket().lock().await.json_failures < MAX_JSON_FAILURES
+    }
+
+    /// Repeats a request that failed while it asked for JSON. If this keeps working, later requests
+    /// do not ask for it either.
+    pub async fn complete_without_json(&self, system: &str, user: &str) -> Result<String, Error> {
+        // Counts first, because the caller may not wait until the answer is there.
+        self.bucket().lock().await.json_failures += 1;
+        let result = self.request(system, user, false).await;
+        if result.is_err() {
+            let bucket = self.bucket();
+            let mut state = bucket.lock().await;
+            state.json_failures = state.json_failures.saturating_sub(1);
+        }
+        result
+    }
+
+    async fn request(&self, system: &str, user: &str, json: bool) -> Result<String, Error> {
         let http = http_client(&self.service).map_err(|e| self.error(e))?;
         let send = |level| {
-            let (path, body) = self.body(system, user, level);
+            let (path, mut body) = self.body(system, user, level);
+            if json {
+                body["response_format"] = json!({
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "answer",
+                        // Some servers allow only an empty object without the second line.
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": true
+                        }
+                    }
+                });
+            }
             let request = http
                 .post(self.service.endpoint(path))
                 .timeout(self.timeout)

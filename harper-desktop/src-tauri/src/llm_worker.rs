@@ -842,9 +842,12 @@ impl LlmTransport for AiTransport {
 /// Builds a client for a service. Its key is read in the background for each request. Without a
 /// key, only a service on this computer gets requests.
 pub fn transport_to(entry: &AiServiceEntry, keys: Arc<dyn KeyStore>) -> Option<AiTransport> {
-    let client = AiClient::new(entry.service()?, entry.model.clone(), keys)
+    let mut client = AiClient::new(entry.service()?, entry.model.clone(), keys)
         .key_optional()
         .with_level(entry.level.clone());
+    if entry.is_local() {
+        client = client.ask_for_json();
+    }
     Some(AiTransport(client))
 }
 
