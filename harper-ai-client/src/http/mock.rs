@@ -147,6 +147,62 @@ async fn chat() {
     );
 }
 
+#[tokio::test]
+async fn json_is_given_up_only_when_it_fails_again_and_again() {
+    let refused = || (400, json!({"error": "unknown field"}));
+    let ok = || (200, json!({"choices":[{"message":{"content":"result"}}]}));
+    let answers = vec![
+        refused(),
+        ok(),
+        ok(),
+        refused(),
+        ok(),
+        refused(),
+        ok(),
+        ok(),
+    ];
+    let (client, requests) = mock_all(Provider::OpenAiCompatible, answers).await;
+    let mut client = client.ask_for_json();
+    client.model = "gives-up-json".to_owned();
+    for works in [false, true, false, false] {
+        assert!(client.asks_for_json().await);
+        assert_eq!(client.complete("s", "u").await.is_ok(), works);
+        if !works {
+            client.complete_without_json("s", "u").await.unwrap();
+        }
+    }
+    assert!(!client.asks_for_json().await);
+    client.complete("s", "u").await.unwrap();
+    let requests = requests.await.unwrap();
+    let formats = requests
+        .iter()
+        .map(|request| payload(request)["response_format"].clone());
+    let json = json!({
+        "type": "json_schema",
+        "json_schema": {
+            "name": "answer",
+            "schema": {"type": "object", "additionalProperties": true}
+        }
+    });
+    let expected = [true, false, true, true, false, true, false, false]
+        .map(|asked| if asked { json.clone() } else { Value::Null });
+    assert_eq!(formats.collect::<Vec<_>>(), expected);
+}
+
+#[tokio::test]
+async fn a_failure_without_json_does_not_blame_it() {
+    let answers = vec![(500, Value::Null); 2];
+    let (client, _) = mock_all(Provider::OpenAiCompatible, answers).await;
+    let mut client = client.ask_for_json();
+    client.model = "is-down".to_owned();
+    for _ in 0..2 {
+        client.complete_without_json("s", "u").await.unwrap_err();
+    }
+    assert!(client.asks_for_json().await);
+    let service = Service::new(Provider::Anthropic, "http://localhost:1234").unwrap();
+    assert!(!self::client(service).ask_for_json().asks_for_json().await);
+}
+
 #[test]
 fn versioned_endpoints() {
     for base in ["https://example.org/api/v4", "https://example.org/v1"] {

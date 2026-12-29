@@ -96,6 +96,8 @@ pub struct AiClient {
     /// See [`Self::answer_within`].
     answer_limit: Option<Duration>,
     key_optional: bool,
+    /// See [`Self::ask_for_json`].
+    ask_for_json: bool,
     level: Option<String>,
     request_time: Mutex<Duration>,
     limited_until: Mutex<Option<tokio::time::Instant>>,
@@ -175,6 +177,7 @@ impl AiClient {
             timeout,
             answer_limit: None,
             key_optional: false,
+            ask_for_json: false,
             level: None,
             request_time: Mutex::default(),
             limited_until: Mutex::default(),
@@ -203,6 +206,13 @@ impl AiClient {
     /// Lets requests to a service on this computer go without a key when none is saved.
     pub fn key_optional(mut self) -> Self {
         self.key_optional = self.service.is_local();
+        self
+    }
+
+    /// Has the server write nothing but a JSON object, because small models often break its syntax.
+    /// Servers that refuse this get their requests as before. See [`Self::complete_without_json`].
+    pub fn ask_for_json(mut self) -> Self {
+        self.ask_for_json = self.service.provider == Provider::OpenAiCompatible;
         self
     }
 
