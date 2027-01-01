@@ -50,6 +50,7 @@ pub fn application_message_handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool {
         set_lint_config,
         get_dictionary,
         set_dictionary,
+        get_ignored_lints,
         ignore_lint,
         add_to_dictionary,
         get_integrations,
@@ -381,6 +382,12 @@ async fn set_dictionary(
         .map_err(|error| error.to_string())?;
 
     Ok(())
+}
+
+/// As JSON text, because JavaScript numbers cannot hold the hashes.
+#[tauri::command]
+async fn get_ignored_lints(config: State<'_, Arc<Mutex<Config>>>) -> Result<String, String> {
+    serde_json::to_string(&config.lock().await.ignored_lints).map_err(|error| error.to_string())
 }
 
 #[tauri::command]

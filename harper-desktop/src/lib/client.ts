@@ -2,7 +2,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { disable, isEnabled } from '@tauri-apps/plugin-autostart';
 import type {
 	Dialect,
-	Lint,
 	LintConfig,
 	Linter,
 	LocalLinter as LocalLinterType,
@@ -188,7 +187,7 @@ export class Client {
 
 	/** Rebuild the editor engine from canonical settings. A fresh engine removes disabled pack rules and words. */
 	static async createEditorLinter(): Promise<Linter> {
-		const [{ WorkerLinter }, { slimBinaryInlined }, packs, dialect, words, config] =
+		const [{ WorkerLinter }, { slimBinaryInlined }, packs, dialect, words, config, ignoredLints] =
 			await Promise.all([
 				import('harper.js'),
 				import('harper.js/slimBinaryInlined'),
@@ -196,11 +195,13 @@ export class Client {
 				Client.getDialect(),
 				Client.getDictionary(),
 				Client.getLintConfig(),
+				invoke<string>('get_ignored_lints'),
 			]);
 		const linter = new WorkerLinter({ binary: slimBinaryInlined, dialect });
 		try {
 			await linter.setup();
 			await linter.importWords(words);
+			await linter.importIgnoredLints(ignoredLints);
 			for (const pack of packs.filter((pack) => pack.enabled)) {
 				const bytes = Uint8Array.from(atob(pack.bytesBase64), (character) =>
 					character.charCodeAt(0),
@@ -213,6 +214,7 @@ export class Client {
 				...(await linter.getLintConfig()),
 				...Object.fromEntries(Object.entries(config).filter(([, value]) => value != null)),
 			});
+			Client.saveIgnoredLintsOf(linter);
 			return linter;
 		} catch (error) {
 			await linter.dispose();
@@ -341,11 +343,21 @@ export class Client {
 		return lintConfig;
 	}
 
-	static async ignoreLint(linter: Linter, source: string, lint: Lint): Promise<void> {
-		await linter.ignoreLint(source, lint);
-		const ignoredLints = await linter.exportIgnoredLints();
-
-		await invoke('ignore_lint', { ignoredLints });
+	/** The editor ignores problems only in its own engine, so save them for other apps and later. */
+	private static saveIgnoredLintsOf(linter: Linter): void {
+		const save = async () => {
+			await invoke('ignore_lint', { ignoredLints: await linter.exportIgnoredLints() });
+		};
+		const ignoreLints = linter.ignoreLints.bind(linter);
+		linter.ignoreLints = async (source, lints) => {
+			await ignoreLints(source, lints);
+			await save();
+		};
+		const ignoreLintHash = linter.ignoreLintHash.bind(linter);
+		linter.ignoreLintHash = async (hash) => {
+			await ignoreLintHash(hash);
+			await save();
+		};
 	}
 
 	static async addToDictionary(word: string): Promise<void> {
