@@ -6,9 +6,7 @@ use std::sync::OnceLock;
 use hashbrown::HashMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use super::LintGroup;
-use crate::Dialect;
-use crate::spell::MutableDictionary;
+use super::StructuredConfig;
 
 fn ser_ordered<S>(map: &HashMap<String, Option<bool>>, ser: S) -> Result<S::Ok, S::Error>
 where
@@ -26,10 +24,10 @@ where
     Ok(ordered.into_iter().collect())
 }
 
-/// The rule-level configuration for a [`LintGroup`].
+/// The rule-level configuration for a [`LintGroup`](super::LintGroup).
 /// Previously named `LintGroupConfig`.
 /// Each child linter can be enabled, disabled, or set to a curated value.
-/// So named because it represents the structure of a [`LintGroup`] exactly: it's flat.
+/// So named because it represents the structure of a [`LintGroup`](super::LintGroup) exactly: it's flat.
 #[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct FlatConfig {
@@ -43,12 +41,8 @@ impl FlatConfig {
         static CURATED: OnceLock<FlatConfig> = OnceLock::new();
 
         CURATED
-            .get_or_init(|| {
-                // The Dictionary and Dialect do not matter, we're just after the config.
-                let group =
-                    LintGroup::new_curated(MutableDictionary::new().into(), Dialect::American);
-                group.config
-            })
+            // The same as the config of `LintGroup::new_curated`, without loading the dictionary.
+            .get_or_init(|| StructuredConfig::curated().to_flat_config().unwrap())
             .clone()
     }
 
@@ -122,6 +116,22 @@ impl Hash for FlatConfig {
                 hasher.write_u8(0);
                 hasher.write_u8(0);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FlatConfig;
+    use crate::Dialect;
+    use crate::linting::LintGroup;
+    use crate::spell::MutableDictionary;
+
+    #[test]
+    fn curated_config_is_that_of_the_curated_group() {
+        for dialect in [Dialect::American, Dialect::British] {
+            let group = LintGroup::new_curated(MutableDictionary::new().into(), dialect);
+            assert_eq!(FlatConfig::new_curated(), group.config);
         }
     }
 }
