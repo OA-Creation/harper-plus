@@ -1,4 +1,3 @@
-use cached::cached;
 mod accessibility_activation;
 mod accessibility_text;
 mod app_catalog;
@@ -32,7 +31,7 @@ use send_wrapper::SendWrapper;
 use std::process::Command;
 use std::rc::Rc;
 use std::time::Duration;
-use std::{collections::HashMap, error::Error as StdError, sync::Mutex, time::Instant};
+use std::{collections::HashMap, sync::Mutex, time::Instant};
 
 use crate::os_broker::{
     AccessibilityPermissionStatus, AppSearchResult, LintCallback, OsBroker, SentenceWriter,
@@ -150,6 +149,17 @@ impl MacBroker {
         }
 
         self.last_focused.as_deref().cloned()
+    }
+
+    /// The bundle ID of the process, if its app may be read.
+    ///
+    /// Asks anew for every read: macOS can give the number of an app that quit to another app.
+    fn enabled_app(
+        &mut self,
+        pid: pid_t,
+        identify: impl FnOnce(pid_t) -> Option<String>,
+    ) -> Option<String> {
+        identify(pid).filter(|bundle_id| (self.is_integration_enabled)(bundle_id))
     }
 
     /// Check if the frontmost window for a given process is currently moving.
@@ -392,26 +402,11 @@ impl OsBroker for MacBroker {
         };
         let pid = target.pid;
 
-        let bundle_identifier = match bundle_identifier_for_pid(pid) {
-            Ok(Some(bundle_identifier)) => bundle_identifier,
-            Ok(None) => {
-                self.window_movement = None;
-                self.reset_accessibility_activation();
-                return Some(Vec::new());
-            }
-            Err(error) => {
-                self.window_movement = None;
-                self.reset_accessibility_activation();
-                eprintln!("Unable to identify focused app bundle: {error}");
-                return Some(Vec::new());
-            }
-        };
-
-        if !(self.is_integration_enabled)(&bundle_identifier) {
+        let Some(bundle_identifier) = self.enabled_app(pid, bundle_identifier_for_pid) else {
             self.window_movement = None;
             self.reset_accessibility_activation();
             return Some(Vec::new());
-        }
+        };
 
         // Hide highlights while window is moving to avoid "sliding" behavior.
         if self.window_is_moving(pid) {
@@ -605,16 +600,13 @@ impl OsBroker for MacBroker {
     }
 }
 
-#[cached(max_size = 1_000)]
-fn bundle_identifier_for_pid(pid: pid_t) -> Result<Option<String>, Box<dyn StdError>> {
-    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) else {
-        return Ok(None);
-    };
-    let Some(bundle_identifier) = app.bundleIdentifier() else {
-        return Ok(None);
-    };
-
-    Ok(Some(bundle_identifier.to_string()))
+/// `None` for a process that has ended or has no bundle ID.
+fn bundle_identifier_for_pid(pid: pid_t) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)?;
+    if app.isTerminated() {
+        return None;
+    }
+    Some(app.bundleIdentifier()?.to_string())
 }
 
 /// Adds a duration to an instant without panicking on overflow.
@@ -646,5 +638,25 @@ mod input_policy_tests {
             broker.resolve_target(pid, |_| None);
         }
         assert_eq!(changes.get(), 2);
+    }
+
+    #[test]
+    fn a_process_number_used_by_another_app_gives_that_app() {
+        let mut broker = MacBroker::new(|id| id == "com.example.ticked");
+        let mut app = |id: Option<&str>| broker.enabled_app(11, |_| id.map(str::to_owned));
+        assert_eq!(
+            app(Some("com.example.ticked")).as_deref(),
+            Some("com.example.ticked")
+        );
+        assert_eq!(app(Some("com.example.other")), None);
+        assert_eq!(app(None), None);
+        assert!(app(Some("com.example.ticked")).is_some());
+    }
+
+    #[test]
+    fn a_process_that_ended_has_no_app() {
+        let mut child = Command::new("/usr/bin/true").spawn().unwrap();
+        child.wait().unwrap();
+        assert_eq!(bundle_identifier_for_pid(child.id() as pid_t), None);
     }
 }
