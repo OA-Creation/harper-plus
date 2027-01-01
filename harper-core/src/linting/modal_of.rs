@@ -72,10 +72,14 @@ impl ExprLinter for ModalOf {
     }
 
     fn match_to_lint(&self, matched_toks: &[Token], source_chars: &[char]) -> Option<Lint> {
-        let modal_index = match matched_toks.len() {
+        // The whitespace between two words can be more than one token, such as a space and a tab.
+        let words: Vec<usize> = (0..matched_toks.len())
+            .filter(|i| !matched_toks[*i].kind.is_whitespace())
+            .collect();
+        let modal_index = match words.len() {
             // Without context, always an error from the start
-            3 => 0,
-            5 => {
+            2 => words[0],
+            3 => {
                 // False positives: modal _ of _ course / adj. _ might _ of / art. _ might _ of
                 let w3_text = matched_toks
                     .last()
@@ -93,14 +97,13 @@ impl ExprLinter for ModalOf {
                     return None;
                 }
                 // not a false positive, skip context before
-                2
+                words[1]
             }
             // False positive: <word> _ might _ of _ course
-            7 => return None,
-            _ => unreachable!(),
+            _ => return None,
         };
 
-        let span_modal_of = matched_toks[modal_index..modal_index + 3].span().unwrap();
+        let span_modal_of = matched_toks[modal_index..].span().unwrap();
 
         let modal_have = format!(
             "{} have",
@@ -141,6 +144,21 @@ mod tests {
     #[test]
     fn test_lowercase() {
         assert_suggestion_result("could of", test_linter(), "could have");
+    }
+
+    #[test]
+    fn several_whitespace_tokens_between_words() {
+        for gap in ["  ", "\t", " \t", "\t ", " \t ", " \t \t ", " \n", "\n "] {
+            assert_suggestion_result(&format!("could{gap}of"), test_linter(), "could have");
+            assert_suggestion_result(
+                &format!("you{gap}might{gap}of"),
+                test_linter(),
+                &format!("you{gap}might have"),
+            );
+            assert_no_lints(&format!("should{gap}of{gap}course"), test_linter());
+            assert_no_lints(&format!("the{gap}will{gap}of"), test_linter());
+            assert_no_lints(&format!("you{gap}might{gap}of{gap}course"), test_linter());
+        }
     }
 
     #[test]
