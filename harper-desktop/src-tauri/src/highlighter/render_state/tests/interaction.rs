@@ -325,7 +325,7 @@ fn fixable_lints(written: &Rc<RefCell<Vec<TextEdit>>>) -> Vec<ActionableLint> {
         let start = TEXT[..TEXT.find(old).unwrap()].chars().count();
         let mut lint = lint_at(100.0 + 10.0 * start as f64);
         lint.rule_name = rule_name.to_owned();
-        lint.source_text = TEXT.to_owned();
+        lint.source_text = TEXT.into();
         lint.lint.span = Span::new(start, start + old.len());
         lint.lint.suggestions = vec![Suggestion::ReplaceWith(new.chars().collect())];
         lint.lint.message = REASON.to_owned();

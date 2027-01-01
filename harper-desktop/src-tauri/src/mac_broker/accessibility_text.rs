@@ -200,6 +200,7 @@ impl TreeVisitor for RectCollector<'_> {
         let organized_lints = (self.lint_text.borrow_mut())(&self.bundle_id, &string);
 
         let static_texts = OnceCell::new();
+        let source_text: Arc<str> = string.as_str().into();
 
         for (rule_name, lints) in organized_lints {
             for lint in lints {
@@ -217,12 +218,11 @@ impl TreeVisitor for RectCollector<'_> {
                     )
                 {
                     let target = target.clone();
-                    let source_text = string.clone();
-                    let suggestion_source_text = string.clone();
+                    let suggestion_source_text = source_text.clone();
                     let span = lint.span;
                     let handler = self.handler.clone();
                     let fix_all_target = target.clone();
-                    let fix_all_source_text = string.clone();
+                    let fix_all_source_text = source_text.clone();
                     let fix_all_handler = handler.clone();
 
                     rects.push(
@@ -230,7 +230,7 @@ impl TreeVisitor for RectCollector<'_> {
                             rect,
                             rule_name.clone(),
                             lint,
-                            source_text,
+                            source_text.clone(),
                             move |suggestion| {
                                 super::text_handler::schedule_write(target, move |target| {
                                     handler.write_text(
@@ -366,18 +366,35 @@ fn string_attribute(element: &AXUIElement, name: &AXAttribute<CFString>) -> Attr
 /// `AXStaticText` leaf nodes inside it.
 struct StaticTextCollector<'a> {
     gate: &'a ReadGate<'a>,
-    texts: RefCell<StaticTexts>,
+    texts: RefCell<Vec<(AXUIElement, String)>>,
 }
 
-pub type StaticTexts = Vec<(AXUIElement, String)>;
+/// Elements with their text and where it starts in the text of the editor, in characters.
+pub type StaticTexts = Vec<(AXUIElement, String, usize)>;
 
-fn static_texts(element: &AXUIElement, gate: &ReadGate<'_>) -> StaticTexts {
+fn static_texts(element: &AXUIElement, full_text: &str, gate: &ReadGate<'_>) -> StaticTexts {
     let collector = StaticTextCollector {
         gate,
         texts: RefCell::default(),
     };
     TreeWalker::new().walk(element, &collector);
-    collector.texts.into_inner()
+    with_starts(full_text, collector.texts.into_inner())
+}
+
+/// Locates each text within the parent value, starting at the end of the previous one, to absorb
+/// any separators the parent inserts between children. Leaves out a text that is not there.
+fn with_starts<T>(full_text: &str, texts: Vec<(T, String)>) -> Vec<(T, String, usize)> {
+    let full_chars: Vec<char> = full_text.chars().collect();
+    let mut cursor = 0usize;
+    texts
+        .into_iter()
+        .filter_map(|(child, text)| {
+            let chars: Vec<char> = text.chars().collect();
+            let start = find_char_subslice(&full_chars, &chars, cursor)?;
+            cursor = start + chars.len();
+            Some((child, text, start))
+        })
+        .collect()
 }
 
 impl TreeVisitor for StaticTextCollector<'_> {
@@ -432,25 +449,15 @@ pub fn element_rect_for_text_range_with_fallback(
         return Some(rect);
     }
 
-    let texts = texts.get_or_init(|| static_texts(element, gate));
+    let texts = texts.get_or_init(|| static_texts(element, full_text, gate));
     if !gate.is_open() {
         return None;
     }
 
-    let full_chars: Vec<char> = full_text.chars().collect();
-    let mut cursor = 0usize;
-
-    for (child, child_text) in texts {
-        let child_chars: Vec<char> = child_text.chars().collect();
-        // Locate this child's text within the parent value, starting at the
-        // cursor, to absorb any separators the parent inserts between children.
-        let Some(child_start) = find_char_subslice(&full_chars, &child_chars, cursor) else {
-            continue;
-        };
-        let child_end = child_start + child_chars.len();
-
+    for (child, child_text, child_start) in texts {
+        let child_start = *child_start;
         if start_index >= child_start
-            && end <= child_end
+            && end - child_start <= child_text.chars().count()
             && let Some(range) =
                 utf16_range(child_text, start_index - child_start..end - child_start)
         {
@@ -467,8 +474,6 @@ pub fn element_rect_for_text_range_with_fallback(
                 return Some(rect);
             }
         }
-
-        cursor = child_end;
     }
 
     None
@@ -502,6 +507,16 @@ mod tests {
         assert_eq!(find_char_subslice(&haystack, &needle, 9), None);
         assert_eq!(find_char_subslice(&haystack, &[], 0), None);
         assert_eq!(find_char_subslice(&[], &needle, 0), None);
+    }
+
+    #[test]
+    fn repeated_child_texts_are_located_in_order() {
+        let texts = ["two", "é two", "gone", "two"].map(|text| ((), text.to_owned()));
+        let starts: Vec<_> = with_starts("two\né two\ntwo", texts.into())
+            .into_iter()
+            .map(|(_, _, start)| start)
+            .collect();
+        assert_eq!(starts, [0, 4, 10]);
     }
 
     #[test]

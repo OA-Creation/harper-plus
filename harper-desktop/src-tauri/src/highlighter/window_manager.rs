@@ -27,6 +27,14 @@ use crate::os_broker::{LintText, OsBroker};
 use crate::rect::ActionableLint;
 
 const OS_POLL_INTERVAL: Duration = Duration::from_millis(16);
+/// How often an editor is read while nothing happens. Only a change that the app makes by itself
+/// is seen later because of this.
+#[cfg(any(target_os = "macos", test))]
+const IDLE_READ_INTERVAL: Duration = Duration::from_millis(100);
+/// How long editors are still read at every poll after the user did something or a read found a
+/// change: scrolling, animations and the local check go on for a moment.
+#[cfg(any(target_os = "macos", test))]
+const ACTIVE_TIME: Duration = Duration::from_secs(1);
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const STRIP_KEPT_AFTER_FAILURE: Duration = Duration::from_millis(150);
 const OVERLAY_RESUME_CHECK_INTERVAL: Duration = Duration::from_millis(500);
@@ -38,20 +46,27 @@ fn defer_popup_read(hit: HitTarget, since_key: f64, since_read: Duration) -> boo
     hit == HitTarget::Popup && since_key >= 0.5 && since_read < Duration::from_millis(500)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn defer_idle_read(since_input: f64, since_change: Duration, since_read: Duration) -> bool {
+    since_input >= ACTIVE_TIME.as_secs_f64()
+        && since_change >= ACTIVE_TIME
+        && since_read < IDLE_READ_INTERVAL
+}
+
 #[cfg(target_os = "macos")]
-fn seconds_since_key_down() -> f64 {
-    use core_graphics::{event::CGEventType, event_source::CGEventSourceStateID};
+const KEY_DOWN: u32 = core_graphics::event::CGEventType::KeyDown as u32;
+/// `kCGAnyInputEventType`: keys, pointer moves, clicks, scrolling and gestures.
+#[cfg(target_os = "macos")]
+const ANY_INPUT: u32 = u32::MAX;
+
+#[cfg(target_os = "macos")]
+fn seconds_since(event: u32) -> f64 {
+    use core_graphics::event_source::CGEventSourceStateID;
     unsafe extern "C" {
-        fn CGEventSourceSecondsSinceLastEventType(
-            state: CGEventSourceStateID,
-            event: CGEventType,
-        ) -> f64;
+        fn CGEventSourceSecondsSinceLastEventType(state: CGEventSourceStateID, event: u32) -> f64;
     }
     unsafe {
-        CGEventSourceSecondsSinceLastEventType(
-            CGEventSourceStateID::CombinedSessionState,
-            CGEventType::KeyDown,
-        )
+        CGEventSourceSecondsSinceLastEventType(CGEventSourceStateID::CombinedSessionState, event)
     }
 }
 
@@ -275,6 +290,9 @@ struct WindowManagerApp {
     next_os_poll: Instant,
     #[cfg(target_os = "macos")]
     last_ax_read: Option<Instant>,
+    /// When a read last found something new to draw.
+    #[cfg(target_os = "macos")]
+    last_change: Instant,
     repaints: RepaintSchedule,
     refresh_config: RefreshConfig,
     hovered_lint: Option<usize>,
@@ -316,6 +334,8 @@ impl WindowManagerApp {
             next_os_poll: Instant::now(),
             #[cfg(target_os = "macos")]
             last_ax_read: None,
+            #[cfg(target_os = "macos")]
+            last_change: Instant::now(),
             repaints: RepaintSchedule::default(),
             refresh_config: callbacks.refresh_config,
             hovered_lint: None,
@@ -332,6 +352,15 @@ impl WindowManagerApp {
     fn read_rect_updates(&mut self) {
         #[cfg(target_os = "macos")]
         {
+            if let Some(last) = self.last_ax_read
+                && defer_idle_read(
+                    seconds_since(ANY_INPUT),
+                    self.last_change.elapsed(),
+                    last.elapsed(),
+                )
+            {
+                return;
+            }
             // The strip must follow the window, so it needs every read.
             if self.render_state.popup_layout().is_some()
                 && !self.render_state.has_strip()
@@ -339,7 +368,7 @@ impl WindowManagerApp {
                 && let Some(cursor) = self.os_broker.cursor_position()
                 && defer_popup_read(
                     self.render_state.hit_target_at_pos(cursor),
-                    seconds_since_key_down(),
+                    seconds_since(KEY_DOWN),
                     last.elapsed(),
                 )
             {
@@ -370,6 +399,10 @@ impl WindowManagerApp {
             None => false,
         };
         if changed || strip_changed {
+            #[cfg(target_os = "macos")]
+            {
+                self.last_change = Instant::now();
+            }
             self.request_redraws();
         }
     }
@@ -401,6 +434,15 @@ impl WindowManagerApp {
             content,
         });
         self.render_state.set_strip(strip, writer)
+    }
+
+    /// Reads the editor at the next chance, also while nothing happens.
+    fn read_soon(&mut self) {
+        self.next_os_poll = Instant::now();
+        #[cfg(target_os = "macos")]
+        {
+            self.last_ax_read = None;
+        }
     }
 
     fn request_redraws(&self) {
@@ -439,7 +481,7 @@ impl WindowManagerApp {
             return Ok(());
         }
         self.overlays_hidden = hidden;
-        self.next_os_poll = Instant::now();
+        self.read_soon();
         if hidden {
             self.repaints.deadlines.clear();
             // No editor is read while the overlay is hidden.
@@ -494,7 +536,7 @@ impl WindowManagerApp {
         self.render_state.set_strip(None, None);
         self.hovered_lint = None;
         self.cursor_hittest_enabled = false;
-        self.next_os_poll = Instant::now();
+        self.read_soon();
         // A monitor can go away while its window is created, so try again at the next poll.
         if let Err(error) = self.create_windows(event_loop, monitors) {
             eprintln!("Unable to cover the monitors: {error}");
@@ -506,7 +548,7 @@ impl WindowManagerApp {
             self.render_state.set_lints(Vec::new());
             self.render_state.set_strip(None, None);
             self.hovered_lint = None;
-            self.next_os_poll = Instant::now();
+            self.read_soon();
             self.request_redraws();
         }
     }
@@ -561,12 +603,11 @@ impl WindowManagerApp {
 impl ApplicationHandler<Wake> for WindowManagerApp {
     #[cfg(target_os = "macos")]
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Wake) {
-        self.last_ax_read = None;
         if matches!(event, Wake::Settings) {
             self.refresh_config();
             self.last_config_poll = Instant::now();
         }
-        self.next_os_poll = Instant::now();
+        self.read_soon();
         if let Err(error) = self.update_overlay_visibility() {
             self.error = Some(error);
             event_loop.exit();
@@ -856,6 +897,18 @@ mod tests {
         schedule.request(window, now, Duration::ZERO);
         assert!(defer_popup_read(HitTarget::Popup, 1.0, OS_POLL_INTERVAL));
         assert!(schedule.take_due(window, now));
+    }
+
+    #[test]
+    fn only_an_idle_editor_is_read_less_often() {
+        let (read, long) = (OS_POLL_INTERVAL, Duration::from_secs(60));
+        assert!(defer_idle_read(60.0, long, read));
+        assert!(!defer_idle_read(60.0, long, IDLE_READ_INTERVAL));
+        // Typing, scrolling or dragging a window.
+        assert!(!defer_idle_read(0.0, long, read));
+        // The end of a scroll or an animation, which sends no input.
+        assert!(!defer_idle_read(60.0, Duration::ZERO, read));
+        assert!(!defer_idle_read(0.9, long, read));
     }
 
     #[test]
