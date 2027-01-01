@@ -411,7 +411,7 @@ function settingsValueToDialect(value: string): Dialect {
 
         <div class="divider"></div>
 
-        <div class="stanza">
+        <div class="stanza control-stanza">
           <div class="eyebrow">{$t('Language')}</div>
           <p class="section-copy">
             {$t('Choose the dialect Harper uses to check spelling and grammar.')}
@@ -444,7 +444,7 @@ function settingsValueToDialect(value: string): Dialect {
 
         <InputSources />
 
-        <div class="stanza">
+        <div class="stanza control-stanza">
           <div class="eyebrow">{$t('Writing')}</div>
           <p class="section-copy">
             {$t('Choose how long Harper waits after text changes before checking it. Use 0 ms for immediate checking.')}

@@ -29,7 +29,7 @@ const LANGUAGES: { value: UiLanguage; label: string }[] = [
 ];
 </script>
 
-<div class="stanza">
+<div class="stanza control-stanza">
 	<div class="eyebrow">{$t('Display language (界面语言)')}</div>
 	<p class="section-copy">
 		{$t('The language of settings, popups and the menu bar menu. It does not change how Harper checks your text.')}
