@@ -22,18 +22,21 @@ fn platform_fonts() -> (FontData, FontData) {
     #[cfg(target_os = "macos")]
     {
         const SYSTEM_FONT: &str = "/System/Library/Fonts/SFNS.ttf";
-        match std::fs::read(SYSTEM_FONT) {
-            Ok(bytes) => {
-                let mut font = FontData::from_owned(bytes);
-                font.tweak.coords.push(b"opsz", 17.0);
-                font.tweak.coords.push(b"wght", 400.0);
-                let mut bold = font.clone();
-                bold.tweak.coords.push(b"wght", 700.0);
-                return (font, bold);
-            }
-            Err(error) => {
-                eprintln!("Could not load {SYSTEM_FONT}; using Atkinson Hyperlegible: {error}")
-            }
+        // Read once and shared by both faces and every window's context.
+        static BYTES: LazyLock<Option<Vec<u8>>> = LazyLock::new(|| {
+            std::fs::read(SYSTEM_FONT)
+                .inspect_err(|error| {
+                    eprintln!("Could not load {SYSTEM_FONT}; using Atkinson Hyperlegible: {error}")
+                })
+                .ok()
+        });
+        if let Some(bytes) = BYTES.as_deref() {
+            let mut font = FontData::from_static(bytes);
+            font.tweak.coords.push(b"opsz", 17.0);
+            font.tweak.coords.push(b"wght", 400.0);
+            let mut bold = font.clone();
+            bold.tweak.coords.push(b"wght", 700.0);
+            return (font, bold);
         }
     }
 
@@ -177,6 +180,14 @@ pub fn bold(size: f32) -> FontId {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_window_shares_one_copy_of_the_system_font() {
+        let (first, second) = (platform_fonts(), platform_fonts());
+        for font in [&first.1, &second.0, &second.1] {
+            assert_eq!(font.font.as_ptr(), first.0.font.as_ptr());
+        }
+    }
 
     #[test]
     fn overlay_fonts_draw_chinese_reasons() {

@@ -1,6 +1,7 @@
 use crate::color::Color;
 use harper_core::linting::{Lint, Suggestion};
 use harper_llm::fix_all::TextEdit;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -65,7 +66,8 @@ pub struct ActionableLint {
     pub rect: Rect,
     pub rule_name: String,
     pub lint: Lint,
-    pub source_text: String,
+    /// Shared by all lints of one read.
+    pub source_text: Arc<str>,
     apply_suggestion: Option<Box<dyn FnOnce(Suggestion)>>,
     apply_fixes: Option<Box<dyn FnOnce(Vec<TextEdit>)>>,
 }
@@ -81,14 +83,14 @@ impl ActionableLint {
         rect: Rect,
         rule_name: String,
         lint: Lint,
-        source_text: String,
+        source_text: impl Into<Arc<str>>,
         apply_suggestion: impl FnOnce(Suggestion) + 'static,
     ) -> Self {
         Self {
             rect,
             rule_name,
             lint,
-            source_text,
+            source_text: source_text.into(),
             apply_suggestion: Some(Box::new(apply_suggestion)),
             apply_fixes: None,
         }

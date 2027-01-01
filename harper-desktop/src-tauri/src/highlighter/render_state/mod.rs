@@ -1006,7 +1006,7 @@ mod tests {
         state.open_popup(Some(0), || None);
         state.preview_fix_all(0);
         let mut changed = lint_at(100.0);
-        changed.source_text.push('!');
+        changed.source_text = format!("{}!", changed.source_text).into();
 
         state.set_lints(vec![changed]);
 
@@ -1053,7 +1053,7 @@ mod tests {
             |lint| lint.rect.width += 1.0,
             |lint| lint.rect.height += 1.0,
             |lint| lint.rule_name.push('!'),
-            |lint| lint.source_text.push('!'),
+            |lint| lint.source_text = format!("{}!", lint.source_text).into(),
             |lint| lint.lint.message.push('!'),
             |lint| lint.lint.span = Span::new(4, 8),
             |lint| lint.lint.lint_kind = LintKind::Spelling,
@@ -1110,7 +1110,7 @@ mod tests {
         let mut state = state(vec![lint_at(100.0)]);
         state.open_popup(Some(0), || None);
         let mut changed = lint_at(100.0);
-        changed.source_text.push('!');
+        changed.source_text = format!("{}!", changed.source_text).into();
         assert!(state.set_lints(vec![changed]));
         assert_eq!(state.highlighted_lint, None);
     }
