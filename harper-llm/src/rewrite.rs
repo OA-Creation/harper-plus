@@ -3,7 +3,9 @@
 //! This is a request of its own, because the check prompt forbids changes of style, and a bad
 //! answer here must not lose the corrections.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use harper_core::Dialect;
@@ -75,6 +77,11 @@ impl<T: LlmTransport> Rewriter<T> {
 
     pub fn transport_mut(&mut self) -> &mut T {
         &mut self.transport
+    }
+
+    /// Forgets the answers that depend on a word that was added or removed.
+    pub fn set_user_words(&mut self, words: &Arc<BTreeSet<String>>) {
+        self.config.change_user_words(words, &mut self.cache);
     }
 
     pub fn cached(&mut self, sentence: &str) -> Option<&RewriteOutcome> {

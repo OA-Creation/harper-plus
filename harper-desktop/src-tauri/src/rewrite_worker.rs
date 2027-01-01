@@ -5,7 +5,7 @@
 //! The services are the same as those of the check, and so are the rules for going to the next one.
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -81,6 +81,8 @@ pub struct RewriteWorker<T: ServiceTransport> {
     services: Option<Arc<AiServices<T>>>,
     // Only the request locks this for longer, and at most one exists.
     rewriter: Option<Arc<Mutex<Rewriter<GatedTransport<T>>>>>,
+    /// Given to the rewriter each time it is used, because a stopped request can still lock it.
+    user_words: Arc<BTreeSet<String>>,
     target: Option<Target>,
     /// Sentences whose request failed. They are sent again only when the user asks.
     failed: FailedTexts,
@@ -93,6 +95,7 @@ impl<T: ServiceTransport> RewriteWorker<T> {
         Self {
             services: None,
             rewriter: None,
+            user_words: Arc::default(),
             target: None,
             failed: FailedTexts::default(),
             applied: HashSet::new(),
@@ -109,11 +112,19 @@ impl<T: ServiceTransport> RewriteWorker<T> {
         self.cancel();
         // A stopped request can still write to the old one.
         self.failed = FailedTexts::default();
+        self.user_words = config.user_words.clone();
         self.rewriter = services.as_ref().map(|services| {
             let rewriter = Rewriter::new(services.transport(), config, dialect);
             Arc::new(Mutex::new(rewriter))
         });
         self.services = services;
+    }
+
+    /// Forgets the answers that depend on a word that was added or removed.
+    pub fn set_user_words(&mut self, words: Arc<BTreeSet<String>>) {
+        self.cancel();
+        self.failed = FailedTexts::default();
+        self.user_words = words;
     }
 
     /// Aborts any request. Known answers are kept.
@@ -236,6 +247,7 @@ impl<T: ServiceTransport> RewriteWorker<T> {
             && let Some(sentence) = target.prepared.take()
         {
             let rewriter = rewriter.clone();
+            let user_words = self.user_words.clone();
             let failed = self.failed.clone();
             let to_send = sentence.clone();
             let reads = watch::Sender::default();
@@ -247,6 +259,7 @@ impl<T: ServiceTransport> RewriteWorker<T> {
             });
             let task = runtime.spawn(async move {
                 let mut rewriter = rewriter.lock().await;
+                rewriter.set_user_words(&user_words);
                 rewriter.transport_mut().permission = Some(permission.clone());
                 let request = rewrite_sentence(&mut rewriter, &to_send);
                 if while_permitted(&*permission, request).await == Some(Err(Stop::Failed)) {
@@ -264,6 +277,7 @@ impl<T: ServiceTransport> RewriteWorker<T> {
 
     fn known(&self, sentence: &str) -> Option<RewriteState> {
         let mut rewriter = self.rewriter.as_ref()?.try_lock().ok()?;
+        rewriter.set_user_words(&self.user_words);
         Some(match rewriter.cached(sentence)?.clone() {
             RewriteOutcome::Natural => RewriteState::Natural,
             RewriteOutcome::Rewritten { formal, casual } => RewriteState::Ready { formal, casual },

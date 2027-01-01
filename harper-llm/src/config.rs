@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use lru::LruCache;
+
+use crate::mask::mask;
+
 /// User settings for the LLM check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LlmConfig {
@@ -46,6 +50,40 @@ impl LlmConfig {
                 }
                 words
             })
+    }
+
+    /// Whether a change from `old` to `new` keeps each of the [`Self::user_words`], or a form of it.
+    pub fn keeps_user_words(&self, old: &str, new: &str) -> bool {
+        let new = new.to_lowercase();
+        self.user_words_in(old)
+            .iter()
+            .all(|word| new.contains(&word.to_lowercase()))
+    }
+
+    /// Replaces [`Self::user_words`]. Removes the answers from `cache` whose sentence has a word that
+    /// was added or removed, because the request for it would be another one now.
+    pub fn change_user_words<V>(
+        &mut self,
+        words: &Arc<BTreeSet<String>>,
+        cache: &mut LruCache<String, V>,
+    ) {
+        if self.user_words == *words {
+            return;
+        }
+        let changed = Self {
+            user_words: Arc::new(&*self.user_words ^ &**words),
+            ..self.clone()
+        };
+        self.user_words = words.clone();
+        let outdated: Vec<String> = cache
+            .iter()
+            .map(|(sentence, _)| sentence)
+            .filter(|sentence| !changed.user_words_in(&mask(sentence).text).is_empty())
+            .cloned()
+            .collect();
+        for sentence in outdated {
+            cache.pop(&sentence);
+        }
     }
 }
 

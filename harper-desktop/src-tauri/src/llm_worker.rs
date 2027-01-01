@@ -445,6 +445,7 @@ impl<T: ServiceTransport> LlmWorker<T> {
             current.check = Some(start_check(
                 &self.runtime,
                 checker.clone(),
+                self.config.user_words.clone(),
                 current.text.clone(),
                 unfinished.is_some(),
                 self.failed_texts.clone(),
@@ -655,6 +656,9 @@ impl<T: ServiceTransport> LlmWorker<T> {
         if unchanged {
             return;
         }
+        let only_dictionary_changed = self.inputs.as_ref().is_some_and(|inputs| {
+            inputs.services == request.services && inputs.dialect == request.dialect
+        });
         self.cancel();
         lock(&self.failed_texts).clear();
         self.inputs = Some(CheckerInputs {
@@ -663,6 +667,10 @@ impl<T: ServiceTransport> LlmWorker<T> {
             dictionary: request.dictionary.clone(),
         });
         self.config = checker_config(request);
+        if only_dictionary_changed {
+            self.rewrites.set_user_words(self.config.user_words.clone());
+            return;
+        }
         self.services = AiServices::new(request.services, &self.make_transport);
         self.checker = self.services.as_ref().map(|services| {
             Arc::new(Mutex::new(LlmChecker::new(
@@ -691,6 +699,7 @@ fn checker_config(request: &LlmCheckRequest<'_>) -> LlmConfig {
 fn start_check<T: ServiceTransport>(
     runtime: &Runtime,
     checker: Arc<Mutex<LlmChecker<GatedTransport<T>>>>,
+    user_words: Arc<BTreeSet<String>>,
     text: String,
     with_unfinished: bool,
     failed_texts: FailedTexts,
@@ -708,6 +717,7 @@ fn start_check<T: ServiceTransport>(
         // The popup hashes ignored lints with this same kind of document.
         let document = Document::new_markdown_default_curated(&text);
         let mut checker = checker.lock().await;
+        checker.set_user_words(&user_words);
         let mut lookup = checker.lookup(&document);
         if with_unfinished {
             lookup.missing.extend(lookup.unfinished.take());
