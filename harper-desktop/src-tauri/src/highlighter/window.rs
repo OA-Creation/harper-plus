@@ -5,7 +5,6 @@ use std::time::Duration;
 use egui_wgpu::wgpu::PresentMode;
 use egui_wgpu::winit::Painter;
 use egui_wgpu::{RendererOptions, WgpuConfiguration, WgpuSetup};
-use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::WindowEvent;
 use winit::event_loop::ActiveEventLoop;
 use winit::monitor::MonitorHandle;
@@ -39,6 +38,16 @@ impl Window {
         let context = super::fonts::context();
         let position = monitor.position();
         let size = monitor.size();
+        // winit converts physical values with the scale factor of another monitor, the one in use.
+        // On macOS, the logical values are right for every monitor.
+        #[cfg(target_os = "macos")]
+        let (position, size) = {
+            let scale = monitor.scale_factor();
+            (
+                position.to_logical::<f64>(scale),
+                size.to_logical::<f64>(scale),
+            )
+        };
         let attributes = WinitWindow::default_attributes()
             .with_title("Harper")
             .with_inner_size(size)
@@ -61,8 +70,8 @@ impl Window {
 
         let window = Arc::new(event_loop.create_window(attributes)?);
 
-        window.set_outer_position(PhysicalPosition::new(position.x, position.y));
-        let _ = window.request_inner_size(PhysicalSize::new(size.width, size.height));
+        window.set_outer_position(position);
+        let _ = window.request_inner_size(size);
         window.set_cursor_hittest(false)?;
         let viewport_id = egui::ViewportId::from_hash_of(window.id());
 

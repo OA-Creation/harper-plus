@@ -2,8 +2,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use winit::application::ApplicationHandler;
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::monitor::MonitorHandle;
 #[cfg(target_os = "macos")]
 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
 use winit::window::WindowId;
@@ -234,8 +236,33 @@ impl RepaintSchedule {
     }
 }
 
+/// Where a monitor is, its size, and its scale factor.
+type MonitorFrame = (PhysicalPosition<i32>, PhysicalSize<u32>, f64);
+
+/// Empty when the monitors cannot be listed: winit panics when one goes away at that moment.
+fn monitors(event_loop: &ActiveEventLoop) -> Vec<(MonitorHandle, MonitorFrame)> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        event_loop
+            .available_monitors()
+            .map(|monitor| {
+                let frame = (monitor.position(), monitor.size(), monitor.scale_factor());
+                (monitor, frame)
+            })
+            .collect()
+    }))
+    .unwrap_or_default()
+}
+
+/// Whether the overlay windows no longer fit the monitors. While displays sleep, there can be none.
+fn needs_new_windows(covered: &[MonitorFrame], current: &[MonitorFrame]) -> bool {
+    !current.is_empty()
+        && (covered.len() != current.len() || current.iter().any(|frame| !covered.contains(frame)))
+}
+
 struct WindowManagerApp {
     windows: Vec<Window>,
+    /// The monitors that `windows` cover. Empty until all windows are there.
+    monitors: Vec<MonitorFrame>,
     render_state: RenderState,
     os_broker: Box<dyn OsBroker>,
     lint_text: LintText,
@@ -268,6 +295,7 @@ impl WindowManagerApp {
     ) -> Self {
         Self {
             windows: Vec::new(),
+            monitors: Vec::new(),
             render_state: RenderState::new(
                 rects,
                 callbacks.ignore_lint,
@@ -435,6 +463,44 @@ impl WindowManagerApp {
         Ok(())
     }
 
+    /// Covers each monitor with a window, in place of the windows that exist.
+    fn create_windows(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        monitors: Vec<(MonitorHandle, MonitorFrame)>,
+    ) -> Result<(), Error> {
+        self.monitors.clear();
+        self.windows.clear();
+        self.occluded_windows.clear();
+        self.repaints.deadlines.clear();
+        let frames = monitors.iter().map(|(_, frame)| *frame).collect();
+        for (monitor, _) in monitors {
+            let window = Window::new(event_loop, monitor, !self.overlays_hidden);
+            self.windows.push(pollster::block_on(window)?);
+        }
+        self.monitors = frames;
+        Ok(())
+    }
+
+    /// winit does not tell when a monitor is connected, removed or changed.
+    fn follow_monitors(&mut self, event_loop: &ActiveEventLoop) {
+        let monitors = monitors(event_loop);
+        let current: Vec<_> = monitors.iter().map(|(_, frame)| *frame).collect();
+        if !needs_new_windows(&self.monitors, &current) {
+            return;
+        }
+        // Their places belong to the old monitors.
+        self.render_state.set_lints(Vec::new());
+        self.render_state.set_strip(None, None);
+        self.hovered_lint = None;
+        self.cursor_hittest_enabled = false;
+        self.next_os_poll = Instant::now();
+        // A monitor can go away while its window is created, so try again at the next poll.
+        if let Err(error) = self.create_windows(event_loop, monitors) {
+            eprintln!("Unable to cover the monitors: {error}");
+        }
+    }
+
     fn refresh_config(&mut self) {
         if (self.refresh_config)() {
             self.render_state.set_lints(Vec::new());
@@ -510,6 +576,7 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let now = Instant::now();
         if now.duration_since(self.last_config_poll) >= CONFIG_POLL_INTERVAL {
+            self.follow_monitors(event_loop);
             self.refresh_config();
             self.last_config_poll = Instant::now();
         }
@@ -599,17 +666,9 @@ impl ApplicationHandler<Wake> for WindowManagerApp {
             return;
         }
 
-        let monitors = event_loop.available_monitors().collect::<Vec<_>>();
-
-        for monitor in monitors {
-            match pollster::block_on(Window::new(event_loop, monitor, !self.overlays_hidden)) {
-                Ok(window) => self.windows.push(window),
-                Err(error) => {
-                    self.error = Some(error);
-                    event_loop.exit();
-                    return;
-                }
-            }
+        if let Err(error) = self.create_windows(event_loop, monitors(event_loop)) {
+            self.error = Some(error);
+            event_loop.exit();
         }
     }
 
@@ -752,6 +811,41 @@ mod tests {
             1.0,
             Duration::from_millis(500)
         ));
+    }
+
+    #[test]
+    fn a_new_changed_or_removed_monitor_needs_new_windows() {
+        let frame = |x, (width, height), scale| {
+            (
+                PhysicalPosition::new(x, 0),
+                PhysicalSize::new(width, height),
+                scale,
+            )
+        };
+        let built_in = frame(0, (3024, 1964), 2.0);
+        let external = frame(3024, (3840, 2160), 2.0);
+        assert!(!needs_new_windows(&[built_in], &[built_in]));
+        assert!(needs_new_windows(&[built_in], &[built_in, external]));
+        assert!(needs_new_windows(&[built_in, external], &[built_in]));
+        assert!(needs_new_windows(&[], &[built_in]));
+        for changed in [
+            frame(-3840, (3840, 2160), 2.0),
+            frame(3024, (2560, 1440), 2.0),
+            // The same pixels, but other coordinates.
+            frame(3024, (3840, 2160), 1.0),
+        ] {
+            assert!(needs_new_windows(
+                &[built_in, external],
+                &[built_in, changed]
+            ));
+        }
+        // The order does not matter.
+        assert!(!needs_new_windows(
+            &[built_in, external],
+            &[external, built_in]
+        ));
+        // All displays sleep.
+        assert!(!needs_new_windows(&[built_in], &[]));
     }
 
     #[test]
