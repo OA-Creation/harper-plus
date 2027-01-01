@@ -11,6 +11,7 @@ use lru::LruCache;
 use serde_json::Value;
 
 use crate::check::with_original_spaces;
+use crate::checker::is_closing_mark;
 use crate::guards::{Rejection, guard_rewrite};
 use crate::mask::{Masked, mask, unmask};
 use crate::prompt::{dialect_name, keep_words_note, user_prompt};
@@ -196,9 +197,13 @@ fn version(
     text = with_original_spaces(sentence, &text);
 
     // A chat message without a period stays so, and a sentence must not run into the next one.
-    let end = |text: &str| text.chars().last().filter(|c| ".!?。！？".contains(*c));
+    // The mark can be inside a closing quotation mark or bracket.
+    let end = |text: &str| {
+        let text = text.trim_end_matches(is_closing_mark);
+        text.chars().last().filter(|c| ".!?。！？".contains(*c))
+    };
     match (end(sentence), end(&text)) {
-        (None, Some('.')) if !text.ends_with("..") => {
+        (None, Some('.')) if text.ends_with('.') && !text.ends_with("..") => {
             text.pop();
         }
         (Some(mark), None) => text.push(mark),
@@ -483,6 +488,45 @@ mod tests {
             fitted("I want that you call我们.", "Please call 我们."),
             "Please call我们."
         );
+    }
+
+    #[test]
+    fn the_final_mark_is_found_inside_a_closing_mark() {
+        for (sentence, rewrite, expected) in [
+            (
+                "We will come tomorrow (if the weather is good.)",
+                "We'll come tomorrow (if the weather's good.)",
+                "We'll come tomorrow (if the weather's good.)",
+            ),
+            (
+                "We will come tomorrow (if the weather is good.)",
+                "We'll come tomorrow if the weather's good.",
+                "We'll come tomorrow if the weather's good.",
+            ),
+            (
+                "We will come tomorrow (if the weather is good)",
+                "We'll come tomorrow if the weather's good.",
+                "We'll come tomorrow if the weather's good",
+            ),
+            (
+                "We will come tomorrow (if the weather is good.)",
+                "We'll come tomorrow (if the weather's good)",
+                "We'll come tomorrow (if the weather's good).",
+            ),
+            (
+                "We will come tomorrow (is that right?).",
+                "We'll come tomorrow if that's right.",
+                "We'll come tomorrow if that's right.",
+            ),
+            (
+                "We will come tomorrow (if the weather is good)",
+                "We'll come tomorrow (if the weather's good.)",
+                "We'll come tomorrow (if the weather's good.)",
+            ),
+        ] {
+            let answer = json!({"formal": {"text": rewrite, "zh": ""}}).to_string();
+            assert_eq!(texts(sentence, &answer)[0].as_deref(), Some(expected));
+        }
     }
 
     #[test]
