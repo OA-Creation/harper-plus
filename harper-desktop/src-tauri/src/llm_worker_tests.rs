@@ -350,6 +350,66 @@ fn the_request_uses_the_dialect_and_the_user_dictionary() {
     assert!(user.contains("These words are correct; keep them unchanged: Jira."));
 }
 
+fn finish_with(
+    worker: &mut LlmWorker<FakeTransport>,
+    text: &str,
+    dictionary: &MutableDictionary,
+) -> Vec<Lint> {
+    let ignored = IgnoredLints::new();
+    poll_with(worker, text, Dialect::American, dictionary, &ignored);
+    worker.current.as_mut().unwrap().since -= CHECK_DEBOUNCE;
+    poll_with(worker, text, Dialect::American, dictionary, &ignored);
+    wait_until("the check ends", || {
+        let current = worker.current.as_ref().unwrap();
+        current.check.as_ref().unwrap().task.is_finished()
+    });
+    poll_with(worker, text, Dialect::American, dictionary, &ignored)
+}
+
+fn dictionary_of(words: &[&str]) -> MutableDictionary {
+    let mut dictionary = MutableDictionary::new();
+    for word in words {
+        dictionary.append_word_str(word, DictWordMetadata::default());
+    }
+    dictionary
+}
+
+#[test]
+fn a_change_of_the_dictionary_sends_only_sentences_with_the_word_again() {
+    let transport = FakeTransport::default();
+    let mut worker = transport.worker();
+    let mut lints = |words| finish_with(&mut worker, YESTERDAY, &dictionary_of(words)).len();
+    assert_eq!(lints(&[]), 1);
+    assert_eq!(lints(&["Jira"]), 1);
+    assert_eq!(transport.requests(), 1);
+
+    // The answer changes "go", which is right from now on.
+    assert_eq!(lints(&["Jira", "go"]), 0);
+    assert_eq!(transport.requests(), 2);
+    let note = "keep them unchanged: go.";
+    assert!(transport.prompts.lock().unwrap()[1].1.contains(note));
+
+    assert_eq!(lints(&["Jira"]), 1);
+    assert_eq!(transport.requests(), 3);
+    assert!(!transport.prompts.lock().unwrap()[2].1.contains(note));
+}
+
+#[test]
+fn an_answer_from_before_a_new_word_is_not_shown() {
+    let transport = FakeTransport {
+        delay: Duration::from_millis(200),
+        ..FakeTransport::default()
+    };
+    let mut worker = transport.worker();
+    poll_settled(&mut worker, YESTERDAY);
+    wait_until("the request starts", || transport.requests() == 1);
+
+    let lints = finish_with(&mut worker, YESTERDAY, &dictionary_of(&["office"]));
+    assert_eq!(lints.len(), 1);
+    assert_eq!(transport.requests(), 2);
+    assert_eq!(transport.aborted.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn new_text_aborts_the_old_request_and_never_shows_its_results() {
     let transport = FakeTransport {

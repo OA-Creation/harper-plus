@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use lru::LruCache;
+
+use crate::mask::mask;
+
 /// User settings for the LLM check.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LlmConfig {
@@ -47,6 +51,46 @@ impl LlmConfig {
                 words
             })
     }
+
+    /// Whether a change from `old` to `new` keeps each of the [`Self::user_words`]. It may add an
+    /// ending, as in "Jiras" or "Jira's".
+    pub fn keeps_user_words(&self, old: &str, new: &str) -> bool {
+        let new = crate::diff::tokenize(&new.to_lowercase());
+        self.user_words_in(old).iter().all(|word| {
+            let word = word.to_lowercase();
+            new.iter().any(|token| {
+                token
+                    .strip_prefix(&word)
+                    .is_some_and(|ending| ["", "s", "es", "'s", "’s"].contains(&ending))
+            })
+        })
+    }
+
+    /// Replaces [`Self::user_words`]. Removes the answers from `cache` whose sentence has a word that
+    /// was added or removed, because the request for it would be another one now.
+    pub fn change_user_words<V>(
+        &mut self,
+        words: &Arc<BTreeSet<String>>,
+        cache: &mut LruCache<String, V>,
+    ) {
+        if self.user_words == *words {
+            return;
+        }
+        let changed = Self {
+            user_words: Arc::new(&*self.user_words ^ &**words),
+            ..self.clone()
+        };
+        self.user_words = words.clone();
+        let outdated: Vec<String> = cache
+            .iter()
+            .map(|(sentence, _)| sentence)
+            .filter(|sentence| !changed.user_words_in(&mask(sentence).text).is_empty())
+            .cloned()
+            .collect();
+        for sentence in outdated {
+            cache.pop(&sentence);
+        }
+    }
 }
 
 impl Default for LlmConfig {
@@ -66,6 +110,25 @@ impl Default for LlmConfig {
 #[cfg(test)]
 mod tests {
     use super::LlmConfig;
+
+    #[test]
+    fn a_user_word_can_only_get_an_ending() {
+        let config = LlmConfig {
+            user_words: std::sync::Arc::new(["jef".to_owned()].into()),
+            ..LlmConfig::default()
+        };
+        for (old, new, keeps) in [
+            ("Jef", "Jeff", false),
+            ("Jef", "", false),
+            ("Jef go", "Jeff goes", false),
+            ("Jef go", "Jef goes", true),
+            ("Jef", "Jef's", true),
+            ("jef", "Jef,", true),
+            ("go", "goes", true),
+        ] {
+            assert_eq!(config.keeps_user_words(old, new), keeps, "{old} {new}");
+        }
+    }
 
     #[test]
     fn user_words_are_found_in_a_sentence_as_written() {

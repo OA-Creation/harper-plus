@@ -6,8 +6,9 @@ use anyhow::{Result, ensure};
 use harper_core::linting::{Lint, LintKind, Suggestion};
 use harper_core::{Dialect, Document, Span, Token, TokenStringExt};
 use lru::LruCache;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 /// The origin tag (rule name) of LLM lints.
 pub const LLM_ORIGIN_TAG: &str = "Llm";
 
@@ -67,7 +68,7 @@ pub trait LlmTransport: Send + Sync {
 }
 
 /// One checker per transport and settings snapshot. Replace it when switching
-/// providers, dictionaries or applications to discard the in-memory cache.
+/// providers or applications to discard the in-memory cache.
 pub struct LlmChecker<T> {
     transport: T,
     config: LlmConfig,
@@ -94,6 +95,11 @@ impl<T: LlmTransport> LlmChecker<T> {
         &mut self.transport
     }
 
+    /// Forgets the answers that depend on a word that was added or removed.
+    pub fn set_user_words(&mut self, words: &Arc<BTreeSet<String>>) {
+        self.config.change_user_words(words, &mut self.cache);
+    }
+
     /// Recompute document offsets even for repeated or moved sentences.
     pub fn lookup(&mut self, document: &Document) -> Lookup {
         let mut result = Lookup::default();
@@ -101,7 +107,19 @@ impl<T: LlmTransport> LlmChecker<T> {
         for sentence in all_sentences(document, &self.config) {
             if let Some((outcome, service)) = self.cache.get(&sentence.text) {
                 result.services.push((sentence.span, *service));
-                result.lints.extend(outcome_to_lints(&sentence, outcome));
+                let mut lints = outcome_to_lints(&sentence, outcome);
+                // The model is asked to keep these words, but it can still change one.
+                lints.retain(|lint| {
+                    let old = lint.span.get_content_string(document.get_source());
+                    lint.suggestions.iter().all(|suggestion| match suggestion {
+                        Suggestion::ReplaceWith(new) => {
+                            let new: String = new.iter().collect();
+                            self.config.keeps_user_words(&old, &new)
+                        }
+                        _ => self.config.keeps_user_words(&old, ""),
+                    })
+                });
+                result.lints.extend(lints);
             } else if self.config.complete_sentences_only && !sentence.complete {
                 let (before, rest) = document.get_source().split_at(sentence.span.end);
                 let before: String = before.iter().collect();
@@ -249,8 +267,7 @@ fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
 
     // Where the marks after the sentence before end.
     let mut marks_end = 0;
-    document
-        .iter_sentences()
+    sentence_tokens(document)
         .filter_map(|tokens| {
             let mut content: Vec<&Token> = tokens
                 .iter()
@@ -264,6 +281,10 @@ fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
                 .last()
                 .is_some_and(|token| token.kind.is_sentence_terminator());
             let end = content.last()?.span.end;
+            // A name is still missing.
+            let complete = complete
+                && !(ends_with_word_of(TITLES, tokens, source)
+                    && source[end..].iter().all(|c| c.is_whitespace()));
             if complete {
                 marks_end = end + closing_marks(&source[end..]);
             }
@@ -315,6 +336,54 @@ fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
             })
         })
         .collect()
+}
+
+/// Abbreviations that come before a name, so their period does not end a sentence.
+const TITLES: &[&str] = &["Mr", "Mrs", "Ms", "Dr", "Prof", "St", "mr", "mrs", "dr"];
+/// Abbreviations that come before a number.
+const BEFORE_NUMBER: &[&str] = &["No", "no", "Fig", "fig", "Vol", "vol", "Approx", "approx"];
+/// Abbreviations that can also be the last word of a sentence.
+const ABBREVIATIONS: &[&str] = &[
+    "Inc", "Ltd", "Co", "Corp", "Jr", "Sr", "Dept", "inc", "ltd", "co", "corp", "jr", "sr", "dept",
+];
+
+/// The sentences of Harper, which ends one at each period, but whole when the period belongs to an
+/// abbreviation.
+fn sentence_tokens(document: &Document) -> impl Iterator<Item = &[Token]> {
+    let tokens = document.get_tokens();
+    let (mut start, mut end) = (0, 0);
+    document.iter_sentences().filter_map(move |part| {
+        end += part.len();
+        if goes_on_after_abbreviation(part, &tokens[end..], document.get_source()) {
+            return None;
+        }
+        let sentence = &tokens[start..end];
+        start = end;
+        Some(sentence)
+    })
+}
+
+fn goes_on_after_abbreviation(part: &[Token], rest: &[Token], source: &[char]) -> bool {
+    let Some(next) = rest.iter().find(|token| !token.kind.is_space()) else {
+        return false;
+    };
+    let Some(first) = next.span.get_content(source).first() else {
+        return false;
+    };
+    (next.kind.is_word() && ends_with_word_of(TITLES, part, source))
+        || (first.is_ascii_digit() && ends_with_word_of(BEFORE_NUMBER, part, source))
+        || ((first.is_lowercase() || ",;:".contains(*first))
+            && ends_with_word_of(ABBREVIATIONS, part, source))
+}
+
+/// Whether `tokens` end with one of the `words` and a period.
+fn ends_with_word_of(words: &[&str], tokens: &[Token], source: &[char]) -> bool {
+    let [.., word, period] = tokens else {
+        return false;
+    };
+    period.kind.is_period()
+        && word.span.end == period.span.start
+        && words.contains(&word.span.get_content_string(source).as_str())
 }
 
 /// How many marks at the start of `chars` belong to the sentence that ends before them, or to a pair
@@ -438,6 +507,50 @@ mod tests {
             texts(&sentences(&document, &chat)),
             vec!["Yesterday I go to the store.", "I am still typing this"]
         );
+    }
+
+    #[test]
+    fn an_abbreviation_does_not_end_a_sentence() {
+        for text in [
+            "Please wait for Mr. Smith at the door.",
+            "Please wait for mr. smith at the door.",
+            "We asked Dr. Lee and Prof. Kim about it.",
+            "They works at Example Inc. and like it.",
+            "They works at Example Inc., a big company.",
+            "He is the boss of Example Ltd. now.",
+            "You can see it in Fig. 3 on the left.",
+            "We met **Mr.** Smith at the door.",
+            "He met Mr. Smith at Example Inc.",
+            "He said (to Mr. Smith) that they left.",
+        ] {
+            let text = format!("{text} Then we go home.");
+            let document = Document::new_markdown_default_curated(&text);
+            let found = sentences(&document, &LlmConfig::default());
+            let first = text.strip_suffix(" Then we go home.").unwrap();
+            assert_eq!(texts(&found), [first, "Then we go home."]);
+        }
+        for text in [
+            "We both work at Example Inc.\n\nthen we go home.",
+            "We both work at Example Inc.\nthen we go home.",
+            "He is my dear Mr.\n\nThen we go home.",
+            "We like the old plan. then we go home.",
+            "He said that they have no. Then we go home.",
+        ] {
+            let document = Document::new_markdown_default_curated(text);
+            let found = sentences(&document, &LlmConfig::default());
+            assert_eq!(found.len(), 2, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sentence_that_ends_with_a_title_is_unfinished() {
+        let text = "Then we go home. Please wait for Mr.";
+        let document = Document::new_markdown_default_curated(text);
+        let fake = Fake(Mutex::default());
+        let found =
+            LlmChecker::new(fake, LlmConfig::default(), Dialect::American).lookup(&document);
+        assert_eq!(found.missing, ["Then we go home."]);
+        assert_eq!(found.unfinished.as_deref(), Some("Please wait for Mr."));
     }
 
     #[test]
@@ -778,6 +891,43 @@ mod tests {
             );
             assert_eq!(lint.message, "Yesterday requires past tense.");
         }
+    }
+
+    #[tokio::test]
+    async fn only_answers_with_a_changed_user_word_are_forgotten() {
+        let words = |words: &[&str]| Arc::new(words.iter().map(|w| w.to_string()).collect());
+        let answer = r#"{"fixes":[{"id":1,"text":"Yesterday we set the flag.","changes":[{"old":"flg","new":"flag","why":"Misspelled."}]},{"id":2,"text":"Yesterday we went to the office.","changes":[{"old":"go","new":"went","why":"Yesterday requires past tense."}]}]}"#;
+        let fake = Fake(Mutex::new([answer.to_owned()].into()));
+        let mut checker = LlmChecker::new(fake, LlmConfig::default(), Dialect::American);
+        let first = "Yesterday we set the Flg.";
+        let doc = Document::new_plain_english_curated(
+            "Yesterday we set the Flg. Yesterday we go to the office. See `jira` for more now.",
+        );
+        let missing = checker.lookup(&doc).missing;
+        checker.check_missing(missing).await.unwrap();
+        assert_eq!(checker.lookup(&doc).lints.len(), 2);
+
+        checker.set_user_words(&words(&["jira"]));
+        assert!(checker.lookup(&doc).missing.is_empty());
+        checker.set_user_words(&words(&["jira", "flg"]));
+        let found = checker.lookup(&doc);
+        assert_eq!(found.missing, [first]);
+        assert_eq!(found.lints.len(), 1);
+
+        // The model changes the word although it should not.
+        checker
+            .transport
+            .0
+            .lock()
+            .unwrap()
+            .push_back(answer.to_owned());
+        checker.check_missing(found.missing).await.unwrap();
+        let found = checker.lookup(&doc);
+        assert!(found.missing.is_empty());
+        assert_eq!(found.lints.len(), 1);
+
+        checker.set_user_words(&words(&["jira"]));
+        assert_eq!(checker.lookup(&doc).missing, [first]);
     }
 
     #[tokio::test]
