@@ -10,9 +10,9 @@ pub use weirpack::InstalledWeirpack;
 use crate::{PlatformBroker, os_broker::OsBroker, ui_language::UiLanguage};
 pub use error::Error;
 use harper_core::{
-    Dialect, IgnoredLints,
+    Dialect, DialectFlags, DictWordMetadata, IgnoredLints,
     linting::{FlatConfig, LintGroup},
-    spell::{FstDictionary, MergedDictionary, MutableDictionary},
+    spell::{Dictionary, FstDictionary, MergedDictionary, MutableDictionary},
 };
 use harper_dictionary_wordlist::{load_dict, save_dict};
 pub use integration::Integration;
@@ -335,9 +335,19 @@ impl Config {
     pub fn dictionary_from_user_dictionary(
         user_dictionary: MutableDictionary,
     ) -> Arc<MergedDictionary> {
+        // The words of the user are right in every dialect. Without this, a word that the curated
+        // dictionary has for another dialect, such as "colour", would stay an error.
+        let mut words = MutableDictionary::new();
+        words.extend_words(user_dictionary.words_iter().map(|word| {
+            let metadata = DictWordMetadata {
+                dialects: DialectFlags::all(),
+                ..DictWordMetadata::default()
+            };
+            (word, metadata)
+        }));
         let mut dictionary = MergedDictionary::new();
         dictionary.add_dictionary(FstDictionary::curated());
-        dictionary.add_dictionary(Arc::new(user_dictionary));
+        dictionary.add_dictionary(Arc::new(words));
 
         Arc::new(dictionary)
     }
@@ -556,7 +566,42 @@ impl Default for Config {
 #[cfg(test)]
 mod tests {
     use super::{AiProvider, AiSettings, Config, Integration, OnboardingState, UiLanguage};
-    use harper_core::DictWordMetadata;
+    use harper_core::{
+        Dialect, DialectFlags, DictWordMetadata, Document, linting::Linter,
+        spell::MutableDictionary,
+    };
+
+    #[test]
+    fn a_word_of_another_dialect_can_be_added_to_the_dictionary() {
+        let errors = |config: &Config, text: &str| {
+            let document = Document::new_markdown_default(text, &*config.create_dictionary());
+            config.create_linter().lint(&document).len()
+        };
+        let mut config = Config::new();
+        config.dialect = Dialect::American;
+        assert_eq!(errors(&config, "I like this colour."), 1);
+        // A word is without a dialect when it is added, and with the one of the settings when it
+        // is read from the file.
+        for dialects in [
+            DialectFlags::empty(),
+            DialectFlags::from_dialect(Dialect::British),
+            DialectFlags::from_dialect(Dialect::American),
+        ] {
+            config.mutable_dictionary = MutableDictionary::new();
+            config.mutable_dictionary.append_word_str(
+                "colour",
+                DictWordMetadata {
+                    dialects,
+                    ..DictWordMetadata::default()
+                },
+            );
+            assert_eq!(errors(&config, "I like this colour."), 0);
+            assert_eq!(errors(&config, "Colour is important here."), 0);
+            assert_eq!(errors(&config, "I like this grey."), 1);
+        }
+        config.mutable_dictionary = MutableDictionary::new();
+        assert_eq!(errors(&config, "I like this colour."), 1);
+    }
 
     #[test]
     fn input_source_ids_migrate_without_changing_existing_settings() {

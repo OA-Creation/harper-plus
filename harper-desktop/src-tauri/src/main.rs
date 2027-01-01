@@ -450,9 +450,7 @@ pub fn run_highlighter(has_parent: bool) {
                 let doc = Document::new_markdown_default(text, &*dictionary);
                 let mut organized_lints = lint_linter.borrow_mut().organized_lints(&doc);
 
-                for lints in organized_lints.values_mut() {
-                    lint_ignored_lints.borrow().remove_ignored(lints, &doc);
-                }
+                remove_dismissed(&mut organized_lints, &lint_ignored_lints.borrow(), text);
 
                 debounce_state.store_lints(text, &organized_lints);
 
@@ -718,6 +716,18 @@ pub fn run_highlighter(has_parent: bool) {
     }
 }
 
+/// Removes the lints that the user dismissed. The hash of a dismissed lint contains what is known
+/// about the words next to it, and the popup makes it from the curated words only.
+fn remove_dismissed(lints: &mut BTreeMap<String, Vec<Lint>>, ignored: &IgnoredLints, text: &str) {
+    if *ignored == IgnoredLints::new() || lints.values().all(Vec::is_empty) {
+        return;
+    }
+    let document = Document::new_markdown_default_curated(text);
+    for lints in lints.values_mut() {
+        ignored.remove_ignored(lints, &document);
+    }
+}
+
 /// Highlighter-local app policy snapshot, replaced on each config poll.
 /// Also caches discovery decisions (including denials) until the next poll to avoid per-frame IPC.
 struct IntegrationState {
@@ -901,6 +911,33 @@ fn apply_highlighter_config(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dismissed_lint_next_to_a_word_of_the_user_stays_dismissed() {
+        let text = "I met Rhellab at at the office.";
+        let plain = Config::new();
+        let mut with_word = Config::new();
+        with_word
+            .mutable_dictionary
+            .append_word_str("Rhellab", DictWordMetadata::default());
+        let check = |config: &Config, ignored: &IgnoredLints| {
+            let document = Document::new_markdown_default(text, &*config.create_dictionary());
+            let mut lints = config.create_linter().organized_lints(&document);
+            remove_dismissed(&mut lints, ignored, text);
+            lints.into_values().flatten().collect::<Vec<_>>()
+        };
+        let repeated = check(&with_word, &IgnoredLints::new());
+        assert_eq!(repeated.len(), 1);
+
+        // As the popup does.
+        let mut ignored = IgnoredLints::new();
+        ignored.ignore_lint(&repeated[0], &Document::new_markdown_default_curated(text));
+        assert_eq!(check(&with_word, &ignored), []);
+        // Without the word, only the word is an error.
+        let left = check(&plain, &ignored);
+        assert_eq!(left.len(), 1);
+        assert_ne!(left, repeated);
+    }
 
     #[test]
     fn ai_is_allowed_only_for_known_apps_with_both_switches_on() {
