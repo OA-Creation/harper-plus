@@ -1091,13 +1091,15 @@ impl LintGroup {
         }
 
         // Callers get an entry for each enabled rule, also for one that finds nothing.
-        for key in self
-            .chunk_expr_linters
-            .keys()
-            .chain(self.sentence_expr_linters.keys())
-        {
-            if self.config.is_rule_enabled(key) {
-                results.insert(key.to_owned(), Vec::new());
+        if !document.get_tokens().is_empty() {
+            for key in self
+                .chunk_expr_linters
+                .keys()
+                .chain(self.sentence_expr_linters.keys())
+            {
+                if self.config.is_rule_enabled(key) {
+                    results.entry(key.to_owned()).or_default();
+                }
             }
         }
 
@@ -1252,6 +1254,27 @@ mod tests {
             assert_eq!(first.contains_key(name), group.config.is_rule_enabled(name));
         }
         assert_eq!(group.organized_lints(&document), first);
+
+        let empty = group.organized_lints(&Document::new_plain_english_curated(""));
+        assert!(
+            empty.keys().eq(group
+                .linters
+                .keys()
+                .filter(|name| first.contains_key(*name)))
+        );
+    }
+
+    #[test]
+    fn two_rules_with_one_name_both_report() {
+        let document = Document::new_plain_english_curated("This is an tset.");
+        let mut group = LintGroup::new_curated(FstDictionary::curated(), Dialect::American);
+        let expected = group.organized_lints(&document)["SpellCheck"].clone();
+        assert!(!expected.is_empty());
+
+        let mut pack = LintGroup::empty();
+        pack.add_chunk_expr_linter("SpellCheck", super::APart::default());
+        group.merge_from(pack);
+        assert_eq!(group.organized_lints(&document)["SpellCheck"], expected);
     }
 
     #[test]
