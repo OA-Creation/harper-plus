@@ -15,6 +15,7 @@ pub use self::trie_dictionary::TrieDictionary;
 pub use self::word_id::{CanonicalWordId, CaseFoldedWordId};
 
 mod dictionary;
+mod distance_four;
 mod fst_dictionary;
 mod merged_dictionary;
 mod mutable_dictionary;

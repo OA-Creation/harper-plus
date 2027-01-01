@@ -1090,6 +1090,17 @@ impl LintGroup {
             }
         }
 
+        // Callers get an entry for each enabled rule, also for one that finds nothing.
+        for key in self
+            .chunk_expr_linters
+            .keys()
+            .chain(self.sentence_expr_linters.keys())
+        {
+            if self.config.is_rule_enabled(key) {
+                results.insert(key.to_owned(), Vec::new());
+            }
+        }
+
         let mut insert_items_to_results =
             |items: &BTreeMap<String, Vec<Lint>>, chunk_span: Span<char>| {
                 for (key, vec) in items.iter() {
@@ -1128,7 +1139,11 @@ impl LintGroup {
                                 l
                             });
 
-                        pattern_lints.insert(key.clone(), lints.collect());
+                        let lints: Vec<_> = lints.collect();
+                        // Hundreds of rules find nothing, so storing that would fill the cache.
+                        if !lints.is_empty() {
+                            pattern_lints.insert(key.clone(), lints);
+                        }
                     }
                 }
 
@@ -1161,7 +1176,11 @@ impl LintGroup {
                                 l
                             });
 
-                        pattern_lints.insert(key.clone(), lints.collect());
+                        let lints: Vec<_> = lints.collect();
+                        // Hundreds of rules find nothing, so storing that would fill the cache.
+                        if !lints.is_empty() {
+                            pattern_lints.insert(key.clone(), lints);
+                        }
                     }
                 }
 
@@ -1211,6 +1230,29 @@ mod tests {
         LintGroup,
         LintGroup::new_curated(FstDictionary::curated(), Dialect::American)
     );
+
+    #[test]
+    fn cache_holds_only_rules_that_found_something() {
+        let mut group = LintGroup::new_curated(FstDictionary::curated(), Dialect::American);
+        let document = Document::new_plain_english_curated(
+            "This is a good sentence, and it has two parts. Their is an mistake here.",
+        );
+        let first = group.organized_lints(&document);
+        assert!(!group.chunk_expr_cache.is_empty() && !group.sentence_expr_cache.is_empty());
+        for (_, lints) in group
+            .chunk_expr_cache
+            .iter()
+            .chain(group.sentence_expr_cache.iter())
+        {
+            assert!(lints.values().all(|lints| !lints.is_empty()));
+        }
+
+        assert!(first.values().any(|lints| !lints.is_empty()));
+        for name in group.iter_keys() {
+            assert_eq!(first.contains_key(name), group.config.is_rule_enabled(name));
+        }
+        assert_eq!(group.organized_lints(&document), first);
+    }
 
     #[test]
     fn clean_interjection() {

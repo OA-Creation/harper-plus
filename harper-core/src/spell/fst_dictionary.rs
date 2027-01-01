@@ -8,6 +8,7 @@ use fst::{IntoStreamer, Map as FstMap, Streamer, map::StreamWithState};
 use hashbrown::HashMap;
 use levenshtein_automata::{DFA, LevenshteinAutomatonBuilder};
 
+use super::distance_four::{self, DistanceFour};
 use super::{CanonicalWordId, Dictionary, FuzzyMatchResult, MutableDictionary};
 use crate::{CharString, CharStringExt, DictWordMetadata};
 
@@ -85,6 +86,28 @@ impl FstDictionary {
             mutable_dict,
             word_map,
         }
+    }
+
+    /// The WordID-edit distance pairs of the words within `max_distance` of `query`.
+    fn search(&self, query: &str, max_distance: u8) -> Vec<(u64, u8)> {
+        if max_distance == distance_four::DISTANCE {
+            let query: CharString = query.chars().collect();
+            let automaton = DistanceFour(&query);
+            let mut stream = self.word_map.search_with_state(&automaton).into_stream();
+            let mut pairs = Vec::new();
+            while let Some((_, word_id, state)) = stream.next() {
+                pairs.extend(
+                    automaton
+                        .distance(&state)
+                        .map(|distance| (word_id, distance)),
+                );
+            }
+            return pairs;
+        }
+
+        let dfa = build_dfa(max_distance, query);
+        let mut stream = self.word_map.search_with_state(&dfa).into_stream();
+        stream_distances_vec(&mut stream, &dfa)
     }
 }
 
@@ -185,9 +208,7 @@ impl Dictionary for FstDictionary {
         let is_already_lower = misspelled_lower == misspelled_word_string;
 
         // Actual FST search
-        let dfa = build_dfa(max_distance, &misspelled_word_string);
-        let mut word_ids_stream = self.word_map.search_with_state(&dfa).into_stream();
-        let upper_dists = stream_distances_vec(&mut word_ids_stream, &dfa);
+        let upper_dists = self.search(&misspelled_word_string, max_distance);
 
         // Merge the two results, keeping the smallest distance when both DFAs match.
         // The uppercase and lowercase searches can return different result counts, so
@@ -198,12 +219,7 @@ impl Dictionary for FstDictionary {
 
         // Only build the lowercase DFA when the query is not already lowercase.
         if !is_already_lower {
-            let dfa_lowercase = build_dfa(max_distance, &misspelled_lower);
-            let mut word_ids_lowercase_stream = self
-                .word_map
-                .search_with_state(&dfa_lowercase)
-                .into_stream();
-            let lower_dists = stream_distances_vec(&mut word_ids_lowercase_stream, &dfa_lowercase);
+            let lower_dists = self.search(&misspelled_lower, max_distance);
 
             merge_best_distances(&mut best_distances, lower_dists);
         }
