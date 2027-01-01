@@ -449,8 +449,11 @@ impl<T: ServiceTransport> LlmWorker<T> {
                 current.text.clone(),
                 unfinished.is_some(),
                 self.failed_texts.clone(),
-                permission,
-                self.reads.subscribe(),
+                UntilReplaced {
+                    permission,
+                    reads: self.reads.subscribe(),
+                    replaced: Arc::default(),
+                },
             ));
         }
     }
@@ -703,16 +706,11 @@ fn start_check<T: ServiceTransport>(
     text: String,
     with_unfinished: bool,
     failed_texts: FailedTexts,
-    permission: Arc<dyn SendPermission>,
-    reads: watch::Receiver<()>,
+    permission: UntilReplaced,
 ) -> Check {
     let (sender, results) = mpsc::channel();
-    let replaced = Arc::new(AtomicBool::new(false));
-    let permission: Arc<dyn SendPermission> = Arc::new(UntilReplaced {
-        permission,
-        reads,
-        replaced: replaced.clone(),
-    });
+    let replaced = permission.replaced.clone();
+    let permission: Arc<dyn SendPermission> = Arc::new(permission);
     let task = runtime.spawn(async move {
         // The popup hashes ignored lints with this same kind of document.
         let document = Document::new_markdown_default_curated(&text);
