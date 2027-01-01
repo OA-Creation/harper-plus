@@ -247,17 +247,26 @@ fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
     let mut boundaries = full.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
     boundaries.push(full.len());
 
+    // Where the marks after the sentence before end.
+    let mut marks_end = 0;
     document
         .iter_sentences()
         .filter_map(|tokens| {
-            let content: Vec<&Token> = tokens
+            let mut content: Vec<&Token> = tokens
                 .iter()
                 .filter(|token| !token.kind.is_whitespace() && !token.kind.is_paragraph_break())
                 .collect();
 
+            // Harper ends a sentence at the first `.`, `!` or `?`, so the marks that follow would go
+            // to the next sentence. Asked about a half pair, the model closes it a second time.
+            content.retain(|token| token.span.start >= marks_end);
             let complete = content
                 .last()
                 .is_some_and(|token| token.kind.is_sentence_terminator());
+            let end = content.last()?.span.end;
+            if complete {
+                marks_end = end + closing_marks(&source[end..]);
+            }
             // Inline code is unlintable too, but `mask` protects it. Block-level unlintable
             // content (a code block) has line breaks, and the whole sentence is skipped.
             let has_block_unlintable = content.iter().any(|token| {
@@ -269,7 +278,13 @@ fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
                 return None;
             }
 
-            let span = Span::new(content.first()?.span.start, content.last()?.span.end);
+            let mut span = Span::new(content.first()?.span.start, end);
+            while complete
+                && span.end < marks_end
+                && closes(&source[span.start..span.end], source[span.end])
+            {
+                span.end += 1;
+            }
 
             // A sentence fragment cannot reconstruct a link or code delimiter outside it.
             let start = boundaries[span.start];
@@ -300,6 +315,64 @@ fn all_sentences(document: &Document, config: &LlmConfig) -> Vec<Sentence> {
             })
         })
         .collect()
+}
+
+/// How many marks at the start of `chars` belong to the sentence that ends before them, or to a pair
+/// that it closes. None without a quotation mark or bracket, or when the sentence goes on after them,
+/// as in `"Why?" he asked.`
+fn closing_marks(chars: &[char]) -> usize {
+    let marks = chars
+        .iter()
+        .take_while(|c| is_closing_mark(**c) || is_final_mark(**c))
+        .count();
+    let rest = &chars[marks..];
+    let spaces = rest.iter().take_while(|c| c.is_whitespace()).count();
+    let line_breaks = rest[..spaces].iter().filter(|c| **c == '\n').count();
+    let goes_on = rest.get(spaces).is_some_and(|c| match line_breaks {
+        0 => c.is_lowercase() || ",;:-–—…/".contains(*c) || (spaces == 0 && c.is_alphanumeric()),
+        1 => c.is_lowercase(),
+        _ => false,
+    });
+    if goes_on || !chars[..marks].iter().any(|c| is_closing_mark(*c)) {
+        0
+    } else {
+        marks
+    }
+}
+
+fn is_final_mark(c: char) -> bool {
+    matches!(c, '.' | '!' | '?')
+}
+
+/// Whether `mark`, right after `sentence`, is a final mark too or closes a pair that `sentence`
+/// opens.
+fn closes(sentence: &[char], mark: char) -> bool {
+    let count = |mark: char| sentence.iter().filter(|c| **c == mark).count();
+    match mark {
+        ')' => count('(') > count(')'),
+        ']' => count('[') > count(']'),
+        '”' => count('“') > count('”'),
+        '"' => count('"') % 2 == 1,
+        '\'' | '’' => {
+            // After a letter, it can be an apostrophe, as in "the dogs' food".
+            let (mut opened, mut closed) = (0, 0);
+            for (i, c) in sentence.iter().enumerate() {
+                let before = i.checked_sub(1).map(|i| sentence[i]);
+                let opens = before.is_none_or(|c| c.is_whitespace() || "([\"“".contains(c));
+                if *c == '‘' || (*c == mark && mark == '\'' && opens) {
+                    opened += 1;
+                } else if *c == mark && before.is_some_and(|c| !c.is_alphanumeric()) {
+                    closed += 1;
+                }
+            }
+            opened > closed
+        }
+        _ => is_final_mark(mark),
+    }
+}
+
+pub(crate) fn is_closing_mark(c: char) -> bool {
+    matches!(c, '"' | '\'' | '”' | '’' | ')' | ']')
 }
 
 /// Converts the outcome for one sentence to lints with document positions.
@@ -364,6 +437,111 @@ mod tests {
         assert_eq!(
             texts(&sentences(&document, &chat)),
             vec!["Yesterday I go to the store.", "I am still typing this"]
+        );
+    }
+
+    #[test]
+    fn a_closing_mark_stays_with_its_sentence() {
+        let second = "Then we go home.";
+        for first in [
+            "We will come tomorrow (if the weather is good.)",
+            "We will come tomorrow [if the weather is good.]",
+            "My boss said, \"You must finish it today.\"",
+            "My boss said, “You don’t need it today!”",
+            "My boss said, 'You don't need it today?'",
+            "My boss said, ‘You don’t need it today.’",
+            "We asked him (he said \"I am busy.\")",
+            "My boss said, 'You saw the dogs' food.'",
+            "My boss said, ‘You saw the dogs’ food.’",
+            "We will come tomorrow (is that right?).",
+            "Did he say \"I am busy.\"?",
+            "We will come tomorrow (are you sure?!)",
+            "My boss said, \"You must finish it today!!\"",
+            "We will come tomorrow.",
+        ] {
+            for gap in [" ", "\n", "\n\n"] {
+                let text = format!("{first}{gap}{second}");
+                let document = Document::new_markdown_default_curated(&text);
+                let found = sentences(&document, &LlmConfig::default());
+                assert_eq!(texts(&found), [first, second], "{text}");
+                let chars: Vec<char> = text.chars().collect();
+                for sentence in found {
+                    let at: String = chars[sentence.span.start..sentence.span.end]
+                        .iter()
+                        .collect();
+                    assert_eq!(at, sentence.text);
+                }
+            }
+            let document = Document::new_markdown_default_curated(first);
+            assert_eq!(texts(&sentences(&document, &LlmConfig::default())), [first]);
+        }
+    }
+
+    #[test]
+    fn a_mark_that_closes_an_earlier_sentence_is_in_no_sentence() {
+        for (text, expected) in [
+            (
+                "(We will come tomorrow. Then we go home.) After that we sleep.",
+                [
+                    "(We will come tomorrow.",
+                    "Then we go home.",
+                    "After that we sleep.",
+                ],
+            ),
+            (
+                "“We will come tomorrow. Then we go home.” \"Why is that?\" I asked him.",
+                [
+                    "“We will come tomorrow.",
+                    "Then we go home.",
+                    "\"Why is that?\"",
+                ],
+            ),
+            (
+                "'We met Ann today. We saw the dogs' food.' After that we sleep.",
+                [
+                    "'We met Ann today.",
+                    "We saw the dogs' food.",
+                    "After that we sleep.",
+                ],
+            ),
+        ] {
+            let document = Document::new_markdown_default_curated(text);
+            let found = sentences(&document, &LlmConfig::default());
+            assert_eq!(texts(&found)[..3], expected);
+        }
+    }
+
+    #[test]
+    fn a_sentence_that_goes_on_after_the_closing_mark_keeps_its_parts() {
+        for (text, expected) in [
+            (
+                "\"You must finish it today!\" he said to me.",
+                ["\"You must finish it today!", "\" he said to me."],
+            ),
+            (
+                "We met them (do you remember?), and then we went home.",
+                ["We met them (do you remember?", "), and then we went home."],
+            ),
+            (
+                "\"Why is that now?\" - he asked me again.",
+                ["\"Why is that now?", "\" - he asked me again."],
+            ),
+        ] {
+            let document = Document::new_markdown_default_curated(text);
+            assert_eq!(
+                texts(&sentences(&document, &LlmConfig::default())),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_paragraph_can_start_with_a_small_letter() {
+        let text = "We will come (if the weather is good.)\n\nim the new cook.";
+        let document = Document::new_markdown_default_curated(text);
+        assert_eq!(
+            texts(&sentences(&document, &LlmConfig::default())),
+            ["We will come (if the weather is good.)", "im the new cook."]
         );
     }
 
