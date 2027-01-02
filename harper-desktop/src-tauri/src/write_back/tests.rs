@@ -19,8 +19,10 @@ enum Op {
     Range,
     Select,
     SelectedText,
-    /// A key press or a whole-text write.
+    /// A key press, a whole-text write or new text for the selection.
     Write,
+    /// The app did not take the text for its selection.
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +43,8 @@ struct App {
     selection: (usize, usize),
     /// For an app that reports a new selection one readback late: the reported and the next one.
     late_selection: Option<[(usize, usize); 2]>,
+    /// For an app that takes a new selection only between two polls: the ones that wait.
+    queued_selections: Option<Vec<(usize, usize)>>,
     keys: Vec<String>,
     focus_moved: bool,
     is_password: bool,
@@ -50,6 +54,11 @@ struct App {
     keys_per_poll: usize,
     ignores_selection: bool,
     refuses_text_write: bool,
+    /// Reports success for a whole-text write, but keeps its text.
+    ignores_text_write: bool,
+    /// Like many apps: only the whole text can be written. `Some(true)` reports success anyway.
+    no_selection_write: Option<bool>,
+    whole_writes: usize,
     /// Reports an error for a text write, but takes the text.
     answers_too_late: bool,
     /// Where a text write leaves the caret.
@@ -98,6 +107,9 @@ impl App {
     }
 
     fn handle_keys(&mut self) {
+        for selection in self.queued_selections.iter_mut().flat_map(|q| q.drain(..)) {
+            self.selection = selection;
+        }
         for text in self
             .keys
             .drain(..self.keys_per_poll.min(self.keys.len()))
@@ -202,10 +214,27 @@ impl Editor for Fake {
         if app.refuses_text_write {
             return Err("not writable".into());
         }
+        app.whole_writes += 1;
+        if app.ignores_text_write {
+            return Ok(());
+        }
         app.text = text.encode_utf16().collect();
         if let Some(caret) = app.caret_after_text_write {
             app.selection = (caret, caret);
         }
+        if app.answers_too_late {
+            return Err("timed out".into());
+        }
+        Ok(())
+    }
+    fn replace_selected_text(&self, text: &str) -> TextResult<()> {
+        let refused = self.0.borrow().no_selection_write;
+        if let Some(claims_success) = refused {
+            self.op(Op::Refused);
+            return claims_success.then_some(()).ok_or("not writable".into());
+        }
+        let mut app = self.op(Op::Write);
+        app.insert(text);
         if app.answers_too_late {
             return Err("timed out".into());
         }
@@ -227,7 +256,11 @@ impl Editor for Fake {
         let mut app = self.op(Op::Select);
         if !app.ignores_selection {
             let start = range.location as usize;
-            app.selection = (start, start + range.length as usize);
+            let selection = (start, start + range.length as usize);
+            match &mut app.queued_selections {
+                Some(queue) => queue.push(selection),
+                None => app.selection = selection,
+            }
         }
         Ok(())
     }
@@ -255,24 +288,36 @@ impl Editor for Fake {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Path {
     Replace,
+    /// `Replace` in an app that takes only a whole text.
+    Whole,
     Native,
     Discord,
-    /// The strip in an app that takes a whole text.
+    /// The strip in an app that takes text for its selection.
     Sentence,
+    /// The strip in an app that takes only a whole text.
+    WholeSentence,
 }
 
 const TYPED: [Path; 2] = [Path::Native, Path::Discord];
 /// The write paths of the strip.
-const STRIP: [Path; 3] = [Path::Sentence, Path::Native, Path::Discord];
-const ALL: [Path; 3] = [Path::Replace, Path::Native, Path::Discord];
+const STRIP: [Path; 4] = [
+    Path::Sentence,
+    Path::WholeSentence,
+    Path::Native,
+    Path::Discord,
+];
+const ALL: [Path; 4] = [Path::Replace, Path::Whole, Path::Native, Path::Discord];
 
 fn click(app: &Fake, path: Path, snapshot: &str, edits: Vec<TextEdit>) {
     let snapshot = snapshot.to_owned();
+    if matches!(path, Path::Whole | Path::WholeSentence) {
+        app.0.borrow_mut().no_selection_write = Some(false);
+    }
     schedule_write(app.clone(), move |target| match path {
-        Path::Replace => replace_edits(target, &snapshot, edits),
+        Path::Replace | Path::Whole => replace_edits(target, &snapshot, edits),
         Path::Native => apply_native_edits(target, &snapshot, edits, None, |_, _, _, _, r| Ok(r)),
         Path::Discord => apply_native_edits(target, &snapshot, edits, None, discord_range),
-        Path::Sentence => replace_sentence(target, &snapshot, &edits[0]),
+        Path::Sentence | Path::WholeSentence => replace_sentence(target, &snapshot, &edits[0]),
     });
 }
 
@@ -377,7 +422,7 @@ fn a_change_at_any_moment_stops_all_later_writes() {
         ] {
             // Until the first look at the selection, the user may move the caret.
             let first = match change {
-                Change::MoveCaret if path == Path::Replace => continue,
+                Change::MoveCaret if matches!(path, Path::Replace | Path::Whole) => continue,
                 Change::MoveCaret => clean.iter().position(|op| *op == Op::Range).unwrap() + 1,
                 _ => 0,
             };
@@ -409,7 +454,8 @@ fn a_change_at_any_moment_stops_all_later_writes() {
 fn the_last_calls_before_a_write_check_text_selection_focus_and_keyboard() {
     let typed = [Op::SelectedText, Op::Range, Op::Focus, Op::Guard].as_slice();
     for (path, last_calls) in [
-        (Path::Replace, [Op::Read, Op::Focus, Op::Guard].as_slice()),
+        (Path::Replace, typed),
+        (Path::Whole, [Op::Read, Op::Focus, Op::Guard].as_slice()),
         (Path::Native, typed),
         (Path::Discord, typed),
     ] {
@@ -503,7 +549,7 @@ fn a_second_click_before_the_typed_text_shows_is_refused() {
 fn editors_with_partial_support_keep_their_text() {
     type Setup = fn(&mut App);
     let setups: [(Path, Setup); 3] = [
-        (Path::Replace, |app| app.refuses_text_write = true),
+        (Path::Whole, |app| app.refuses_text_write = true),
         (Path::Native, |app| app.ignores_selection = true),
         (Path::Native, |app| app.no_selected_text = true),
     ];
@@ -823,11 +869,11 @@ fn a_change_at_any_moment_never_damages_the_text_around_the_sentence() {
 fn a_whole_text_write_is_confirmed_by_reading_the_text() {
     let one = || vec![second_sentence()];
     let app = Fake::with(SAID_TWICE, |app| app.answers_too_late = true);
-    write(&app, Path::Sentence, &one()).unwrap();
+    write(&app, Path::WholeSentence, &one()).unwrap();
     assert!(app.text().contains(VERSION));
 
     let app = Fake::with(SAID_TWICE, |app| app.refuses_text_write = true);
-    assert!(write(&app, Path::Sentence, &one()).is_err());
+    assert!(write(&app, Path::WholeSentence, &one()).is_err());
     assert!(may_have_written());
     assert_eq!(app.text(), SAID_TWICE);
     assert_eq!(app.0.borrow().writes(), 1);
@@ -906,4 +952,84 @@ fn a_second_click_on_a_version_is_refused() {
         assert!(!may_have_written());
         assert_eq!(app.text().matches(VERSION).count(), 1);
     }
+}
+
+#[test]
+fn only_the_changed_words_are_written_when_the_editor_supports_it() {
+    let insert = TextEdit {
+        span: Span::new(5, 5),
+        text: ",".to_owned(),
+    };
+    let first = TextEdit {
+        span: Span::new(0, 0),
+        text: "Oh ".to_owned(),
+    };
+    let remove = edits(TEXT, &[("teh ", "")]);
+    for (fixes, before, after) in [
+        (two_fixes(), (24, 24), (45, 45)),
+        (two_fixes(), (8, 8), (8, 8)),
+        (vec![insert], (24, 24), (25, 25)),
+        (vec![first], (7, 10), (10, 13)),
+        (remove, (4, 4), (3, 3)),
+    ] {
+        let app = Fake::with(TEXT, |app| app.selection = before);
+        write(&app, Path::Replace, &fixes).unwrap();
+        let expected = fixes
+            .iter()
+            .rev()
+            .fold(TEXT.to_owned(), |text, edit| apply_edit(&text, edit));
+        assert_eq!(app.text(), expected);
+        assert_eq!(app.0.borrow().whole_writes, 0);
+        assert_eq!(app.0.borrow().selection, after, "{fixes:?}");
+    }
+}
+
+#[test]
+fn an_editor_without_a_usable_selection_gets_the_whole_text_once() {
+    type Setup = fn(&mut App);
+    let setups: [Setup; 6] = [
+        |app| app.no_selection_write = Some(false),
+        |app| app.no_selection_write = Some(true),
+        |app| app.ignores_selection = true,
+        |app| app.no_selected_text = true,
+        |app| app.late_selection = Some([(4, 6); 2]),
+        |app| app.queued_selections = Some(Vec::new()),
+    ];
+    for (number, setup) in setups.into_iter().enumerate() {
+        for ignores_text_write in [false, true] {
+            let app = Fake::with(TEXT, |app| {
+                app.selection = (4, 6);
+                app.ignores_text_write = ignores_text_write;
+                setup(app);
+            });
+            write(&app, Path::Replace, &two_fixes()).unwrap();
+            assert_eq!(app.text(), if ignores_text_write { TEXT } else { FIXED });
+            assert_eq!(app.0.borrow().whole_writes, 1);
+            assert_eq!(app.0.borrow().writes(), 1);
+            // Otherwise the next key replaces a selected word.
+            assert_eq!(app.0.borrow().selection, (4, 6), "setup {number}");
+        }
+    }
+
+    // The selection lands on other text, so it is not written there.
+    let text = "hi\n😃\nteh cat";
+    let app = Fake::with(text, |app| app.hides_newlines = true);
+    write(&app, Path::Replace, &edits(text, &[("teh", "the")])).unwrap();
+    assert_eq!(app.text(), "hi\n😃\nthe cat");
+    assert_eq!(app.0.borrow().writes(), 1);
+}
+
+#[test]
+fn replaced_words_are_confirmed_by_reading_the_text() {
+    let app = Fake::with(TEXT, |app| app.answers_too_late = true);
+    write(&app, Path::Replace, &two_fixes()).unwrap();
+    assert_eq!(app.text(), FIXED);
+    assert_eq!(app.0.borrow().whole_writes, 0);
+
+    let fixes = edits(TEXT, &[("teh", "the"), ("recieve", "receive")]);
+    let app = Fake::with(TEXT, |app| app.autocorrect = Some(("receive", "Receive")));
+    assert!(write(&app, Path::Replace, &fixes).is_err());
+    assert!(may_have_written());
+    assert_eq!(app.text(), "😃 teh cat 你好 Receive it");
+    assert_eq!(app.0.borrow().whole_writes, 0);
 }
