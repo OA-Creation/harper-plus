@@ -36,6 +36,7 @@ pub trait Editor: Clone + 'static {
     fn limit_wait(&self) -> TextResult<impl Sized + '_>;
     fn read_text(&self) -> TextResult<String>;
     fn replace_text(&self, text: &str) -> TextResult<()>;
+    fn replace_selected_text(&self, text: &str) -> TextResult<()>;
     fn selected_range(&self) -> TextResult<CFRange>;
     fn set_selected_range(&self, range: CFRange) -> TextResult<()>;
     fn selected_text(&self) -> TextResult<Option<String>>;

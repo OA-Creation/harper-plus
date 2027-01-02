@@ -46,6 +46,13 @@ impl Editor for TextTarget {
         Ok(())
     }
 
+    fn replace_selected_text(&self, text: &str) -> TextResult<()> {
+        let selected = AXAttribute::new(&CFString::new(kAXSelectedTextAttribute));
+        self.element
+            .set_attribute(&selected, CFString::new(text).as_CFType())?;
+        Ok(())
+    }
+
     fn selected_range(&self) -> TextResult<CFRange> {
         let selected = self
             .element
